@@ -17,6 +17,11 @@ import {
 
 type Call = NextMove["toolCalls"][number];
 
+// A macrotask lets the vitest worker answer its own messages during a long
+// synchronous loop; a resolved promise does not.
+const turnEventLoop = () =>
+  new Promise<void>((resolve) => setImmediate(resolve));
+
 const pool: readonly Call[] = [
   { name: "lookup_order", arguments: { order_id: "ORD-1" } },
   { name: "lookup_order", arguments: { order_id: "ORD-2" } },
@@ -55,7 +60,7 @@ function reversedKeys(value: JsonValue): JsonValue {
 }
 
 describe("renderNextMove", () => {
-  it("renders every ordering of up to three calls the same (exhaustive)", () => {
+  it("renders every ordering of up to three calls the same (exhaustive)", async () => {
     let checked = 0;
     for (const calls of sequences(pool, 3)) {
       for (const text of [null, "I will check."]) {
@@ -74,6 +79,7 @@ describe("renderNextMove", () => {
           ]) {
             expect(renderNextMove({ text, toolCalls })).toBe(expected);
             checked += 1;
+            if (checked % 500 === 0) await turnEventLoop();
           }
         }
       }
@@ -157,7 +163,7 @@ function recordedShapes(
 }
 
 describe("recordedNextMove", () => {
-  it("never lets a call id change the rendering, in any recorded shape (exhaustive)", () => {
+  it("never lets a call id change the rendering, in any recorded shape (exhaustive)", async () => {
     let checked = 0;
     for (const calls of sequences(pool, 3).filter(({ length }) => length > 0)) {
       for (const text of [null, "I will check."]) {
@@ -180,6 +186,7 @@ describe("recordedNextMove", () => {
             expect(rendered, shape).toBe(expected);
             expect(rendered, shape).not.toContain("call-");
             checked += 1;
+            if (checked % 500 === 0) await turnEventLoop();
           }
         }
       }
@@ -656,7 +663,7 @@ describe("validateNextMove", () => {
 
   it.each(Object.keys(toolSets))(
     "decides every move of up to two calls and every answer text with tools %s, under every response format (exhaustive)",
-    (toolSet) => {
+    async (toolSet) => {
       const tools = toolSets[toolSet];
       let checked = 0;
       for (const kinds of sequences(Object.keys(callKinds), 2)) {
@@ -677,6 +684,7 @@ describe("validateNextMove", () => {
               expectedValidity(tools, format, kinds, byFormat),
             );
             checked += 1;
+            if (checked % 500 === 0) await turnEventLoop();
           }
         }
       }
@@ -1064,9 +1072,10 @@ describe("next move swarm", () => {
     };
   }
 
-  it(`swarm: ${runs} seeded random moves render the same whatever the call order, call ids and key order, in every recorded shape`, () => {
+  it(`swarm: ${runs} seeded random moves render the same whatever the call order, call ids and key order, in every recorded shape`, async () => {
     let checked = 0;
     for (let seed = 1; seed <= runs; seed += 1) {
+      if (seed % 500 === 0) await turnEventLoop();
       const { random, chance, pick, shuffled, move } = buildRun(seed);
       const expected = renderNextMove(move);
       const label = `seed ${seed}: ${JSON.stringify(move)}`;
@@ -1111,9 +1120,10 @@ describe("next move swarm", () => {
     expect(checked).toBe(runs * 6);
   });
 
-  it(`swarm: ${runs} seeded random moves that fit their schemas are valid, and one mutation that breaks a schema is invalid for the right reason`, () => {
+  it(`swarm: ${runs} seeded random moves that fit their schemas are valid, and one mutation that breaks a schema is invalid for the right reason`, async () => {
     const reasons = new Map<Expected, number>();
     for (let seed = 1; seed <= runs; seed += 1) {
+      if (seed % 500 === 0) await turnEventLoop();
       const run = buildRun(seed);
       const {
         chance,

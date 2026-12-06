@@ -18,6 +18,11 @@ const kinds = [
   "image",
 ] as const;
 type Kind = (typeof kinds)[number];
+
+// A macrotask lets the vitest worker answer its own messages during a long
+// synchronous loop; a resolved promise does not.
+const turnEventLoop = () =>
+  new Promise<void>((resolve) => setImmediate(resolve));
 type Shape = "openai" | "parts";
 
 const definition = {
@@ -224,12 +229,13 @@ describe("toToolWireMessages exhaustive", () => {
 
   it.each(kinds)(
     "exhaustive: every conversation of up to four entries starting with %s, in both shapes, is refused by name or sent well formed",
-    (first) => {
+    async (first) => {
       let sent = 0;
       let checked = 0;
       for (const sequence of sequencesFrom(first)) {
         for (const shape of ["openai", "parts"] as const) {
           checked += 1;
+          if (checked % 500 === 0) await turnEventLoop();
           const messages = sequence.map((kind) => entries[shape][kind]);
           const system = sequence.length % 2 === 0 ? "Be brief." : undefined;
           const label = `${shape} ${sequence.join(",")}`;
@@ -821,7 +827,7 @@ const swarmRefusals = [
 ];
 
 describe("toToolWireMessages swarm", () => {
-  it("the swarm's rule agrees with the exhaustive test's rule on every conversation it covers", () => {
+  it("the swarm's rule agrees with the exhaustive test's rule on every conversation it covers", async () => {
     const asEntry: Record<Kind, Entry> = {
       user: { kind: "user" },
       assistant: { kind: "assistant" },
@@ -854,6 +860,7 @@ describe("toToolWireMessages swarm", () => {
     for (const first of kinds) {
       for (const sequence of sequencesFrom(first)) {
         checked += 1;
+        if (checked % 500 === 0) await turnEventLoop();
         const conversation = sequence.map((kind) => ({
           ...asEntry[kind],
           shape: "parts" as const,
@@ -867,7 +874,7 @@ describe("toToolWireMessages swarm", () => {
     expect(checked).toBe(9 + 9 ** 2 + 9 ** 3 + 9 ** 4);
   });
 
-  it(`swarm: ${runs} seeded random conversations with missing ids are refused by name or sent well formed, each result answering the call the rule picks`, () => {
+  it(`swarm: ${runs} seeded random conversations with missing ids are refused by name or sent well formed, each result answering the call the rule picks`, async () => {
     const seen = {
       sent: 0,
       refused: 0,
@@ -877,6 +884,7 @@ describe("toToolWireMessages swarm", () => {
     };
     const refusalsSeen = new Set<number>();
     for (let seed = 1; seed <= runs; seed += 1) {
+      if (seed % 500 === 0) await turnEventLoop();
       const { conversation, system } = buildConversation(seed);
       const messages = conversation.map(recordedEntry);
       const label = `seed ${seed}: ${JSON.stringify(messages)}`;

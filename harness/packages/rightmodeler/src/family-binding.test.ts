@@ -346,10 +346,20 @@ const SITE_SETS: RequestNeeds[][] = [
   ...ALL_NEEDS.flatMap((first) => ALL_NEEDS.map((second) => [first, second])),
 ];
 
-function sendRuleFailures(
+// A macrotask lets the vitest worker answer its own messages during a long
+// synchronous loop; a resolved promise does not.
+const turnEventLoop = () =>
+  new Promise<void>((resolve) => setImmediate(resolve));
+
+async function sendRuleFailures(
   route: "api" | "login",
   kind: "keyed" | "unkeyed" | "approved",
-): { failures: string[]; placed: number; leftOut: number; checked: number } {
+): Promise<{
+  failures: string[];
+  placed: number;
+  leftOut: number;
+  checked: number;
+}> {
   const failures: string[] = [];
   let placed = 0;
   let leftOut = 0;
@@ -367,6 +377,7 @@ function sendRuleFailures(
     for (const has of ALL_NEEDS) {
       for (const target of targets) {
         checked += 1;
+        if (checked % 500 === 0) await turnEventLoop();
         const label = JSON.stringify({ siteNeeds, has, target });
         const meets = (needs: RequestNeeds) =>
           NEED_KEYS.every((need) => !needs[need] || has[need]);
@@ -458,8 +469,8 @@ function sendRuleFailures(
 describe("the send rule (exhaustive)", () => {
   for (const route of ["api", "login"] as const) {
     for (const kind of ["keyed", "unkeyed", "approved"] as const) {
-      it(`places a case only with everything its call site needs: ${kind} family, ${route} route`, () => {
-        const { failures, placed, leftOut, checked } = sendRuleFailures(
+      it(`places a case only with everything its call site needs: ${kind} family, ${route} route`, async () => {
+        const { failures, placed, leftOut, checked } = await sendRuleFailures(
           route,
           kind,
         );
