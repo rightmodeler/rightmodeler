@@ -2,6 +2,7 @@ import {
   adaptSpans,
   traceSpans,
   type SpanStep,
+  type SpanTree,
   type TraceSpan,
 } from "./spans.js";
 import {
@@ -12,6 +13,7 @@ import {
   optionalString,
   optionalUsage,
   recordList,
+  requestFields,
   requiredString,
   sampleRecords,
   strictRuns,
@@ -133,7 +135,7 @@ function outputParts(
   return parts;
 }
 
-function aiSdkStep(span: TraceSpan): SpanStep {
+function aiSdkStep(span: TraceSpan, tree: SpanTree): SpanStep {
   const { attributes } = span;
   const operation = attributes["ai.operationId"];
   if (typeof operation !== "string" || !stepOperations.has(operation)) {
@@ -212,6 +214,8 @@ function aiSdkStep(span: TraceSpan): SpanStep {
   const family =
     optionalString(attributes["rightmodeler.family"]) ??
     optionalString(attributes["ai.telemetry.functionId"]);
+  // An object call records its schema on its parent ai.generateObject or ai.streamObject span.
+  const parent = objectOutput ? tree.parentOf(span)?.attributes : undefined;
   return {
     kind: "step",
     step: {
@@ -233,6 +237,18 @@ function aiSdkStep(span: TraceSpan): SpanStep {
       ...(usage === undefined ? {} : { usage }),
       ...(system.length === 0 ? {} : { systemPrompt: system.join("\n") }),
       ...(family === undefined ? {} : { family }),
+      ...requestFields({
+        tools: attributes["ai.prompt.tools"],
+        toolChoice: attributes["ai.prompt.toolChoice"],
+        responseFormat:
+          parent?.["ai.schema"] === undefined
+            ? undefined
+            : {
+                type: "json",
+                schema: parent["ai.schema"],
+                name: parent["ai.schema.name"],
+              },
+      }),
     },
   };
 }

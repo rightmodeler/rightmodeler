@@ -3,6 +3,7 @@ import {
   jsonValue,
   optionalString,
   optionalUsage,
+  requestFields,
   requiredString,
   sampleRecords,
 } from "./shared.js";
@@ -83,6 +84,12 @@ export const langsmithAdapter = createRowAdapter({
             format,
           ),
           ...(usage === undefined ? {} : { usage }),
+          ...requestFields({
+            tools: inputs.tools ?? invocation.tools,
+            toolChoice: inputs.tool_choice ?? invocation.tool_choice,
+            responseFormat:
+              inputs.response_format ?? invocation.response_format,
+          }),
           trajectoryId:
             optionalString(
               metadata.thread_id ??

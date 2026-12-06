@@ -13,6 +13,7 @@ import {
   optionalString,
   optionalUsage,
   otlpAttributes,
+  requestFields,
   otlpSpans,
   requiredString,
   sampleRecords,
@@ -122,6 +123,23 @@ function agentName(span: TraceSpan, tree: SpanTree): string | undefined {
   return undefined;
 }
 
+// The AI SDK records a call's tool choice on its step span and its object schema on its
+// invoke_agent span, and only when the integration is asked to. The walk stops at the call's own
+// invoke_agent, so a nested call never takes an outer call's values.
+function callAttribute(span: TraceSpan, tree: SpanTree, key: string): unknown {
+  const seen = new Set<TraceSpan>();
+  for (
+    let parent = tree.parentOf(span);
+    parent !== undefined && !seen.has(parent);
+    parent = tree.parentOf(parent)
+  ) {
+    seen.add(parent);
+    if (parent.attributes[key] !== undefined) return parent.attributes[key];
+    if (parent.attributes["gen_ai.operation.name"] === "invoke_agent") break;
+  }
+  return undefined;
+}
+
 function otelStep(span: TraceSpan, tree: SpanTree): SpanStep {
   const format = "otel-genai";
   const { attributes, sourceIndex } = span;
@@ -188,6 +206,7 @@ function otelStep(span: TraceSpan, tree: SpanTree): SpanStep {
     optionalString(attributes["gen_ai.prompt.name"]) ??
     optionalString(attributes["gen_ai.agent.name"]) ??
     agentName(span, tree);
+  const schema = callAttribute(span, tree, "ai.schema");
   return {
     kind: "step",
     step: {
@@ -207,6 +226,18 @@ function otelStep(span: TraceSpan, tree: SpanTree): SpanStep {
       ...(usage === undefined ? {} : { usage }),
       ...(systemPrompt === undefined ? {} : { systemPrompt }),
       ...(family === undefined ? {} : { family }),
+      ...requestFields({
+        tools: attributes["gen_ai.tool.definitions"],
+        toolChoice: callAttribute(span, tree, "ai.prompt.toolChoice"),
+        responseFormat:
+          schema === undefined
+            ? undefined
+            : {
+                type: "json",
+                schema,
+                name: callAttribute(span, tree, "ai.schema.name"),
+              },
+      }),
     },
   };
 }
@@ -325,6 +356,11 @@ function adaptOpenAi(records: unknown): NormalizedRun[] {
         ),
         ...(stepUsage === undefined ? {} : { usage: stepUsage }),
         trajectoryId: traceId,
+        ...requestFields({
+          tools: record.tools,
+          toolChoice: record.tool_choice,
+          responseFormat: record.response_format,
+        }),
       };
       const systemPrompt = systemMessages
         .map((message) => textParts(message.content))

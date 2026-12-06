@@ -5,6 +5,7 @@ import {
   optionalNonnegativeNumber,
   optionalString,
   optionalUsage,
+  requestFields,
   requiredString,
   sampleRecords,
   textParts,
@@ -180,6 +181,7 @@ export const crucibleAdapter = createRowAdapter({
           output: jsonValue(output, `${label} output`, format),
           ...(systemPrompt === undefined ? {} : { systemPrompt }),
           ...(stepUsage === undefined ? {} : { usage: stepUsage }),
+          ...requestFields({ tools }),
           ...(costUsd === undefined ? {} : { costUsd }),
           ...(durationUs === undefined
             ? {}

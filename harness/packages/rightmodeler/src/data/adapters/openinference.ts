@@ -4,6 +4,7 @@ import {
   jsonValue,
   optionalString,
   optionalUsage,
+  requestFields,
   otlpAttributes,
   otlpSpans,
   requiredString,
@@ -90,13 +91,19 @@ function exclusion(
   return undefined;
 }
 
-function requestBody(
-  spanAttributes: Record<string, unknown>,
-): { model: string; messages: unknown[] } | undefined {
+function requestBody(spanAttributes: Record<string, unknown>):
+  | {
+      model: string;
+      messages: unknown[];
+      body: Record<string, unknown>;
+    }
+  | undefined {
   const body = jsonEncodedValue(spanAttributes["input.value"]);
   if (!isRecord(body) || !Array.isArray(body.messages)) return undefined;
   const model = optionalString(body.model);
-  return model === undefined ? undefined : { model, messages: body.messages };
+  return model === undefined
+    ? undefined
+    : { model, messages: body.messages, body };
 }
 
 function responseMessage(spanAttributes: Record<string, unknown>): unknown {
@@ -154,6 +161,14 @@ export const openInferenceAdapter = createRowAdapter({
       let model: string;
       let rawMessages: unknown[];
       let output: unknown;
+      const invocation = jsonEncodedValue(
+        spanAttributes["llm.invocation_parameters"],
+      );
+      const parameters = {
+        ...(isRecord(invocation) ? invocation : {}),
+        ...request?.body,
+      };
+      const definitions = toolDefinitions(spanAttributes);
       if (request === undefined) {
         model = requiredString(
           spanAttributes["llm.model_name"],
@@ -168,8 +183,7 @@ export const openInferenceAdapter = createRowAdapter({
           const input = jsonEncodedValue(spanAttributes["input.value"]);
           rawMessages = Array.isArray(input) ? input : [input];
         }
-        const tools = toolDefinitions(spanAttributes);
-        if (tools.length > 0) rawMessages.push({ tools });
+        if (definitions.length > 0) rawMessages.push({ tools: definitions });
         output = recordedOutput;
       } else {
         model = request.model;
@@ -204,6 +218,11 @@ export const openInferenceAdapter = createRowAdapter({
             format,
           ),
           ...(usage === undefined ? {} : { usage }),
+          ...requestFields({
+            tools: parameters.tools ?? definitions,
+            toolChoice: parameters.tool_choice,
+            responseFormat: parameters.response_format,
+          }),
           trajectoryId: traceId,
           ...(family === undefined ? {} : { family }),
           ...(optionalString(span.startTimeUnixNano) === undefined

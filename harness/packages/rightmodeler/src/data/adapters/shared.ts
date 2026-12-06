@@ -2,7 +2,11 @@ import { isRecord, type JsonValue } from "@rightmodeler/core";
 
 export { isRecord };
 
-import type { NormalizedRun, NormalizedUsage } from "../normalized-run.js";
+import type {
+  NormalizedRun,
+  NormalizedStep,
+  NormalizedUsage,
+} from "../normalized-run.js";
 
 export type TraceFormat =
   | "otel-genai"
@@ -440,6 +444,138 @@ export function jsonEncodedValue(value: unknown): unknown {
   if (typeof value !== "string") return value;
   const parsed = parseJsonCandidate(value);
   return parsed === undefined ? value : parsed;
+}
+
+type RequestFields = Pick<
+  NormalizedStep,
+  "tools" | "toolChoice" | "responseFormat"
+>;
+type ToolDefinition = NonNullable<NormalizedStep["tools"]>[number];
+
+// Reads the OpenAI shape { type, function: { name, parameters } }, the AI SDK and OTel shape
+// { type, name, inputSchema or parameters }, and a definition keyed by its name (Langfuse).
+function toolDefinition(
+  value: unknown,
+  keyedName?: string,
+): ToolDefinition | undefined {
+  if (!isRecord(value)) return undefined;
+  const source =
+    keyedName !== undefined
+      ? { ...value, name: keyedName }
+      : value.type !== "function"
+        ? undefined
+        : isRecord(value.function)
+          ? value.function
+          : value;
+  if (source === undefined) return undefined;
+  const { name, description, strict } = source;
+  const parameters = normalizedJsonValue(
+    source.parameters ?? source.inputSchema,
+  );
+  if (typeof name !== "string" || name === "" || !isRecord(parameters)) {
+    return undefined;
+  }
+  return {
+    type: "function",
+    function: {
+      name,
+      ...(typeof description === "string" ? { description } : {}),
+      parameters,
+      ...(typeof strict === "boolean" ? { strict } : {}),
+    },
+  };
+}
+
+// A reader never invents a schema: when one definition is not understood, the step has no tools.
+function decodeTools(value: unknown): ToolDefinition[] | undefined {
+  const decoded = jsonEncodedValue(value);
+  const definitions = Array.isArray(decoded)
+    ? decoded.map((item) => toolDefinition(jsonEncodedValue(item)))
+    : isRecord(decoded)
+      ? Object.entries(decoded).map(([name, item]) =>
+          toolDefinition(jsonEncodedValue(item), name),
+        )
+      : [];
+  if (
+    definitions.length === 0 ||
+    definitions.some((definition) => definition === undefined)
+  ) {
+    return undefined;
+  }
+  return definitions as ToolDefinition[];
+}
+
+// OpenAI values, and the AI SDK values { type: "auto" | "none" | "required" } and
+// { type: "tool", toolName }.
+function decodeToolChoice(value: unknown): RequestFields["toolChoice"] {
+  const decoded = jsonEncodedValue(value);
+  const type = isRecord(decoded) ? decoded.type : decoded;
+  if (type === "auto" || type === "none" || type === "required") return type;
+  if (!isRecord(decoded)) return undefined;
+  const name =
+    decoded.type === "tool"
+      ? decoded.toolName
+      : decoded.type === "function" && isRecord(decoded.function)
+        ? decoded.function.name
+        : undefined;
+  return typeof name === "string" && name !== ""
+    ? { type: "function", function: { name } }
+    : undefined;
+}
+
+function jsonSchemaFormat(
+  source: Record<string, unknown>,
+): RequestFields["responseFormat"] {
+  const { name, strict, description } = source;
+  const schema = normalizedJsonValue(jsonEncodedValue(source.schema));
+  if (typeof name !== "string" || name === "" || !isRecord(schema)) {
+    return undefined;
+  }
+  return {
+    type: "json_schema",
+    json_schema: {
+      name,
+      schema,
+      ...(typeof strict === "boolean" ? { strict } : {}),
+      ...(typeof description === "string" ? { description } : {}),
+    },
+  };
+}
+
+// OpenAI values, and the AI SDK value { type: "json", schema, name? }. A text format is not kept.
+function decodeResponseFormat(value: unknown): RequestFields["responseFormat"] {
+  const decoded = jsonEncodedValue(value);
+  if (!isRecord(decoded)) return undefined;
+  if (decoded.type === "json_object") return { type: "json_object" };
+  if (decoded.type === "json_schema" && isRecord(decoded.json_schema)) {
+    return jsonSchemaFormat(decoded.json_schema);
+  }
+  if (decoded.type !== "json") return undefined;
+  // Without a schema the AI SDK asks an OpenAI compatible provider for any JSON object.
+  if (decoded.schema === undefined) return { type: "json_object" };
+  return jsonSchemaFormat({
+    ...decoded,
+    name: decoded.name ?? "response",
+  });
+}
+
+// The tool definitions, tool choice and response format a step was sent with, from the values its
+// trace recorded. Each is left out when absent or not understood, and a tool choice is kept only
+// beside the tools it chooses from.
+export function requestFields(source: {
+  readonly tools?: unknown;
+  readonly toolChoice?: unknown;
+  readonly responseFormat?: unknown;
+}): RequestFields {
+  const tools = decodeTools(source.tools);
+  const toolChoice =
+    tools === undefined ? undefined : decodeToolChoice(source.toolChoice);
+  const responseFormat = decodeResponseFormat(source.responseFormat);
+  return {
+    ...(tools === undefined ? {} : { tools }),
+    ...(toolChoice === undefined ? {} : { toolChoice }),
+    ...(responseFormat === undefined ? {} : { responseFormat }),
+  };
 }
 
 export function textParts(value: unknown): string | undefined {

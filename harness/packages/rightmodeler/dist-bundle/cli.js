@@ -35000,6 +35000,35 @@ var normalizedUsageSchema = external_exports.strictObject({
   inputTokens: external_exports.number().int().nonnegative(),
   outputTokens: external_exports.number().int().nonnegative()
 });
+var jsonSchemaObject = external_exports.record(external_exports.string(), external_exports.json());
+var toolDefinitionSchema = external_exports.strictObject({
+  type: external_exports.literal("function"),
+  function: external_exports.strictObject({
+    name: external_exports.string().min(1),
+    description: external_exports.string().optional(),
+    parameters: jsonSchemaObject,
+    strict: external_exports.boolean().optional()
+  })
+});
+var toolChoiceSchema = external_exports.union([
+  external_exports.enum(["auto", "none", "required"]),
+  external_exports.strictObject({
+    type: external_exports.literal("function"),
+    function: external_exports.strictObject({ name: external_exports.string().min(1) })
+  })
+]);
+var responseFormatSchema = external_exports.union([
+  external_exports.strictObject({
+    type: external_exports.literal("json_schema"),
+    json_schema: external_exports.strictObject({
+      name: external_exports.string().min(1),
+      schema: jsonSchemaObject,
+      strict: external_exports.boolean().optional(),
+      description: external_exports.string().optional()
+    })
+  }),
+  external_exports.strictObject({ type: external_exports.literal("json_object") })
+]);
 var normalizedStepSchema = external_exports.strictObject({
   stepIndex: external_exports.number().int().nonnegative(),
   model: external_exports.string().min(1),
@@ -35014,7 +35043,10 @@ var normalizedStepSchema = external_exports.strictObject({
   durationMs: external_exports.number().nonnegative().optional(),
   evaluator: external_exports.json().optional(),
   evaluatorVersion: external_exports.json().optional(),
-  retryCount: external_exports.number().int().nonnegative().optional()
+  retryCount: external_exports.number().int().nonnegative().optional(),
+  tools: external_exports.array(toolDefinitionSchema).min(1).optional(),
+  toolChoice: toolChoiceSchema.optional(),
+  responseFormat: responseFormatSchema.optional()
 });
 var normalizedRunSchema = external_exports.strictObject({
   version: external_exports.literal("2"),
@@ -35305,6 +35337,85 @@ function jsonEncodedValue(value) {
   const parsed2 = parseJsonCandidate(value);
   return parsed2 === void 0 ? value : parsed2;
 }
+function toolDefinition(value, keyedName) {
+  if (!isRecord(value)) return void 0;
+  const source = keyedName !== void 0 ? { ...value, name: keyedName } : value.type !== "function" ? void 0 : isRecord(value.function) ? value.function : value;
+  if (source === void 0) return void 0;
+  const { name, description, strict } = source;
+  const parameters = normalizedJsonValue(
+    source.parameters ?? source.inputSchema
+  );
+  if (typeof name !== "string" || name === "" || !isRecord(parameters)) {
+    return void 0;
+  }
+  return {
+    type: "function",
+    function: {
+      name,
+      ...typeof description === "string" ? { description } : {},
+      parameters,
+      ...typeof strict === "boolean" ? { strict } : {}
+    }
+  };
+}
+function decodeTools(value) {
+  const decoded = jsonEncodedValue(value);
+  const definitions = Array.isArray(decoded) ? decoded.map((item) => toolDefinition(jsonEncodedValue(item))) : isRecord(decoded) ? Object.entries(decoded).map(
+    ([name, item]) => toolDefinition(jsonEncodedValue(item), name)
+  ) : [];
+  if (definitions.length === 0 || definitions.some((definition) => definition === void 0)) {
+    return void 0;
+  }
+  return definitions;
+}
+function decodeToolChoice(value) {
+  const decoded = jsonEncodedValue(value);
+  const type = isRecord(decoded) ? decoded.type : decoded;
+  if (type === "auto" || type === "none" || type === "required") return type;
+  if (!isRecord(decoded)) return void 0;
+  const name = decoded.type === "tool" ? decoded.toolName : decoded.type === "function" && isRecord(decoded.function) ? decoded.function.name : void 0;
+  return typeof name === "string" && name !== "" ? { type: "function", function: { name } } : void 0;
+}
+function jsonSchemaFormat(source) {
+  const { name, strict, description } = source;
+  const schema = normalizedJsonValue(jsonEncodedValue(source.schema));
+  if (typeof name !== "string" || name === "" || !isRecord(schema)) {
+    return void 0;
+  }
+  return {
+    type: "json_schema",
+    json_schema: {
+      name,
+      schema,
+      ...typeof strict === "boolean" ? { strict } : {},
+      ...typeof description === "string" ? { description } : {}
+    }
+  };
+}
+function decodeResponseFormat(value) {
+  const decoded = jsonEncodedValue(value);
+  if (!isRecord(decoded)) return void 0;
+  if (decoded.type === "json_object") return { type: "json_object" };
+  if (decoded.type === "json_schema" && isRecord(decoded.json_schema)) {
+    return jsonSchemaFormat(decoded.json_schema);
+  }
+  if (decoded.type !== "json") return void 0;
+  if (decoded.schema === void 0) return { type: "json_object" };
+  return jsonSchemaFormat({
+    ...decoded,
+    name: decoded.name ?? "response"
+  });
+}
+function requestFields(source) {
+  const tools = decodeTools(source.tools);
+  const toolChoice = tools === void 0 ? void 0 : decodeToolChoice(source.toolChoice);
+  const responseFormat = decodeResponseFormat(source.responseFormat);
+  return {
+    ...tools === void 0 ? {} : { tools },
+    ...toolChoice === void 0 ? {} : { toolChoice },
+    ...responseFormat === void 0 ? {} : { responseFormat }
+  };
+}
 function textParts(value) {
   if (typeof value === "string") return value;
   if (!Array.isArray(value)) return void 0;
@@ -35594,7 +35705,7 @@ function outputParts(attributes, label2) {
   }
   return parts;
 }
-function aiSdkStep(span) {
+function aiSdkStep(span, tree) {
   const { attributes } = span;
   const operation = attributes["ai.operationId"];
   if (typeof operation !== "string" || !stepOperations.has(operation)) {
@@ -35655,6 +35766,7 @@ function aiSdkStep(span) {
     format
   );
   const family = optionalString(attributes["rightmodeler.family"]) ?? optionalString(attributes["ai.telemetry.functionId"]);
+  const parent = objectOutput ? tree.parentOf(span)?.attributes : void 0;
   return {
     kind: "step",
     step: {
@@ -35675,7 +35787,16 @@ function aiSdkStep(span) {
       ),
       ...usage2 === void 0 ? {} : { usage: usage2 },
       ...system.length === 0 ? {} : { systemPrompt: system.join("\n") },
-      ...family === void 0 ? {} : { family }
+      ...family === void 0 ? {} : { family },
+      ...requestFields({
+        tools: attributes["ai.prompt.tools"],
+        toolChoice: attributes["ai.prompt.toolChoice"],
+        responseFormat: parent?.["ai.schema"] === void 0 ? void 0 : {
+          type: "json",
+          schema: parent["ai.schema"],
+          name: parent["ai.schema.name"]
+        }
+      })
     }
   };
 }
@@ -35855,6 +35976,7 @@ var bifrostAdapter = createRowAdapter({
     );
     const timestamp3 = optionalString(record2.timestamp);
     const family = optionalString(metadata["rightmodeler-family"]);
+    const params = isRecord(record2.params) ? record2.params : {};
     return [
       {
         traceId,
@@ -35868,6 +35990,11 @@ var bifrostAdapter = createRowAdapter({
           output: jsonValue(record2.output_message, `${label2} output`, format2),
           ...usage2 === void 0 ? {} : { usage: usage2 },
           ...costUsd === void 0 ? {} : { costUsd },
+          ...requestFields({
+            tools: params.tools ?? record2.tools,
+            toolChoice: params.tool_choice,
+            responseFormat: params.response_format
+          }),
           ...durationMs === void 0 ? {} : { durationMs },
           ...record2.number_of_retries === void 0 ? {} : {
             retryCount: tokenCount2(
@@ -35909,6 +36036,7 @@ var braintrustAdapter = createRowAdapter({
     );
     const metadata = isRecord(record2.metadata) ? record2.metadata : {};
     const metrics = isRecord(record2.metrics) ? record2.metrics : {};
+    const params = isRecord(metadata.params) ? metadata.params : {};
     const model = requiredString(
       metadata.model,
       `Braintrust record ${recordIndex + 1} metadata.model`,
@@ -35942,6 +36070,11 @@ var braintrustAdapter = createRowAdapter({
             format3
           ),
           ...usage2 === void 0 ? {} : { usage: usage2 },
+          ...requestFields({
+            tools: params.tools,
+            toolChoice: params.tool_choice,
+            responseFormat: params.response_format
+          }),
           trajectoryId: traceId,
           ...optionalString(attributes.name) === void 0 ? {} : { family: optionalString(attributes.name) },
           ...timestamp3 === void 0 ? {} : { timestamp: timestamp3 }
@@ -36546,6 +36679,7 @@ var crucibleAdapter = createRowAdapter({
           output: jsonValue(output, `${label2} output`, format6),
           ...systemPrompt === void 0 ? {} : { systemPrompt },
           ...stepUsage === void 0 ? {} : { usage: stepUsage },
+          ...requestFields({ tools }),
           ...costUsd === void 0 ? {} : { costUsd },
           ...durationUs === void 0 ? {} : { durationMs: durationUs / 1e3 },
           trajectoryId: optionalString(span.session_id) ?? traceId,
@@ -36623,6 +36757,11 @@ var heliconeAdapter = createRowAdapter({
             format7
           ),
           ...usage2 === void 0 ? {} : { usage: usage2 },
+          ...requestFields({
+            tools,
+            toolChoice: request.tool_choice ?? schemaRequest.tool_choice,
+            responseFormat: request.response_format ?? schemaRequest.response_format
+          }),
           trajectoryId: trajectoryId2,
           ...timestamp3 === void 0 ? {} : { timestamp: timestamp3 }
         }
@@ -36697,6 +36836,11 @@ var langfuseAdapter = createRowAdapter({
         format8
       ),
       ...stepUsage === void 0 ? {} : { usage: stepUsage },
+      ...requestFields({
+        tools: record2.tool_definitions ?? inputObject?.tools,
+        toolChoice: inputObject?.tool_choice,
+        responseFormat: inputObject?.response_format
+      }),
       trajectoryId: optionalString(record2.session_id) ?? requiredString(
         record2.trace_id,
         `Langfuse record ${recordIndex + 1} trajectory`,
@@ -36771,6 +36915,11 @@ var langsmithAdapter = createRowAdapter({
             format9
           ),
           ...usage2 === void 0 ? {} : { usage: usage2 },
+          ...requestFields({
+            tools: inputs.tools ?? invocation.tools,
+            toolChoice: inputs.tool_choice ?? invocation.tool_choice,
+            responseFormat: inputs.response_format ?? invocation.response_format
+          }),
           trajectoryId: optionalString(
             metadata.thread_id ?? metadata.session_id ?? metadata.conversation_id
           ) ?? traceId,
@@ -36832,7 +36981,7 @@ function requestBody(spanAttributes) {
   const body = jsonEncodedValue(spanAttributes["input.value"]);
   if (!isRecord(body) || !Array.isArray(body.messages)) return void 0;
   const model = optionalString(body.model);
-  return model === void 0 ? void 0 : { model, messages: body.messages };
+  return model === void 0 ? void 0 : { model, messages: body.messages, body };
 }
 function responseMessage(spanAttributes) {
   const response = jsonEncodedValue(spanAttributes["output.value"]);
@@ -36880,6 +37029,14 @@ var openInferenceAdapter = createRowAdapter({
       let model;
       let rawMessages;
       let output;
+      const invocation = jsonEncodedValue(
+        spanAttributes["llm.invocation_parameters"]
+      );
+      const parameters = {
+        ...isRecord(invocation) ? invocation : {},
+        ...request?.body
+      };
+      const definitions = toolDefinitions(spanAttributes);
       if (request === void 0) {
         model = requiredString(
           spanAttributes["llm.model_name"],
@@ -36891,8 +37048,7 @@ var openInferenceAdapter = createRowAdapter({
           const input = jsonEncodedValue(spanAttributes["input.value"]);
           rawMessages = Array.isArray(input) ? input : [input];
         }
-        const tools = toolDefinitions(spanAttributes);
-        if (tools.length > 0) rawMessages.push({ tools });
+        if (definitions.length > 0) rawMessages.push({ tools: definitions });
         output = recordedOutput;
       } else {
         model = request.model;
@@ -36925,6 +37081,11 @@ var openInferenceAdapter = createRowAdapter({
             format10
           ),
           ...usage2 === void 0 ? {} : { usage: usage2 },
+          ...requestFields({
+            tools: parameters.tools ?? definitions,
+            toolChoice: parameters.tool_choice,
+            responseFormat: parameters.response_format
+          }),
           trajectoryId: traceId,
           ...family === void 0 ? {} : { family },
           ...optionalString(span.startTimeUnixNano) === void 0 ? {} : { timestamp: optionalString(span.startTimeUnixNano) }
@@ -36997,6 +37158,11 @@ var weaveAdapter = createRowAdapter({
             format11
           ),
           ...stepUsage === void 0 ? {} : { usage: stepUsage },
+          ...requestFields({
+            tools: inputs.tools,
+            toolChoice: inputs.tool_choice,
+            responseFormat: inputs.response_format
+          }),
           trajectoryId: traceId,
           ...family === void 0 ? {} : { family },
           ...timestamp3 === void 0 ? {} : { timestamp: timestamp3 }
@@ -37049,6 +37215,15 @@ function agentName(span, tree) {
     if (parent.attributes["gen_ai.operation.name"] === "invoke_agent") {
       return optionalString(parent.attributes["gen_ai.agent.name"]);
     }
+  }
+  return void 0;
+}
+function callAttribute(span, tree, key) {
+  const seen = /* @__PURE__ */ new Set();
+  for (let parent = tree.parentOf(span); parent !== void 0 && !seen.has(parent); parent = tree.parentOf(parent)) {
+    seen.add(parent);
+    if (parent.attributes[key] !== void 0) return parent.attributes[key];
+    if (parent.attributes["gen_ai.operation.name"] === "invoke_agent") break;
   }
   return void 0;
 }
@@ -37107,6 +37282,7 @@ function otelStep(span, tree) {
     jsonEncodedValue(attributes["gen_ai.system_instructions"])
   );
   const family = optionalString(attributes["rightmodeler.family"]) ?? optionalString(attributes["gen_ai.prompt.name"]) ?? optionalString(attributes["gen_ai.agent.name"]) ?? agentName(span, tree);
+  const schema = callAttribute(span, tree, "ai.schema");
   return {
     kind: "step",
     step: {
@@ -37125,7 +37301,16 @@ function otelStep(span, tree) {
       ),
       ...usage2 === void 0 ? {} : { usage: usage2 },
       ...systemPrompt === void 0 ? {} : { systemPrompt },
-      ...family === void 0 ? {} : { family }
+      ...family === void 0 ? {} : { family },
+      ...requestFields({
+        tools: attributes["gen_ai.tool.definitions"],
+        toolChoice: callAttribute(span, tree, "ai.prompt.toolChoice"),
+        responseFormat: schema === void 0 ? void 0 : {
+          type: "json",
+          schema,
+          name: callAttribute(span, tree, "ai.schema.name")
+        }
+      })
     }
   };
 }
@@ -37227,7 +37412,12 @@ function adaptOpenAi(records) {
           format12
         ),
         ...stepUsage === void 0 ? {} : { usage: stepUsage },
-        trajectoryId: traceId
+        trajectoryId: traceId,
+        ...requestFields({
+          tools: record2.tools,
+          toolChoice: record2.tool_choice,
+          responseFormat: record2.response_format
+        })
       };
       const systemPrompt = systemMessages.map((message2) => textParts(message2.content)).filter((value) => value !== void 0).join("\n");
       if (systemPrompt !== "") step.systemPrompt = systemPrompt;
@@ -46700,7 +46890,7 @@ var GATE_POLICY_BASE_VERSION = "phase-a-v3";
 var REPLAY_PROMPT_REVISION = "replay-prompt-v1";
 var SCAN_REVISION = "scan-call-sites-v2";
 var TRACE_BINDING_REVISION = "trace-key-first-v1";
-var TRACE_READER_REVISION = "gateway-exclusions-v1";
+var TRACE_READER_REVISION = "tool-fields-v1";
 var API_KEY_ENV_DEFAULT = "RIGHTMODELER_API_KEY";
 var USAGE_UNAVAILABLE_REMEDY = "Publish a corpus version built from traces that include token usage. In reference cases, set usage.prompt_tokens and usage.completion_tokens on every line.";
 function auditResultKey(projectId3) {
@@ -46733,6 +46923,8 @@ var reconcileOutputSchema = external_exports.strictObject({
 });
 var ingestOutputSchema = external_exports.strictObject({
   format: external_exports.enum(traceAdapters.map(({ name }) => name)),
+  // Absent when an earlier rightmodeler read the traces.
+  reader: external_exports.string().min(1).optional(),
   runs: external_exports.array(normalizedRunSchema)
 });
 var scrubOutputSchema = external_exports.strictObject({
@@ -48695,6 +48887,7 @@ async function executeIngest(context2, inputDigestValue) {
   const key = artifactKey(context2, "ingest", inputDigestValue);
   await putImmutableJson(context2.store, key, {
     format: adapter.name,
+    reader: TRACE_READER_REVISION,
     runs
   });
   return key;

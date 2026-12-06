@@ -267,7 +267,7 @@ const GATE_POLICY_BASE_VERSION = "phase-a-v3";
 const REPLAY_PROMPT_REVISION = "replay-prompt-v1";
 const SCAN_REVISION = "scan-call-sites-v2";
 const TRACE_BINDING_REVISION = "trace-key-first-v1";
-const TRACE_READER_REVISION = "gateway-exclusions-v1";
+const TRACE_READER_REVISION = "tool-fields-v1";
 const API_KEY_ENV_DEFAULT = "RIGHTMODELER_API_KEY";
 const USAGE_UNAVAILABLE_REMEDY =
   "Publish a corpus version built from traces that include token usage. In reference cases, set usage.prompt_tokens and usage.completion_tokens on every line.";
@@ -306,6 +306,8 @@ const reconcileOutputSchema = z.strictObject({
 });
 const ingestOutputSchema = z.strictObject({
   format: z.enum(traceAdapters.map(({ name }) => name)),
+  // Absent when an earlier rightmodeler read the traces.
+  reader: z.string().min(1).optional(),
   runs: z.array(normalizedRunSchema),
 });
 const scrubOutputSchema = z.strictObject({
@@ -3028,6 +3030,7 @@ async function executeIngest(
   const key = artifactKey(context, "ingest", inputDigestValue);
   await putImmutableJson(context.store, key, {
     format: adapter.name,
+    reader: TRACE_READER_REVISION,
     runs,
   });
   return key;
