@@ -349,10 +349,11 @@ const SITE_SETS: RequestNeeds[][] = [
 function sendRuleFailures(
   route: "api" | "login",
   kind: "keyed" | "unkeyed" | "approved",
-): { failures: string[]; placed: number; leftOut: number } {
+): { failures: string[]; placed: number; leftOut: number; checked: number } {
   const failures: string[] = [];
   let placed = 0;
   let leftOut = 0;
+  let checked = 0;
   for (const siteNeeds of SITE_SETS) {
     const sites: BindingSite[] = siteNeeds.map((needs, index) => ({
       stepId: `site-${index}`,
@@ -365,6 +366,7 @@ function sendRuleFailures(
     ];
     for (const has of ALL_NEEDS) {
       for (const target of targets) {
+        checked += 1;
         const label = JSON.stringify({ siteNeeds, has, target });
         const meets = (needs: RequestNeeds) =>
           NEED_KEYS.every((need) => !needs[need] || has[need]);
@@ -450,15 +452,22 @@ function sendRuleFailures(
       }
     }
   }
-  return { failures, placed, leftOut };
+  return { failures, placed, leftOut, checked };
 }
 
 describe("the send rule (exhaustive)", () => {
   for (const route of ["api", "login"] as const) {
     for (const kind of ["keyed", "unkeyed", "approved"] as const) {
       it(`places a case only with everything its call site needs: ${kind} family, ${route} route`, () => {
-        const { failures, placed, leftOut } = sendRuleFailures(route, kind);
+        const { failures, placed, leftOut, checked } = sendRuleFailures(
+          route,
+          kind,
+        );
         expect(failures.slice(0, 20)).toEqual([]);
+        // Eight site needs, one or two sites, eight case needs, and each target
+        // (a site, or no binding where the family takes one).
+        const targets = (sites: number) => sites + (kind === "unkeyed" ? 0 : 1);
+        expect(checked).toBe(8 * (8 * targets(1) + 64 * targets(2)));
         // Both outcomes occur, so the checks are not vacuous.
         expect(placed).toBeGreaterThan(0);
         expect(leftOut).toBeGreaterThan(0);

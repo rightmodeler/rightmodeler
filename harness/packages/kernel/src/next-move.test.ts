@@ -1227,6 +1227,9 @@ describe("next move swarm", () => {
       }
       reasons.set(expected, (reasons.get(expected) ?? 0) + 1);
     }
+    expect([...reasons.values()].reduce((total, count) => total + count)).toBe(
+      runs,
+    );
     // Each outcome was reached, so the checks above were not vacuous.
     expect([...reasons.keys()].sort()).toEqual([
       "arguments_not_object",

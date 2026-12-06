@@ -226,8 +226,10 @@ describe("toToolWireMessages exhaustive", () => {
     "exhaustive: every conversation of up to four entries starting with %s, in both shapes, is refused by name or sent well formed",
     (first) => {
       let sent = 0;
+      let checked = 0;
       for (const sequence of sequencesFrom(first)) {
         for (const shape of ["openai", "parts"] as const) {
+          checked += 1;
           const messages = sequence.map((kind) => entries[shape][kind]);
           const system = sequence.length % 2 === 0 ? "Be brief." : undefined;
           const label = `${shape} ${sequence.join(",")}`;
@@ -255,6 +257,8 @@ describe("toToolWireMessages exhaustive", () => {
           }
         }
       }
+      // Every sequence of up to four entries after the first, in both shapes.
+      expect(checked).toBe(2 * (1 + 9 + 9 ** 2 + 9 ** 3));
       // A conversation that opens with an image or a result is never sent.
       expect(sent > 0).toBe(
         !["image", "firstResult", "secondResult"].includes(first),
@@ -846,8 +850,10 @@ describe("toToolWireMessages swarm", () => {
       reasoning: { kind: "reasoning" },
       image: { kind: "image" },
     };
+    let checked = 0;
     for (const first of kinds) {
       for (const sequence of sequencesFrom(first)) {
+        checked += 1;
         const conversation = sequence.map((kind) => ({
           ...asEntry[kind],
           shape: "parts" as const,
@@ -858,6 +864,7 @@ describe("toToolWireMessages swarm", () => {
         ).toBe(sendable(sequence));
       }
     }
+    expect(checked).toBe(9 + 9 ** 2 + 9 ** 3 + 9 ** 4);
   });
 
   it(`swarm: ${runs} seeded random conversations with missing ids are refused by name or sent well formed, each result answering the call the rule picks`, () => {
@@ -965,6 +972,7 @@ describe("toToolWireMessages swarm", () => {
         expect(wire, label).toEqual(toWireMessages(messages, system));
       }
     }
+    expect(seen.sent + seen.refused).toBe(runs);
     // Every outcome was reached, so the checks above were not vacuous.
     expect(seen.sent).toBeGreaterThan(runs / 10);
     expect(seen.refused).toBeGreaterThan(runs / 10);
