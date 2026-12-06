@@ -13,7 +13,7 @@ import { responseSubstitution, servedModel } from "./provenance.js";
 
 export type { ModelCatalogEntry, ModelPricing };
 
-export type ChatMessage =
+export type TextChatMessage =
   | {
       role: "system" | "developer" | "user" | "assistant";
       content: string;
@@ -22,6 +22,18 @@ export type ChatMessage =
       role: "tool";
       content: string;
       tool_call_id: string;
+    };
+
+export type ChatMessage =
+  | TextChatMessage
+  | {
+      role: "assistant";
+      content: string | null;
+      tool_calls: readonly {
+        id: string;
+        type: "function";
+        function: { name: string; arguments: string };
+      }[];
     };
 
 export interface ChatRequest {
@@ -39,6 +51,7 @@ export interface ChatRequest {
 
 export interface ChatResponse {
   content: string;
+  toolCalls?: readonly { name: string; arguments: string }[];
   usage: {
     inputTokens: number;
     outputTokens: number;
@@ -1049,13 +1062,38 @@ export function createProvider(options: CreateProviderOptions): ProviderClient {
         );
       }
       const content = message.content ?? "";
+      if (
+        message.tool_calls !== undefined &&
+        message.tool_calls !== null &&
+        !Array.isArray(message.tool_calls)
+      ) {
+        throw new Error("chat response message tool_calls must be an array");
+      }
+      // Arguments stay the text the model wrote, so an answer whose arguments do not parse
+      // can still be graded as invalid.
+      const recordedCalls: unknown[] = Array.isArray(message.tool_calls)
+        ? message.tool_calls
+        : [];
+      const toolCalls = recordedCalls.map((call, index) => {
+        const label = `chat response message tool_calls[${index}]`;
+        const fn = objectValue(
+          objectValue(call, label).function,
+          `${label}.function`,
+        );
+        if (typeof fn.name !== "string" || typeof fn.arguments !== "string") {
+          throw new Error(
+            `${label}.function must have a string name and string arguments`,
+          );
+        }
+        return { name: fn.name, arguments: fn.arguments };
+      });
       const reportedUsage = normalizeUsage(envelope.usage);
       const usageObject =
         envelope.usage === undefined || envelope.usage === null
           ? {}
           : objectValue(envelope.usage, "chat response usage");
       const usageUnreported =
-        content.trim().length > 0 &&
+        (content.trim().length > 0 || toolCalls.length > 0) &&
         (reportedUsage === null || reportedUsage.outputTokens === 0);
       const usage: ChatResponse["usage"] = usageUnreported
         ? {
@@ -1065,7 +1103,13 @@ export function createProvider(options: CreateProviderOptions): ProviderClient {
               estimateInputTokens(request.messages),
             outputTokens: Math.max(
               1,
-              Math.ceil(Buffer.byteLength(content) / 4),
+              Math.ceil(
+                (Buffer.byteLength(content) +
+                  (toolCalls.length === 0
+                    ? 0
+                    : Buffer.byteLength(JSON.stringify(toolCalls)))) /
+                  4,
+              ),
             ),
             status: "usage_unreported",
           }
@@ -1126,6 +1170,7 @@ export function createProvider(options: CreateProviderOptions): ProviderClient {
       });
       normalized = {
         content,
+        ...(toolCalls.length === 0 ? {} : { toolCalls }),
         usage,
         costUsd,
         costIsEstimate,

@@ -27046,12 +27046,24 @@ function createProvider(options) {
         throw new Error("chat response message content must be a string or null");
       }
       const content = message2.content ?? "";
+      if (message2.tool_calls !== void 0 && message2.tool_calls !== null && !Array.isArray(message2.tool_calls)) {
+        throw new Error("chat response message tool_calls must be an array");
+      }
+      const recordedCalls = Array.isArray(message2.tool_calls) ? message2.tool_calls : [];
+      const toolCalls2 = recordedCalls.map((call, index) => {
+        const label2 = `chat response message tool_calls[${index}]`;
+        const fn = objectValue(objectValue(call, label2).function, `${label2}.function`);
+        if (typeof fn.name !== "string" || typeof fn.arguments !== "string") {
+          throw new Error(`${label2}.function must have a string name and string arguments`);
+        }
+        return { name: fn.name, arguments: fn.arguments };
+      });
       const reportedUsage = normalizeUsage(envelope.usage);
       const usageObject = envelope.usage === void 0 || envelope.usage === null ? {} : objectValue(envelope.usage, "chat response usage");
-      const usageUnreported = content.trim().length > 0 && (reportedUsage === null || reportedUsage.outputTokens === 0);
+      const usageUnreported = (content.trim().length > 0 || toolCalls2.length > 0) && (reportedUsage === null || reportedUsage.outputTokens === 0);
       const usage2 = usageUnreported ? {
         inputTokens: reportedUsage?.inputTokens || request.estimatedInputTokens || estimateInputTokens(request.messages),
-        outputTokens: Math.max(1, Math.ceil(Buffer.byteLength(content) / 4)),
+        outputTokens: Math.max(1, Math.ceil((Buffer.byteLength(content) + (toolCalls2.length === 0 ? 0 : Buffer.byteLength(JSON.stringify(toolCalls2)))) / 4)),
         status: "usage_unreported"
       } : reportedUsage ?? {
         inputTokens: 0,
@@ -27086,6 +27098,7 @@ function createProvider(options) {
       });
       normalized = {
         content,
+        ...toolCalls2.length === 0 ? {} : { toolCalls: toolCalls2 },
         usage: usage2,
         costUsd,
         costIsEstimate,

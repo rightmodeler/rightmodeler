@@ -43,6 +43,7 @@ import {
   ProviderResponseError,
   type ProviderAttempt,
   type ProviderClient,
+  type TextChatMessage,
 } from "./provider.js";
 import type { SubstitutedResponse } from "./provenance.js";
 import type { ReplayStep, StepShortlist } from "./shortlist.js";
@@ -253,8 +254,8 @@ function cellsFor(input: ReplayModeAInput): ReplayCell[] {
 export function toWireMessages(
   messages: readonly JsonValue[],
   system?: string,
-): ChatMessage[] {
-  const wire = messages.map((message, index): ChatMessage => {
+): TextChatMessage[] {
+  const wire = messages.map((message, index): TextChatMessage => {
     if (
       typeof message !== "object" ||
       message === null ||
@@ -309,6 +310,267 @@ export function toWireMessages(
     }
     return { role, content, tool_call_id: message.tool_call_id };
   });
+  return system === undefined
+    ? wire
+    : [{ role: "system", content: system }, ...wire];
+}
+
+interface RecordedToolMessage {
+  readonly number: number;
+  readonly role: "system" | "developer" | "user" | "assistant" | "tool";
+  readonly text: string;
+  readonly hasText: boolean;
+  readonly calls: readonly {
+    id: string | undefined;
+    name: string;
+    arguments: string;
+  }[];
+  readonly results: readonly { id: string | undefined; content: string }[];
+}
+
+function jsonObjectOf(value: JsonValue | undefined) {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value
+    : undefined;
+}
+
+function recordedCallId(value: JsonValue | undefined): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+// Arguments go out as the JSON text the provider expects. Text that does not parse as an
+// object (a redacted trace can hold such text) cannot be sent.
+function recordedArguments(value: JsonValue | undefined, number: number) {
+  if (jsonObjectOf(value) !== undefined) return JSON.stringify(value);
+  if (typeof value === "string") {
+    try {
+      if (jsonObjectOf(JSON.parse(value) as JsonValue) !== undefined) {
+        return value;
+      }
+    } catch {
+      // Not JSON: refused below.
+    }
+  }
+  throw new Error(
+    `Recorded message ${number}: tool call arguments are not valid JSON`,
+  );
+}
+
+function readToolMessage(
+  message: JsonValue,
+  number: number,
+): RecordedToolMessage | undefined {
+  const entry = jsonObjectOf(message);
+  if (entry === undefined) {
+    throw new Error(`Recorded message ${number} must be an object`);
+  }
+  // Some readers keep the offered tool definitions as an entry with no role.
+  if (
+    entry.role === undefined &&
+    (entry.tools !== undefined || entry.tool_definitions !== undefined)
+  ) {
+    return undefined;
+  }
+  const role = entry.role;
+  if (
+    role !== "system" &&
+    role !== "developer" &&
+    role !== "user" &&
+    role !== "assistant" &&
+    role !== "tool"
+  ) {
+    throw new Error(`Recorded message ${number}.role is unsupported`);
+  }
+  const unknownShape = (what: string) =>
+    new Error(
+      `Recorded message ${number} has a shape replay does not know (${what})`,
+    );
+  if (entry.function_call !== undefined && entry.function_call !== null) {
+    throw unknownShape("function_call");
+  }
+  if (Object.keys(entry).some((key) => key.startsWith("tool_calls."))) {
+    throw unknownShape("flattened tool call keys");
+  }
+  const calls: RecordedToolMessage["calls"][number][] = [];
+  const results: RecordedToolMessage["results"][number][] = [];
+  if (entry.tool_calls !== undefined && entry.tool_calls !== null) {
+    if (!Array.isArray(entry.tool_calls)) throw unknownShape("tool_calls");
+    for (const call of entry.tool_calls) {
+      const fn = jsonObjectOf(jsonObjectOf(call)?.function);
+      if (typeof fn?.name !== "string" || fn.name.length === 0) {
+        throw unknownShape("tool_calls");
+      }
+      calls.push({
+        id: recordedCallId(jsonObjectOf(call)!.id),
+        name: fn.name,
+        arguments: recordedArguments(fn.arguments, number),
+      });
+    }
+  }
+  const texts: string[] = [];
+  if (typeof entry.content === "string") {
+    texts.push(entry.content);
+  } else if (entry.content !== undefined && entry.content !== null) {
+    throw unknownShape("content");
+  } else if (Array.isArray(entry.parts)) {
+    for (const [partIndex, value] of entry.parts.entries()) {
+      const part = jsonObjectOf(value);
+      if (part?.type === "text" && typeof part.content === "string") {
+        texts.push(part.content);
+      } else if (part?.type === "reasoning") {
+        // The model's reasoning is not part of the conversation it is sent.
+      } else if (part?.type === "tool_call") {
+        if (typeof part.name !== "string" || part.name.length === 0) {
+          throw unknownShape("tool_call part");
+        }
+        calls.push({
+          id: recordedCallId(part.id),
+          name: part.name,
+          arguments: recordedArguments(part.arguments, number),
+        });
+      } else if (part?.type === "tool_call_response") {
+        const response =
+          part.response !== undefined ? part.response : part.result;
+        if (response === undefined) {
+          throw unknownShape("tool result without a response");
+        }
+        results.push({
+          id: recordedCallId(part.id),
+          content:
+            typeof response === "string" ? response : JSON.stringify(response),
+        });
+      } else {
+        throw new Error(
+          `Recorded message ${number}.parts[${partIndex}] is neither text, reasoning nor a tool part`,
+        );
+      }
+    }
+  } else if (calls.length === 0) {
+    throw new Error(
+      `Recorded message ${number} must have string content or text parts`,
+    );
+  }
+  if (calls.length > 0 && role !== "assistant") {
+    throw unknownShape("tool call outside an assistant message");
+  }
+  if (results.length > 0 && role !== "tool") {
+    throw unknownShape("tool result outside a tool message");
+  }
+  if (role === "tool" && results.length > 0 && texts.length > 0) {
+    throw unknownShape("text beside tool results");
+  }
+  if (role === "tool" && results.length === 0) {
+    if (typeof entry.tool_call_id !== "string") {
+      throw new Error(
+        `Recorded message ${number}.tool_call_id must be a string`,
+      );
+    }
+    results.push({
+      id: recordedCallId(entry.tool_call_id),
+      content: texts.join("\n"),
+    });
+  }
+  return {
+    number,
+    role,
+    text: texts.join("\n"),
+    hasText: texts.length > 0,
+    calls,
+    results,
+  };
+}
+
+// Tool and JSON cases send the conversation up to the step with its earlier tool calls and
+// tool results, in the OpenAI Chat Completions shape. Such a provider refuses a tool message
+// that does not answer the assistant message right before it, and an assistant tool call left
+// without a result, so those conversations are refused here instead.
+export function toToolWireMessages(
+  messages: readonly JsonValue[],
+  system?: string,
+): ChatMessage[] {
+  const recorded = messages.flatMap((message, index) => {
+    const read = readToolMessage(message, index + 1);
+    return read === undefined ? [] : [read];
+  });
+  const recordedIds = new Set(
+    recorded.flatMap(({ calls, results }) =>
+      [...calls, ...results].flatMap(({ id }) =>
+        id === undefined ? [] : [id],
+      ),
+    ),
+  );
+  const earlierCallIds = new Set<string>();
+  let open:
+    | {
+        number: number;
+        calls: { id: string; recorded: boolean; answered: boolean }[];
+      }
+    | undefined;
+  const closeOpenCalls = () => {
+    if (open?.calls.some(({ answered }) => !answered)) {
+      throw new Error(
+        `Recorded message ${open.number} has a tool call with no result after it`,
+      );
+    }
+    open = undefined;
+  };
+  const wire: ChatMessage[] = [];
+  for (const message of recorded) {
+    if (message.role === "tool") {
+      for (const result of message.results) {
+        const matching = (open?.calls ?? []).filter(
+          (call) =>
+            result.id === undefined || (call.recorded && call.id === result.id),
+        );
+        const call = matching.find(({ answered }) => !answered);
+        if (call === undefined) {
+          throw new Error(
+            matching.length > 0
+              ? `Recorded message ${message.number} has a second result for a tool call`
+              : result.id !== undefined && earlierCallIds.has(result.id)
+                ? `Recorded message ${message.number} has a tool result that does not directly follow its call`
+                : `Recorded message ${message.number} has a tool result whose call is not in an earlier assistant message`,
+          );
+        }
+        call.answered = true;
+        wire.push({
+          role: "tool",
+          content: result.content,
+          tool_call_id: call.id,
+        });
+      }
+      continue;
+    }
+    closeOpenCalls();
+    if (message.calls.length === 0) {
+      wire.push({ role: message.role, content: message.text });
+      continue;
+    }
+    const calls = message.calls.map((call, callIndex) => {
+      let id = call.id ?? `call_${message.number}_${callIndex + 1}`;
+      while (call.id === undefined && recordedIds.has(id)) id += "_";
+      if (call.id !== undefined) earlierCallIds.add(call.id);
+      return { ...call, id, recorded: call.id !== undefined };
+    });
+    open = {
+      number: message.number,
+      calls: calls.map(({ id, recorded }) => ({
+        id,
+        recorded,
+        answered: false,
+      })),
+    };
+    wire.push({
+      role: "assistant",
+      content: message.hasText ? message.text : null,
+      tool_calls: calls.map(({ id, name, arguments: args }) => ({
+        id,
+        type: "function",
+        function: { name, arguments: args },
+      })),
+    });
+  }
+  closeOpenCalls();
   return system === undefined
     ? wire
     : [{ role: "system", content: system }, ...wire];

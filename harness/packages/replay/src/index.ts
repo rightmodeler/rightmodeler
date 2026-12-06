@@ -6,6 +6,7 @@ export {
   recordedAnswerText,
   replayModeA,
   replayPreferences,
+  toToolWireMessages,
   toWireMessages,
   type BlockedCell,
   type RecordedCase,
