@@ -532,3 +532,435 @@ describe("toToolWireMessages", () => {
     );
   });
 });
+
+// Swarm: each seeded run switches on a random subset of features (calls that lose their id,
+// results that lose theirs, ids reused across messages, results out of order, dropped, repeated
+// or stray, the definitions marker, reasoning and image entries, and the shape chosen per entry)
+// and builds a random conversation from them. RIGHTMODELER_SWARM_RUNS raises the number of
+// seeds for a long run.
+const runs = Number(process.env.RIGHTMODELER_SWARM_RUNS ?? 500);
+
+function mulberry32(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let value = state;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
+// An id as recorded: a value, or missing in one of the ways traces leave it out.
+type RecordedId = string | "absent" | "null" | "empty";
+const missingIds = ["absent", "null", "empty"] as const;
+const isMissing = (id: RecordedId) =>
+  (missingIds as readonly string[]).includes(id);
+// Ids reused across messages, two of them the positional ids that calls without one in the
+// second and third message would take.
+const reusedIds = ["c1", "c2", "call_2_1", "call_3_1"];
+
+type Entry =
+  | { kind: "user" | "assistant" | "reasoning" | "image" | "definitions" }
+  | {
+      kind: "calls";
+      text: string | null;
+      calls: { id: RecordedId; name: string; args: JsonValue }[];
+    }
+  | {
+      kind: "results";
+      results: {
+        id: RecordedId;
+        content: JsonValue;
+        key: "response" | "result";
+      }[];
+    };
+type ShapedEntry = Entry & { shape: Shape };
+
+function withId(key: string, id: RecordedId) {
+  if (id === "absent") return {};
+  if (id === "null") return { [key]: null };
+  if (id === "empty") return { [key]: "" };
+  return { [key]: id };
+}
+
+function recordedEntry(entry: ShapedEntry): JsonValue {
+  if (entry.kind === "calls") {
+    return entry.shape === "openai"
+      ? {
+          role: "assistant",
+          content: entry.text,
+          tool_calls: entry.calls.map((call) => ({
+            ...withId("id", call.id),
+            type: "function",
+            function: { name: call.name, arguments: JSON.stringify(call.args) },
+          })),
+        }
+      : {
+          role: "assistant",
+          parts: [
+            ...(entry.text === null
+              ? []
+              : [{ type: "text", content: entry.text }]),
+            ...entry.calls.map((call) => ({
+              type: "tool_call",
+              ...withId("id", call.id),
+              name: call.name,
+              arguments: call.args,
+            })),
+          ],
+        };
+  }
+  if (entry.kind === "results") {
+    // The OpenAI shape holds one result per message, as text.
+    return entry.shape === "openai"
+      ? {
+          role: "tool",
+          ...withId("tool_call_id", entry.results[0]!.id),
+          content: entry.results[0]!.content as string,
+        }
+      : {
+          role: "tool",
+          parts: entry.results.map((result) => ({
+            type: "tool_call_response",
+            ...withId("id", result.id),
+            [result.key]: result.content,
+          })),
+        };
+  }
+  return entries[entry.shape][entry.kind];
+}
+
+function buildConversation(seed: number): {
+  conversation: ShapedEntry[];
+  system: string | undefined;
+} {
+  const random = mulberry32(seed);
+  const chance = (p: number) => random() < p;
+  const pick = <T>(items: readonly T[]): T =>
+    items[Math.floor(random() * items.length)]!;
+  const features = {
+    missingCallIds: chance(0.5),
+    missingResultIds: chance(0.5),
+    reuseIds: chance(0.5),
+    shuffleResults: chance(0.5),
+    dropResults: chance(0.3),
+    repeatResults: chance(0.3),
+    strayResults: chance(0.3),
+    noise: chance(0.4),
+    mixShapes: chance(0.5),
+  };
+  const conversationShape: Shape = pick(["openai", "parts"]);
+  const shape = () =>
+    features.mixShapes ? pick(["openai", "parts"] as const) : conversationShape;
+  let nextId = 1;
+  const freshIds = (count: number) =>
+    features.reuseIds
+      ? [...reusedIds].sort(() => random() - 0.5).slice(0, count)
+      : Array.from({ length: count }, () => `id-${nextId++}`);
+  const content = (s: Shape): JsonValue => {
+    const value = chance(0.5) ? `result ${nextId++}` : { status: nextId++ };
+    return s === "openai" && typeof value !== "string"
+      ? JSON.stringify(value)
+      : value;
+  };
+  const conversation: ShapedEntry[] = [];
+  const pushResults = (ids: RecordedId[]) => {
+    let index = 0;
+    while (index < ids.length) {
+      const s = shape();
+      const size = s === "openai" ? 1 : 1 + Math.floor(random() * 2);
+      conversation.push({
+        kind: "results",
+        shape: s,
+        results: ids.slice(index, index + size).map((id) => ({
+          id,
+          content: content(s),
+          key: chance(0.5) ? "response" : "result",
+        })),
+      });
+      index += size;
+    }
+  };
+  const turns = 1 + Math.floor(random() * 6);
+  for (let turn = 0; turn < turns; turn += 1) {
+    const roll = random();
+    if (roll < 0.25) {
+      conversation.push({ kind: "user", shape: shape() });
+    } else if (roll < 0.35) {
+      conversation.push({ kind: "assistant", shape: shape() });
+    } else if (roll < 0.45 && features.noise) {
+      conversation.push({
+        kind: pick(["reasoning", "image", "definitions"] as const),
+        shape: shape(),
+      });
+    } else if (roll < 0.5 && features.strayResults) {
+      pushResults([
+        features.missingResultIds && chance(0.5)
+          ? pick(missingIds)
+          : pick([...reusedIds, "id-1"]),
+      ]);
+    } else {
+      const count = 1 + Math.floor(random() * 3);
+      const ids: RecordedId[] = freshIds(count).map((id) =>
+        features.missingCallIds && chance(0.4) ? pick(missingIds) : id,
+      );
+      conversation.push({
+        kind: "calls",
+        shape: shape(),
+        text: chance(0.5) ? null : "Checking.",
+        calls: ids.map((id, index) => ({
+          id,
+          name: pick(["lookup", "search"]),
+          args: { order: `A-${index}` },
+        })),
+      });
+      let answers: RecordedId[] = ids.map((id) =>
+        features.missingResultIds && chance(0.4)
+          ? pick(missingIds)
+          : isMissing(id)
+            ? chance(0.7)
+              ? pick(missingIds)
+              : pick([...reusedIds, "id-1"])
+            : id,
+      );
+      if (features.shuffleResults) answers.sort(() => random() - 0.5);
+      if (features.dropResults && chance(0.5)) {
+        answers = answers.filter((_, index) => index !== 0);
+      }
+      if (features.repeatResults && chance(0.5))
+        answers.push(pick(answers) ?? "c1");
+      pushResults(answers);
+    }
+  }
+  return {
+    conversation,
+    system: chance(0.5) ? "Be brief." : undefined,
+  };
+}
+
+interface Pairing {
+  entry: number;
+  result: number;
+  callEntry: number;
+  call: number;
+}
+
+// The rule written out on its own: a result with an id answers the open call that recorded
+// the same id, a result without one answers the earliest open call that has no result yet, and
+// an OpenAI tool message must hold its id as text, even an empty one.
+function expectedPairings(
+  conversation: readonly ShapedEntry[],
+): Pairing[] | undefined {
+  type OpenCall = {
+    id: string | undefined;
+    answered: boolean;
+    entry: number;
+    call: number;
+  };
+  let open: OpenCall[] = [];
+  const pairings: Pairing[] = [];
+  for (const [index, entry] of conversation.entries()) {
+    if (entry.kind === "definitions") continue;
+    if (entry.kind === "image") return undefined;
+    if (entry.kind === "results") {
+      for (const [resultIndex, result] of entry.results.entries()) {
+        if (
+          entry.shape === "openai" &&
+          (result.id === "absent" || result.id === "null")
+        ) {
+          return undefined;
+        }
+        const id = isMissing(result.id) ? undefined : result.id;
+        const call = open.find(
+          (candidate) =>
+            !candidate.answered && (id === undefined || candidate.id === id),
+        );
+        if (call === undefined) return undefined;
+        call.answered = true;
+        pairings.push({
+          entry: index,
+          result: resultIndex,
+          callEntry: call.entry,
+          call: call.call,
+        });
+      }
+      continue;
+    }
+    if (open.some(({ answered }) => !answered)) return undefined;
+    open =
+      entry.kind === "calls"
+        ? entry.calls.map((call, callIndex) => ({
+            id: isMissing(call.id) ? undefined : call.id,
+            answered: false,
+            entry: index,
+            call: callIndex,
+          }))
+        : [];
+  }
+  return open.some(({ answered }) => !answered) ? undefined : pairings;
+}
+
+const swarmRefusals = [
+  ...refusals,
+  /^Recorded message \d+\.tool_call_id must be a string$/u,
+];
+
+describe("toToolWireMessages swarm", () => {
+  it("the swarm's rule agrees with the exhaustive test's rule on every conversation it covers", () => {
+    const asEntry: Record<Kind, Entry> = {
+      user: { kind: "user" },
+      assistant: { kind: "assistant" },
+      oneCall: {
+        kind: "calls",
+        text: null,
+        calls: [{ id: "c1", name: "lookup", args: {} }],
+      },
+      twoCalls: {
+        kind: "calls",
+        text: null,
+        calls: [
+          { id: "c1", name: "lookup", args: {} },
+          { id: "c2", name: "search", args: {} },
+        ],
+      },
+      firstResult: {
+        kind: "results",
+        results: [{ id: "c1", content: "", key: "response" }],
+      },
+      secondResult: {
+        kind: "results",
+        results: [{ id: "c2", content: "", key: "response" }],
+      },
+      definitions: { kind: "definitions" },
+      reasoning: { kind: "reasoning" },
+      image: { kind: "image" },
+    };
+    for (const first of kinds) {
+      for (const sequence of sequencesFrom(first)) {
+        const conversation = sequence.map((kind) => ({
+          ...asEntry[kind],
+          shape: "parts" as const,
+        }));
+        expect(
+          expectedPairings(conversation) !== undefined,
+          sequence.join(),
+        ).toBe(sendable(sequence));
+      }
+    }
+  });
+
+  it(`swarm: ${runs} seeded random conversations with missing ids are refused by name or sent well formed, each result answering the call the rule picks`, () => {
+    const seen = {
+      sent: 0,
+      refused: 0,
+      pairedWithoutId: 0,
+      positional: 0,
+      collisions: 0,
+    };
+    const refusalsSeen = new Set<number>();
+    for (let seed = 1; seed <= runs; seed += 1) {
+      const { conversation, system } = buildConversation(seed);
+      const messages = conversation.map(recordedEntry);
+      const label = `seed ${seed}: ${JSON.stringify(messages)}`;
+      const pairings = expectedPairings(conversation);
+      let wire: ChatMessage[] | undefined;
+      let refusal: string | undefined;
+      try {
+        wire = toToolWireMessages(messages, system);
+      } catch (error) {
+        refusal = (error as Error).message;
+      }
+      expect(wire !== undefined, label).toBe(pairings !== undefined);
+      if (wire === undefined) {
+        const matched = swarmRefusals.findIndex((pattern) =>
+          pattern.test(refusal!),
+        );
+        expect(matched, `${label}: ${refusal}`).toBeGreaterThanOrEqual(0);
+        refusalsSeen.add(matched);
+        seen.refused += 1;
+        continue;
+      }
+      seen.sent += 1;
+      expectWellFormed(wire);
+      // Where each recorded entry starts in the output.
+      const starts: number[] = [];
+      let position = system === undefined ? 0 : 1;
+      for (const entry of conversation) {
+        starts.push(position);
+        position +=
+          entry.kind === "definitions"
+            ? 0
+            : entry.kind === "results"
+              ? entry.results.length
+              : 1;
+      }
+      expect(wire, label).toHaveLength(position);
+      const recordedIds = new Set(
+        conversation.flatMap((entry) =>
+          entry.kind === "calls"
+            ? entry.calls.map(({ id }) => id)
+            : entry.kind === "results"
+              ? entry.results.map(({ id }) => id)
+              : [],
+        ),
+      );
+      for (const [index, entry] of conversation.entries()) {
+        if (entry.kind !== "calls") continue;
+        const message = wire[starts[index]!]!;
+        expect("tool_calls" in message && message.content, label).toBe(
+          entry.text,
+        );
+        const sent = "tool_calls" in message ? message.tool_calls : [];
+        expect(new Set(sent.map(({ id }) => id)).size, label).toBe(sent.length);
+        for (const [callIndex, call] of entry.calls.entries()) {
+          const out = sent[callIndex]!;
+          expect(out.function.name, label).toBe(call.name);
+          expect(JSON.parse(out.function.arguments), label).toEqual(call.args);
+          if (isMissing(call.id)) {
+            // A positional id never collides with an id the trace recorded.
+            expect(recordedIds.has(out.id), label).toBe(false);
+            seen.positional += 1;
+            if (recordedIds.has(`call_${index + 1}_${callIndex + 1}`)) {
+              seen.collisions += 1;
+            }
+          } else {
+            expect(out.id, label).toBe(call.id);
+          }
+        }
+      }
+      for (const pairing of pairings!) {
+        const entry = conversation[pairing.entry]!;
+        if (entry.kind !== "results") throw new Error("not a result entry");
+        const result = entry.results[pairing.result]!;
+        const call = wire[starts[pairing.callEntry]!]!;
+        expect(wire[starts[pairing.entry]! + pairing.result], label).toEqual({
+          role: "tool",
+          content:
+            typeof result.content === "string"
+              ? result.content
+              : JSON.stringify(result.content),
+          tool_call_id:
+            "tool_calls" in call
+              ? call.tool_calls[pairing.call]!.id
+              : undefined,
+        });
+        if (isMissing(result.id)) seen.pairedWithoutId += 1;
+      }
+      if (
+        conversation.every(
+          ({ kind }) => kind === "user" || kind === "assistant",
+        )
+      ) {
+        expect(wire, label).toEqual(toWireMessages(messages, system));
+      }
+    }
+    // Every outcome was reached, so the checks above were not vacuous.
+    expect(seen.sent).toBeGreaterThan(runs / 10);
+    expect(seen.refused).toBeGreaterThan(runs / 10);
+    expect(seen.pairedWithoutId).toBeGreaterThan(0);
+    expect(seen.positional).toBeGreaterThan(0);
+    expect(seen.collisions).toBeGreaterThan(0);
+    expect([...refusalsSeen].sort()).toEqual(swarmRefusals.map((_, i) => i));
+  });
+});

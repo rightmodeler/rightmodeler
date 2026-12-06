@@ -832,3 +832,407 @@ describe("hasModelToolHistory", () => {
     }
   });
 });
+
+// Swarm: each seeded run switches on a random subset of features (several tools, nested
+// schemas, optional properties, a tool schema that does not compile, a response format, text
+// beside the calls) and builds a random tool set and a move that fits it by construction.
+// RIGHTMODELER_SWARM_RUNS raises the number of seeds for a long run.
+const runs = Number(process.env.RIGHTMODELER_SWARM_RUNS ?? 500);
+
+function mulberry32(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let value = state;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
+// The schemas the swarm writes, and a validator for exactly those. A schema with a $ref stands
+// for one that does not compile.
+type SwarmSchema =
+  | { type: "string" | "number" | "boolean" }
+  | { type: "array"; items: SwarmSchema }
+  | {
+      type: "object";
+      properties: Record<string, SwarmSchema>;
+      required: string[];
+      $ref?: string;
+    };
+
+function swarmValidate(
+  schema: JsonValue,
+  value: JsonValue,
+): string | undefined | "skip" {
+  const rule = schema as SwarmSchema;
+  if (rule.type === "object" && rule.$ref !== undefined) return "skip";
+  const problem = (
+    rule: SwarmSchema,
+    value: JsonValue,
+    at: string,
+  ): string | undefined => {
+    switch (rule.type) {
+      case "string":
+      case "number":
+      case "boolean":
+        return typeof value === rule.type
+          ? undefined
+          : `${at} must be ${rule.type}`;
+      case "array":
+        if (!Array.isArray(value)) return `${at} must be array`;
+        for (const [index, item] of value.entries()) {
+          const found = problem(rule.items, item, `${at}/${index}`);
+          if (found !== undefined) return found;
+        }
+        return undefined;
+      case "object": {
+        if (
+          typeof value !== "object" ||
+          value === null ||
+          Array.isArray(value)
+        ) {
+          return `${at} must be object`;
+        }
+        for (const key of rule.required) {
+          if (!(key in value))
+            return `${at} must have required property '${key}'`;
+        }
+        for (const [key, property] of Object.entries(rule.properties)) {
+          if (!(key in value)) continue;
+          const found = problem(property, value[key]!, `${at}/${key}`);
+          if (found !== undefined) return found;
+        }
+        return undefined;
+      }
+    }
+  };
+  return problem(rule, value, "");
+}
+
+// A value of another type than the schema's, so it never fits it.
+function wrongValue(rule: SwarmSchema): JsonValue {
+  return { string: 1, number: "1", boolean: "true", array: {}, object: [] }[
+    rule.type
+  ];
+}
+
+describe("next move swarm", () => {
+  function buildRun(seed: number) {
+    const random = mulberry32(seed);
+    const chance = (p: number) => random() < p;
+    const pick = <T>(items: readonly T[]): T =>
+      items[Math.floor(random() * items.length)]!;
+    const shuffled = <T>(items: readonly T[]): T[] =>
+      items
+        .map((item) => ({ item, key: random() }))
+        .sort((a, b) => a.key - b.key)
+        .map(({ item }) => item);
+    const features = {
+      manyTools: chance(0.5),
+      nested: chance(0.5),
+      optional: chance(0.5),
+      uncompiled: chance(0.3),
+      format: chance(0.5),
+      textBeside: chance(0.5),
+    };
+    const objectSchema = (depth: number): SwarmSchema & { type: "object" } => {
+      const keys = shuffled([
+        "order_id",
+        "reason",
+        "amount",
+        "items",
+        "note",
+        "flag",
+      ]).slice(0, 1 + Math.floor(random() * 3));
+      const leaf = (): SwarmSchema =>
+        pick([
+          { type: "string" },
+          { type: "number" },
+          { type: "boolean" },
+        ] as const);
+      const properties = Object.fromEntries(
+        keys.map((key): [string, SwarmSchema] => [
+          key,
+          features.nested && depth < 2 && chance(0.4)
+            ? pick([
+                () => objectSchema(depth + 1),
+                () => ({ type: "array" as const, items: leaf() }),
+              ])()
+            : leaf(),
+        ]),
+      );
+      return {
+        type: "object",
+        properties,
+        required: keys.filter(() => !features.optional || chance(0.5)),
+      };
+    };
+    const fitting = (rule: SwarmSchema): JsonValue => {
+      switch (rule.type) {
+        case "string":
+          return pick(["ORD-1", "late", "", "two words"]);
+        case "number":
+          return pick([0, 1, 2.5, -3]);
+        case "boolean":
+          return chance(0.5);
+        case "array":
+          return Array.from({ length: Math.floor(random() * 3) }, () =>
+            fitting(rule.items),
+          );
+        case "object":
+          return Object.fromEntries(
+            shuffled(Object.keys(rule.properties))
+              .filter((key) => rule.required.includes(key) || chance(0.5))
+              .map((key) => [key, fitting(rule.properties[key]!)]),
+          );
+      }
+    };
+    const names = shuffled([
+      "lookup_order",
+      "list_orders",
+      "refund",
+      "cancel",
+      "search",
+    ]).slice(0, features.manyTools ? 2 + Math.floor(random() * 3) : 1);
+    const schemas = new Map(
+      names.map((name) => {
+        const schema = objectSchema(0);
+        return [
+          name,
+          features.uncompiled && chance(0.5)
+            ? { ...schema, $ref: "#/nowhere" }
+            : schema,
+        ];
+      }),
+    );
+    const tools: ToolDefinition[] = names.map((name) => ({
+      type: "function",
+      function: {
+        name,
+        ...(chance(0.5) ? { description: `Run ${name}.` } : {}),
+        parameters: schemas.get(name)! as Record<string, JsonValue>,
+      },
+    }));
+    const answerSchema = objectSchema(0);
+    const responseFormat: ResponseFormat | undefined = features.format
+      ? pick([
+          { type: "json_object" },
+          {
+            type: "json_schema",
+            json_schema: {
+              name: "answer",
+              schema: answerSchema as Record<string, JsonValue>,
+            },
+          },
+        ] as const)
+      : undefined;
+    const callsMove = chance(0.6);
+    const move: NextMove = callsMove
+      ? {
+          text: features.textBeside && chance(0.5) ? "I will check." : null,
+          toolCalls: Array.from(
+            { length: 1 + Math.floor(random() * 3) },
+            () => {
+              const name = pick(names);
+              return { name, arguments: fitting(schemas.get(name)!) };
+            },
+          ),
+        }
+      : {
+          text:
+            responseFormat === undefined
+              ? pick(["Order 1 shipped.", "{}", "[1]"])
+              : JSON.stringify(
+                  fitting(answerSchema),
+                  null,
+                  chance(0.5) ? 2 : 0,
+                ),
+          toolCalls: [],
+        };
+    return {
+      random,
+      chance,
+      pick,
+      shuffled,
+      tools,
+      schemas,
+      answerSchema,
+      responseFormat,
+      move,
+    };
+  }
+
+  it(`swarm: ${runs} seeded random moves render the same whatever the call order, call ids and key order, in every recorded shape`, () => {
+    let checked = 0;
+    for (let seed = 1; seed <= runs; seed += 1) {
+      const { random, chance, pick, shuffled, move } = buildRun(seed);
+      const expected = renderNextMove(move);
+      const label = `seed ${seed}: ${JSON.stringify(move)}`;
+      const calls = shuffled(move.toolCalls).map((call) => ({
+        ...call,
+        arguments: chance(0.5) ? reversedKeys(call.arguments) : call.arguments,
+      }));
+      expect(renderNextMove({ text: move.text, toolCalls: calls }), label).toBe(
+        expected,
+      );
+      expect(
+        renderNextMove(
+          candidateNextMove({
+            content: move.text ?? "",
+            toolCalls: calls.map((call) => ({
+              name: call.name,
+              arguments: JSON.stringify(
+                call.arguments,
+                null,
+                chance(0.5) ? 1 : 0,
+              ),
+            })),
+          }),
+        ),
+        label,
+      ).toBe(expected);
+      // Ids that occur nowhere else, so one in the rendering would be a leak.
+      const callIds = calls.map(() =>
+        chance(0.3) ? undefined : `zzid-${Math.floor(random() * 1_000)}`,
+      );
+      const shapes = recordedShapes(calls, callIds, move.text);
+      const shape = pick(Object.keys(shapes));
+      const recorded = recordedNextMove(shapes[shape]!);
+      expect(recorded, `${label} / ${shape}`).toBeDefined();
+      const rendered = renderNextMove(recorded!);
+      expect(rendered, `${label} / ${shape}`).toBe(expected);
+      expect(rendered, `${label} / ${shape}`).not.toContain("zzid-");
+      checked += 1;
+    }
+    expect(checked).toBe(runs);
+  });
+
+  it(`swarm: ${runs} seeded random moves that fit their schemas are valid, and one mutation that breaks a schema is invalid for the right reason`, () => {
+    const reasons = new Map<Expected, number>();
+    for (let seed = 1; seed <= runs; seed += 1) {
+      const run = buildRun(seed);
+      const {
+        chance,
+        pick,
+        tools,
+        schemas,
+        answerSchema,
+        responseFormat,
+        move,
+      } = run;
+      const label = `seed ${seed}: ${JSON.stringify({ tools, responseFormat, move })}`;
+      const validity = (candidate: NextMove) =>
+        validateNextMove({
+          move: candidate,
+          tools,
+          ...(responseFormat === undefined ? {} : { responseFormat }),
+          validate: swarmValidate,
+        });
+      for (const call of move.toolCalls) {
+        expect([undefined, "skip"], label).toContain(
+          swarmValidate(schemas.get(call.name)!, call.arguments),
+        );
+      }
+      expect(validity(move), label).toEqual({ valid: true });
+      expect(
+        validity({ text: move.text, toolCalls: run.shuffled(move.toolCalls) }),
+        label,
+      ).toEqual({ valid: true });
+
+      // One mutation, and what it must give, from how it was made.
+      let mutated: NextMove;
+      let expected: Expected;
+      let names: string | undefined;
+      if (move.toolCalls.length > 0) {
+        const index = Math.floor(run.random() * move.toolCalls.length);
+        const call = move.toolCalls[index]!;
+        const schema = schemas.get(call.name)!;
+        const kind = pick([
+          "unknown_tool",
+          "arguments_not_object",
+          "arguments_schema",
+        ] as const);
+        let replacement: NextMove["toolCalls"][number];
+        if (kind === "unknown_tool") {
+          replacement = { name: "not_offered", arguments: call.arguments };
+          expected = "unknown_tool";
+          names = "not_offered";
+        } else if (kind === "arguments_not_object") {
+          replacement = {
+            name: call.name,
+            arguments: pick([
+              [],
+              [call.arguments],
+              3,
+              "text",
+              null,
+              '{"order_id":',
+            ]),
+          };
+          expected = "arguments_not_object";
+          names = call.name;
+        } else {
+          if (schema.type !== "object")
+            throw new Error("tool schemas are objects");
+          const key = pick(Object.keys(schema.properties));
+          replacement = {
+            name: call.name,
+            arguments: {
+              ...(call.arguments as Record<string, JsonValue>),
+              [key]: wrongValue(schema.properties[key]!),
+            },
+          };
+          // A tool schema that does not compile accepts any object.
+          expected = schema.$ref === undefined ? "arguments_schema" : "valid";
+          names = call.name;
+        }
+        mutated = {
+          text: move.text,
+          toolCalls: move.toolCalls.map((other, at) =>
+            at === index ? replacement : other,
+          ),
+        };
+      } else if (responseFormat !== undefined && chance(0.5)) {
+        mutated = {
+          text: pick([null, "Order 1 shipped.", "{order"]),
+          toolCalls: [],
+        };
+        expected = "not_json";
+      } else if (responseFormat !== undefined) {
+        if (answerSchema.type !== "object")
+          throw new Error("answer schemas are objects");
+        const key = pick(Object.keys(answerSchema.properties));
+        mutated = {
+          text: JSON.stringify({
+            ...(JSON.parse(move.text!) as Record<string, JsonValue>),
+            [key]: wrongValue(answerSchema.properties[key]!),
+          }),
+          toolCalls: [],
+        };
+        // json_object asks only for JSON.
+        expected = responseFormat.type === "json_schema" ? "schema" : "valid";
+      } else {
+        // Without a response format any text is an answer for the judge.
+        mutated = { text: pick(["Order 1 shipped.", "{order"]), toolCalls: [] };
+        expected = "valid";
+      }
+      const result = validity(mutated);
+      expect(result.valid ? "valid" : result.reason, label).toBe(expected);
+      if (!result.valid && names !== undefined) {
+        expect(result.detail.startsWith(names), label).toBe(true);
+      }
+      reasons.set(expected, (reasons.get(expected) ?? 0) + 1);
+    }
+    // Each outcome was reached, so the checks above were not vacuous.
+    expect([...reasons.keys()].sort()).toEqual([
+      "arguments_not_object",
+      "arguments_schema",
+      "not_json",
+      "schema",
+      "unknown_tool",
+      "valid",
+    ]);
+  });
+});
