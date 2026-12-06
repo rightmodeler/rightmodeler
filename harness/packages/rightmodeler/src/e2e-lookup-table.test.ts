@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { FsStore, reportKey } from "@rightmodeler/core";
 import { afterAll, describe, expect, it } from "vitest";
 
 import {
@@ -14,6 +15,7 @@ import {
   runCli,
   secret,
   startStub,
+  storeText,
 } from "./test-utils/e2e.js";
 
 const casesPath = fileURLToPath(
@@ -205,9 +207,44 @@ describe("lookup-table app on reference cases", () => {
         abstainReason: { reason: "bound_call_sites_not_replayable" },
       });
     }
-    expect(await readFile(output.reportPath, "utf8")).toContain(
-      "bound_call_sites_not_replayable",
+    const report = await readFile(output.reportPath, "utf8");
+    expect(report).toContain("bound_call_sites_not_replayable");
+    // A run with no tool or JSON case keeps the report's sections and keys.
+    expect(report.split("\n").filter((line) => line.startsWith("## "))).toEqual(
+      [
+        "## Family verdicts",
+        "## Blocked families",
+        "## Reference ceilings",
+        "## Gates",
+        "## Selection",
+        "## Candidate provider errors",
+        "## Confirm",
+        "## Judge disagreement",
+        "## Cost and latency receipts",
+        "## Spend",
+        "## Stratum weights (corpus_only)",
+        "## Caps",
+      ],
     );
+    const reportJson = JSON.parse(
+      await storeText(
+        new FsStore(storeRoot),
+        reportKey("project", "report.json"),
+      ),
+    ) as Record<string, unknown>;
+    expect(Object.keys(reportJson)).toEqual([
+      "verdicts",
+      "families",
+      "referenceCeilings",
+      "judgeDisagreement",
+      "spend",
+      "stratumWeights",
+      "caps",
+      "candidateErrors",
+      "receipts",
+      "blockedFamilies",
+      "apply",
+    ]);
     expect(await allFileText(storeRoot)).not.toContain(secret);
   });
 });
