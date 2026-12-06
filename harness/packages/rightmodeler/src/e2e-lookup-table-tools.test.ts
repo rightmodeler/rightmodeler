@@ -555,6 +555,10 @@ describe("a family keyed to a call site without tools and one with tools", () =>
         .filter(({ family }) => family === "triage-ticket")
         .map(({ needsTools }) => needsTools),
     ).toEqual([true, true]);
+    // Both steps abstain; the family is named once.
+    expect(
+      warningMessages(mixed.result.stderr, "shortlist_no_capable_candidates"),
+    ).toHaveLength(1);
     expect(mixed.outcome("triage-ticket")).toMatchObject({
       verdict: { abstainReason: { reason: "no_capable_candidates" } },
     });
