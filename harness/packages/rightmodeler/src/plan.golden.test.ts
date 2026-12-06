@@ -10,10 +10,13 @@ import {
   aiSdkFixtureCopy,
   fixtureCopy,
   langgraphFixtureCopy,
+  lookupTableCases,
   lookupTableFixtureCopy,
   readStageArtifact,
   removeTemporaryDirectories,
   runCli,
+  toolLoopFixtureCopy,
+  toolLoopTracesPath,
   traceFixtures,
   traceFixturesDir,
 } from "./test-utils/e2e.js";
@@ -68,6 +71,20 @@ const pairings: Pairing[] = [
     prepare: async (label) => ({
       repo: (await lookupTableFixtureCopy(label)).repo,
       traces: referenceCasesPath,
+    }),
+  },
+  {
+    name: "lookup-table-app + reference-cases/lookup-table-app.jsonl and lookup-table-app-tools.jsonl",
+    prepare: async (label) => {
+      const { root, repo } = await lookupTableFixtureCopy(label);
+      return { repo, traces: await lookupTableCases(root) };
+    },
+  },
+  {
+    name: "tool-loop-app + traces/ai-sdk-v7-tool-loop.jsonl",
+    prepare: async (label) => ({
+      repo: (await toolLoopFixtureCopy(label)).repo,
+      traces: toolLoopTracesPath,
     }),
   },
 ];

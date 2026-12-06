@@ -17,7 +17,11 @@ export async function routeMessages(messages: string[]): Promise<string[]> {
         system:
           "Route the message to billing, shipping, account or other. Answer with the route only.",
         prompt,
-        telemetry: { functionId: "router" },
+        telemetry: {
+          functionId: "router",
+          recordInputs: false,
+          recordOutputs: false,
+        },
       });
       return text.trim();
     }),

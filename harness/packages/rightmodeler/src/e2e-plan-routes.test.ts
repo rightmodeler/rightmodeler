@@ -31,6 +31,8 @@ import {
   fixtureCopy,
   langgraphFixtureCopy,
   lastStderrEvent,
+  lookupTableCases,
+  lookupTableFixtureCopy,
   markDivergentAnswers,
   narrowDemoFixtureForApply,
   readStageArtifact,
@@ -558,6 +560,83 @@ describe("built CLI through plan routes", () => {
       await run.stub.close();
     }
   }, 180_000);
+
+  it("leaves tool and JSON cases out of a plan route's sample by name, and the text families keep their candidates", async () => {
+    const { root, repo } = await lookupTableFixtureCopy("plan-tool-cases");
+    const traces = await lookupTableCases(root);
+    const stub = await startStub();
+    const prices = await writePlanPrices(root);
+    try {
+      const result = await runCli(
+        [
+          "estimate",
+          "--traces",
+          traces,
+          "--route",
+          "claude-login",
+          "--judge-route",
+          "api",
+          "--base-url",
+          `http://127.0.0.1:${stub.port}/v1`,
+          "--api-key-env",
+          apiKeyEnv,
+          ...priceListArgs(prices),
+          "--output",
+          "json",
+          "--repo",
+          repo,
+        ],
+        { env: planEnv(root, "plan-tool-cases") },
+      );
+
+      expect(result.code, result.stderr).toBe(0);
+      expect(
+        warningMessages(result.stderr, "plan_route_cases_left_out"),
+      ).toEqual(
+        [
+          ["chat-agent", 88],
+          ["extract-invoice", 88],
+          ["triage-ticket", 84],
+        ].map(
+          ([family, cases]) =>
+            `Family ${family}: 84 of ${cases} recorded cases need tools or a response schema, which the claude-login route cannot send, so they were left out of the replay sample.`,
+        ),
+      );
+      const shortlist = (await readStageArtifact(
+        join(repo, ".rightmodeler"),
+        "shortlist",
+      )) as {
+        familyPlans: Array<{ familyId: string; stepIds: string[] }>;
+        cases: Array<{ family: string }>;
+      };
+      const textSteps = shortlist.familyPlans
+        .filter(({ familyId }) =>
+          ["enrich-keywords", "enrich-summary", "router"].includes(familyId),
+        )
+        .flatMap(({ stepIds }) => stepIds);
+      expect(textSteps).toHaveLength(3);
+      const estimate = JSON.parse(result.stdout) as {
+        shortlist: Array<{ stepId: string; candidateIds: string[] }>;
+      };
+      expect(estimate.shortlist.map(({ stepId }) => stepId).sort()).toEqual(
+        textSteps.sort(),
+      );
+      for (const { candidateIds } of estimate.shortlist) {
+        expect(candidateIds.length).toBeGreaterThan(0);
+      }
+      expect(
+        shortlist.cases.filter(({ family }) =>
+          ["chat-agent", "extract-invoice", "triage-ticket"].includes(family),
+        ),
+      ).toEqual([]);
+      expect(modelCalls(await stubRecords(root, "plan-tool-cases"))).toEqual(
+        [],
+      );
+      expect(chatModels(stub)).toEqual([]);
+    } finally {
+      await stub.close();
+    }
+  });
 
   it("stops at plan_usage_limit (exit 2) and resumes on rerun without repeating completed calls", async () => {
     const run = await planRouteRun("plan-usage-limit");

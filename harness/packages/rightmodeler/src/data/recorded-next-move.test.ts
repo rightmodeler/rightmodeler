@@ -45,6 +45,7 @@ const expected: Record<
   "traces/ai-sdk-v7-genai.jsonl": { text: 144, calls: 6, unread: 0 },
   "traces/ai-sdk-v7-legacy-split.jsonl": { text: 7, calls: 1, unread: 0 },
   "traces/ai-sdk-v7-legacy.jsonl": { text: 144, calls: 6, unread: 0 },
+  "traces/ai-sdk-v7-tool-loop.jsonl": { text: 60, calls: 60, unread: 0 },
   "traces/bifrost.jsonl": { text: 5, calls: 1, unread: 0 },
   "traces/braintrust.jsonl": { text: 1, calls: 1, unread: 0 },
   "traces/claude-code.jsonl": { text: 0, calls: 0, unread: 2 },
@@ -61,6 +62,11 @@ const expected: Record<
   "traces/otel-genai.json": { text: 70, calls: 7, unread: 0 },
   "traces/weave.jsonl": { text: 1, calls: 1, unread: 0 },
   "reference-cases/lookup-table-app.jsonl": { text: 260, calls: 0, unread: 0 },
+  "reference-cases/lookup-table-app-tools.jsonl": {
+    text: 126,
+    calls: 126,
+    unread: 0,
+  },
 };
 
 async function readSteps(file: string) {
@@ -101,9 +107,14 @@ describe("recordedNextMove on the fixture traces", () => {
       }
       counts.calls += 1;
       for (const call of move.toolCalls) {
-        expect(call.name).toBe("lookup_order");
         expect(Object.keys(call.arguments as object)).toHaveLength(1);
-        expect(Object.values(call.arguments as object)[0]).toMatch(/^ORD-/u);
+        const [value] = Object.values(call.arguments as object);
+        if (call.name === "routeTicket") {
+          expect(value).toMatch(/^(billing|shipping|account|other)$/u);
+        } else {
+          expect(["lookup_order", "lookupOrder"]).toContain(call.name);
+          expect(value).toMatch(/^ORD-/u);
+        }
       }
     }
     expect(counts).toEqual(expected[file]);

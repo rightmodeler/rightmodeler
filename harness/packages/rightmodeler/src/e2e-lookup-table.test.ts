@@ -89,7 +89,7 @@ describe("lookup-table app on reference cases", () => {
       )
       .filter(({ event }) => event === "warning");
     expect(warnings.map(({ code }) => code)).toEqual(["call_sites_collapsed"]);
-    expect(warnings[0]!.message).toContain("src/lib/enrich.ts lines 26 and 30");
+    expect(warnings[0]!.message).toContain("src/lib/enrich.ts lines 34 and 42");
     expect(warnings[0]!.message).toContain("functionId");
 
     const storeRoot = join(repo, ".rightmodeler");
@@ -140,9 +140,15 @@ describe("lookup-table app on reference cases", () => {
           traceKey: "extract-invoice",
           requirements: ["structured_output"],
         },
+        {
+          path: "src/lib/triage.ts",
+          slug: "js-ai-sdk-generate-text",
+          traceKey: "triage-ticket",
+          requirements: ["tools"],
+        },
       ]),
     );
-    expect(scan.records).toHaveLength(6);
+    expect(scan.records).toHaveLength(7);
     const enrich = scan.records.filter(
       ({ traceKey }) =>
         traceKey === "enrich-summary" || traceKey === "enrich-keywords",
@@ -153,7 +159,7 @@ describe("lookup-table app on reference cases", () => {
         ({ callSite, traceKey }) =>
           callSite.path === "src/lib/enrich.ts" && traceKey === undefined,
       )!.callSite.line,
-    ).toBe(26);
+    ).toBe(34);
     expect(
       scan.records.every(({ currentModel }) => currentModel === null),
     ).toBe(true);
@@ -171,9 +177,12 @@ describe("lookup-table app on reference cases", () => {
     expect(
       reconcile.traceStepBindings.every(({ via }) => via === "trace_key"),
     ).toBe(true);
+    // These cases hold no triage-ticket family, so its call site has no traced model.
     for (const record of reconcile.records) {
       expect(record.currentModel).toBe(
-        record.traceKey === undefined ? null : "acme/large-1",
+        record.traceKey === undefined || record.traceKey === "triage-ticket"
+          ? null
+          : "acme/large-1",
       );
     }
 

@@ -29,7 +29,11 @@ export async function extractInvoices(
             ],
           },
         ],
-        telemetry: { functionId: "extract-invoice" },
+        telemetry: {
+          functionId: "extract-invoice",
+          recordInputs: false,
+          recordOutputs: false,
+        },
       });
       return output;
     }),
