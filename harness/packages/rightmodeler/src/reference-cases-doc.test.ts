@@ -52,4 +52,29 @@ describe("reference cases doc", () => {
       }),
     ]);
   });
+
+  it("gives a tool case and a JSON case the OpenAI log reader reads with their request fields", () => {
+    const [, tool, json] = [...doc.matchAll(/```json\n([\s\S]*?)\n```/gu)].map(
+      (match) => openAiJsonlAdapter.adapt([JSON.parse(match[1]!)])[0]?.steps,
+    );
+    expect(tool).toEqual([
+      expect.objectContaining({
+        family: "triage-ticket",
+        tools: [
+          expect.objectContaining({
+            type: "function",
+            function: expect.objectContaining({ name: "routeTicket" }),
+          }),
+        ],
+        toolChoice: "required",
+      }),
+    ]);
+    expect(json).toEqual([
+      expect.objectContaining({
+        family: "extract-invoice",
+        responseFormat: expect.objectContaining({ type: "json_schema" }),
+      }),
+    ]);
+    expect(json?.[0]).not.toHaveProperty("tools");
+  });
 });

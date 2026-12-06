@@ -8,9 +8,12 @@ steps on candidate models from your provider's live catalog (by default up to th
 ones released in the last 90 days; models you name with `--candidate` at any price, or newer
 models at any price with `--include-newer`; a candidate that costs more than the current
 model is report only), and has a judge from a different vendor, or your own evaluator, grade
-every answer against the output you accepted. Replay sends recorded text conversations: cases
-whose conversation carries tool calls, tool definitions or non-text parts are left out of the
-replay sample today, and the run says how many. It abstains when the evidence is thin. A swap
+every answer against the output you accepted. Replay sends each recorded step on its own: the
+conversation up to that step, with the tool definitions and the response schema the trace
+recorded. The candidate's next move (text, tool calls or a JSON object) is graded against the
+one you accepted, and no tool is run. Cases with non-text parts, and cases whose trace does not
+record the tool definitions or the schema the call needs, are left out of the replay sample, and
+the run says how many. It abstains when the evidence is thin. A swap
 that clears every release gate and does not cost more becomes a draft pull request that changes only model identifiers, with
 the evidence attached, for a person to review and merge. `watch` follows the pull request
 through review and CI, and `rollback` opens a pull request that restores the exact

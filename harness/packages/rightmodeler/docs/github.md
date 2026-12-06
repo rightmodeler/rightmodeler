@@ -60,7 +60,7 @@ Apply:
 
 - `candidate_price_unknown`: the stored evidence does not carry the list price of a validated candidate, or of the recorded model at any call site of its family, so rightmodeler cannot show that the swap does not cost more. Run `init` again to refresh the evidence. A call site with no recorded price does not refuse on its own: the candidate is compared with the call sites that record one.
 - `candidate_costs_more`: every validated candidate costs more than the recorded model at a call site that records a price, so the result is report only and no pull request is opened. `detail.families` gives each family's candidate and both list prices in USD per million tokens.
-- `no_confirmed_recommendation`: no recommended family has confirmed or not-required cascade evidence.
+- `no_confirmed_recommendation`: no recommended family has confirmed or not-required cascade evidence. A family whose replayed steps follow the model's own earlier tool calls needs confirmation, so it shows `recommend (unconfirmed)` and is left out until `confirm` runs with `--modeb-config` (see [Mode B](modeb.md)).
 - `release_gate_failed`: at least one release gate is not green.
 - `inconsistent_evidence`: the selected families do not share one evidence revision, corpus and gate policy.
 - `previously_rejected`: this evidence and swap set was previously rejected and needs new evidence before it can be proposed again.

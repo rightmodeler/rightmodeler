@@ -68,7 +68,10 @@ it asks a new question.
 `computeEvidenceQuestionId` in `core/src/identity.ts` hashes exactly those six fields. The
 pipeline's `evidenceQuestionIdentity` binds `promptRevision` to the replay prompt revision and
 `replayMode` to `single_shot`, and folds the family, its step ids and any reproof request ids
-into `stepFingerprint`.
+into `stepFingerprint`. A family with at least one placed tool or JSON case also folds in
+`requestShape: { revision: "next-move-v1", extras }`, where `extras` is a digest over those cases
+in case id order: each case id with its tool definitions, tool choice, response format and output
+cap. A text-only family's id is byte for byte what it was before tool steps were replayed.
 
 ### Reconciliation happens before any spend
 
@@ -91,8 +94,10 @@ family: a site that another family's key claims, or that several families' trace
 never used. Cases that cannot be tied to a call site of the family alone are left out of the
 replay sample, and a family with none abstains before any spend, with
 `ambiguous_call_site_binding` or `unmatched_call_site_binding`, or with
-`bound_call_sites_not_replayable` when every call site its traces matched needs tools or
-structured output. Nothing is assigned by path order.
+`bound_call_sites_not_replayable` when none was ambiguous and some were left out because their call
+site needs tool definitions, a tool choice or a response schema that their trace did not record. A case that carries
+tool definitions may also sit on a call site the scanner did not flag. Nothing is assigned by path
+order.
 
 ## 3. State
 
@@ -114,6 +119,15 @@ The ledger stores immutable typed facts linked by identifiers.
 
 An `Execution` materializes into exactly one outcome. Every attempt is charged. Exactly one is
 scored.
+
+A text answer is stored in `finalOutput` as a string, as it always was. An answer with tool calls
+is stored as `{ text, toolCalls: [{ name, arguments }] }`, with `arguments` parsed, or kept as the
+raw string when it does not parse. An invalid answer to a tool or JSON step gets an `Assessment`
+written without a judge call: `evaluatorId: "next-move-validity"`, `rubricVersion:
+"next-move-v1"`, `passed: false`, `score: 0` and `artifactRef: { deterministic: true, outcome:
+"invalid_output", reason, detail }`. Aggregation reads such an assessment as complete,
+order-consistent evidence with no judge model, so it counts as a failed case rather than as
+`judge_evidence_incomplete`.
 
 Facts are written as immutable objects, never appended into a single replaced blob. That also
 removes the shard-overwrite failure entirely: two workers can never name the same object, so an
@@ -338,6 +352,42 @@ environment.
 SDKs that pin their own base URL are detected during `scan`. The fallback is TLS interception
 with a sandbox-trusted CA, and after that an authored per-repository adapter.
 
+### Tool and JSON steps are replayed one step at a time
+
+A case whose step recorded tool definitions is a tool case, one that recorded a response format is
+a JSON case, and a case can be both. The trace readers keep the three request fields
+(`tools`, `toolChoice`, `responseFormat`, in OpenAI chat completions shapes) beside the step;
+`messages` and `output` keep the shape every earlier version stored, so case ids and corpus
+versions do not move. Planning reads the fields by trajectory and step index from the scrubbed runs.
+
+A case is placed on a call site only when it has everything the site needs: tool definitions for a
+site that passes tools, a response schema for one that asks for structured output, a tool choice
+for one that sets it. A text case takes the path it always took (`toWireMessages`, an output cap
+of 256 tokens, the same judge request). A tool or JSON case is sent through `toToolWireMessages`,
+which turns the recorded conversation, earlier tool calls and tool results included, into chat
+completions messages, with the recorded tool definitions, tool choice and response format, and an
+output cap of `max(256, 2 * recorded output tokens + 64)`. No tool is executed: the candidate's
+next move is compared with the recorded one.
+
+The comparison, in order:
+
+1. A response cut off at the output cap (finish reason `length`) is a failure attributed
+   `silent-failure`, counted against availability and never judged.
+2. `validateNextMove` fails, without a judge call, a call to a tool that was not offered, tool call
+   arguments that do not parse or break the tool's schema, and JSON that breaks the response
+   schema. The check is skipped when the recorded answer fails it too, and a schema that does not
+   compile counts as fitting. The schema check uses `ajv` in the CLI package and is passed into
+   the replay input, so the kernel and replay packages take no new dependency.
+3. Everything else goes to the existing judge call, in both orders, with the judge prompt
+   unchanged. `renderNextMove` shows each call as `tool call: <name> <canonical arguments>`,
+   sorted so parallel calls compare in any order, with call ids left out and any text after the
+   calls; a JSON answer is canonical JSON. A tool case's judge task carries the tool definitions.
+   There is no exact-match shortcut: an answer identical to the recorded one is judged too.
+
+Under an external evaluator step 2 does not run, and the evaluator receives the request fields and
+the structured answer. The judge preference is never asked on a tool case. A step whose recorded
+messages hold the model's own tool calls needs confirmation (section 7).
+
 ### Live docs preflight
 
 No preflight is implemented. Shipped snapshots are dated and live documentation wins on any
@@ -414,7 +464,10 @@ carried onto the verdict as a reported number only: it enters no bound and no ga
 two-sided contamination model, and applying the ceiling to the worst-case bound, are deferred.
 
 **Mode A optimism is an abstention trigger.** Route to `confirm` when
-`prefixProvenance === "model_authored"` **or** `downstreamStepIds` is non-empty. Optimism is an
+`prefixProvenance === "model_authored"` **or** `downstreamStepIds` is non-empty, **or** a planned
+case of the family holds the model's own earlier tool calls in its messages
+(`hasModelToolHistory`). The last rule catches reference cases that put each step of a tool loop
+in its own trajectory, whose prefix would otherwise read as external. Optimism is an
 upstream property, so a terminal step scored on an expensive model's prefix is exactly the case
 a downstream-only rule misses. The delta itself is not measured. Routing to `confirm` is the
 whole mechanism today; a step that reaches `confirm` is scored there rather than borrowing a
@@ -552,6 +605,10 @@ personal data rather than code snippets. A mandatory scrub stage sits between `i
 Trace text is inert data everywhere it is rendered or judged: fenced, length-capped, forged
 markers defused, and flattened before it reaches Markdown, so a trace cannot forge a report row.
 Step names, justifications, and candidate outputs are data, never instructions.
+
+For a step that offers tools, the candidate model receives the recorded tool definitions and the
+earlier tool calls and tool results of that conversation. The judge receives the two answers and
+the tool definitions. No tool is executed in replay; only Mode B runs the application.
 
 Mode B never runs on the host. `local` is Mode A only, where no client code executes. The
 container backend applies no network configuration at all, so it can provide neither domain

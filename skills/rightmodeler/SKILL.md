@@ -77,6 +77,8 @@ means, and get their yes:
   email and the date; for `codex`, including the user's global instructions file) and cannot
   set temperature or an output limit, so the results measure the model inside a coding CLI.
   `rightmodeler docs model-routes` has the details.
+- It replays text steps only: cases whose step offers tools or asks for a response format are
+  left out (`plan_route_cases_left_out`).
 
 On a plan route, rightmodeler checks the sign-in itself. Never offer a plan route in CI:
 rightmodeler refuses one when `CI` is set, so use an API route there. Mode B confirmation
@@ -415,6 +417,19 @@ event with its `code` and `message`; on a plan route these include `plan_route_k
 this skill is older than the CLI. Candidate selection can add `release_window_skipped`,
 `shortlist_no_recent_candidates`, `shortlist_candidate_left_out`,
 `shortlist_no_capable_candidates`, `newer_release_date_unknown`, and `report_only_candidate`.
+Planning can add `family_cases_left_out` and `recorded_messages_not_replayable`, which say how
+many cases were left out of the replay sample and why, and `traces_read_by_earlier_version`, which
+means the stored traces were read before rightmodeler kept tool definitions and response schemas:
+offer to run `init` again with the same `--traces`.
+
+Replay sends each recorded step on its own: the conversation up to that step, with the tool
+definitions and the response schema the trace recorded. The candidate's next move (text, tool calls
+or a JSON object) is graded against the one the user accepted, and no tool is run. For a family
+with such steps, relay the report's `Tool and JSON steps (held-out half)` table: per candidate, the
+answers judged equivalent, judged not equivalent, invalid output (failed without a judge call), and
+no answer within the limit. Never say that replay ran the user's tools or validated the whole
+agent; only sandbox confirmation runs the app. A family whose steps follow the model's own earlier
+tool calls shows `recommend (unconfirmed)` until `confirm` runs with `--modeb-config`.
 
 A family shown as `recommend (report only)` cleared every release gate with a candidate whose
 list price is above the recorded model's. Present it as validated but not applied: name the

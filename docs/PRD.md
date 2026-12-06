@@ -60,8 +60,11 @@ starting with validated swaps to cheaper or newer models.
 The rightmodeler CLI reads the model calls your app already recorded, replays the recorded steps
 on cheaper or newer candidate models from your provider's live catalog, and has a judge from a
 different vendor, or your own evaluator, grade every answer against the output you accepted. Replay
-sends recorded text conversations: cases whose conversation carries tool calls, tool definitions or
-non-text parts are left out of the replay sample today, and the run says how many. A swap that
+sends each recorded step on its own: the conversation up to that step, with the tool definitions and
+the response schema the trace recorded. The candidate's next move (text, tool calls or a JSON
+object) is graded against the one you accepted, and no tool is run. Cases with non-text parts, and
+cases whose trace does not record the tool definitions or the schema the call needs, are left out of
+the replay sample, and the run says how many. A swap that
 clears every release gate and does not cost more becomes a draft pull request that changes only
 model identifiers, with the evidence attached. By default the shortlist takes models that cost less
 than the recorded one; `--include-newer` adds models released after it at any price, and
@@ -220,7 +223,7 @@ This is stronger than asking an LLM judge whether an output is good in isolation
 
 ### 9.3 Agent Trajectory Evaluation
 
-For agent logs, evaluate more than the final output (superseded: replay resends each recorded conversation as text; a case whose conversation carries tool calls, tool definitions or non-text parts, or that comes from a call site that needs tools or structured output, is left out of the replay sample, and Mode B confirmation judges only the app's final output; see `harness/packages/rightmodeler/docs/getting-started.md`).
+For agent logs, evaluate more than the final output (superseded: replay grades one recorded step at a time, with the recorded conversation up to that step, its tool definitions and its response schema, and never executes a tool; a case with non-text parts, or whose trace does not record the tool definitions or the schema its call site needs, is left out of the replay sample, and Mode B confirmation judges only the app's final output; see `harness/packages/rightmodeler/docs/getting-started.md`).
 
 Signals may include:
 

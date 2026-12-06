@@ -2,6 +2,8 @@
 
 Mode B runs confirmation cases inside a container when a recommendation can affect downstream model-authored steps. Pass a JSON file with `--modeb-config`.
 
+A tool loop needs confirmation too. Replay sends each recorded step on its own, with the conversation as recorded, so a step that follows the model's own earlier tool calls is replayed on the recorded model's calls, not on the candidate's. A family with such a step shows `recommend (unconfirmed)` until it is confirmed. Confirmation starts the app from each recorded conversation's first input and judges its final output against the last answer recorded for that conversation, so each recorded conversation must end in a text answer: one whose last recorded output holds no text, such as a conversation that ends on a tool call, leaves the family without confirmation (`confirmation_recorded_content_missing`).
+
 Confirmation makes no judge preference calls. For a candidate that costs more than the recorded model, the report's judge preference comes from the Mode A replay cases only.
 
 ```json

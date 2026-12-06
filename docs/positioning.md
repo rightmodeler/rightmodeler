@@ -56,9 +56,11 @@ Text that states the mechanism stays exact.
   (cheaper ones by default, up to three released in the last 90 days; newer ones at any price
   with `--include-newer`; or models you name with `--candidate`), and has a judge from a
   different vendor, or your own evaluator, grade every answer against the output you accepted.
-  Replay sends recorded text conversations: cases whose conversation carries tool calls, tool
-  definitions or non-text parts are left out of the replay sample today, and the run says how
-  many. A swap that clears every gate and does not cost more becomes a draft pull request that
+  Replay sends each recorded step on its own: the conversation up to that step, with the tool
+  definitions and the response schema the trace recorded. The candidate's next move (text, tool
+  calls or a JSON object) is graded against the one you accepted, and no tool is run. Cases with
+  non-text parts, and cases whose trace does not record the tool definitions or the schema the
+  call needs, are left out of the replay sample, and the run says how many. A swap that clears every gate and does not cost more becomes a draft pull request that
   changes only model identifiers, with the evidence attached. `watch` follows the pull request
   through review and CI; `rollback` opens a pull request that restores the exact pre-swap files.
   A coding-agent skill drives the same CLI.
@@ -282,8 +284,8 @@ both; Crucible on GitHub; the quickstart.
   customers or pricing, a hosted Crucible, a comparison of Crucible with other products, or that
   Crucible was copied from, based on or remade from anything.
 - That it tunes reasoning effort, prompts or retries.
-- That replay covers tool calls or tool definitions, or that it validates "with your tools": recorded
-  conversations with tool calls are left out of the replay sample today.
+- That replay runs your tools, or that it validates an agent end to end: replay grades one recorded
+  step at a time and never executes a tool. Only the sandbox confirmation runs your app.
 - That rightmodeler runs are deterministic or reproducible, or that rightmodeler does simulation
   or stress testing.
 - That a candidate is better than the recorded model, or that the judge's preference measures
