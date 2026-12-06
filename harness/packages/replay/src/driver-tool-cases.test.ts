@@ -10,6 +10,7 @@ import {
   createBudget,
   recordedAnswerText,
   replayModeA,
+  replayPreferences,
   toToolWireMessages,
   toWireMessages,
   type ChatRequest,
@@ -408,17 +409,20 @@ describe("Mode A replay of tool and JSON cases", () => {
       }),
     ]);
     expect(judge.requests).toHaveLength(2);
+    // Both orders, which the judge sends in parallel.
     expect(
-      judge.requests.map(
-        (judgeRequest) =>
-          judgeRequest.messages
-            .find(({ role }) => role === "user")!
-            .content.indexOf("<<<UNTRUSTED REFERENCE>>>") <
-          judgeRequest.messages
-            .find(({ role }) => role === "user")!
-            .content.indexOf("<<<UNTRUSTED CANDIDATE>>>"),
-      ),
-    ).toEqual([true, false]);
+      judge.requests
+        .map(
+          (judgeRequest) =>
+            judgeRequest.messages
+              .find(({ role }) => role === "user")!
+              .content.indexOf("<<<UNTRUSTED REFERENCE>>>") <
+            judgeRequest.messages
+              .find(({ role }) => role === "user")!
+              .content.indexOf("<<<UNTRUSTED CANDIDATE>>>"),
+        )
+        .sort(),
+    ).toEqual([false, true]);
     for (const judgeRequest of judge.requests) {
       expect(fenced(judgeRequest, "TASK")).toBe(recorded.task);
       expect(fenced(judgeRequest, "REFERENCE")).toBe(RENDERED_CALL);
@@ -784,5 +788,129 @@ describe("Mode A replay of tool and JSON cases", () => {
     await expect(
       run([jsonCase()], fakeProvider({ content: "{}" }), fakeJudge()),
     ).rejects.toThrow("Judging tool or JSON cases requires a schema check");
+  });
+});
+
+describe("judge preference on tool and JSON cases", () => {
+  // Gate judging calls every pair divergent, so every execution is a
+  // preference target unless the case is skipped.
+  function divergentJudge(): ReturnType<typeof fakeJudge> {
+    const requests: JudgeChatRequest[] = [];
+    return {
+      requests,
+      chat: async (request) => {
+        requests.push(request);
+        return {
+          content: JSON.stringify({
+            verdict: "divergent",
+            score: 0,
+            justification: "Different move.",
+          }),
+          costUsd: 0,
+          costIsEstimate: true,
+          usage: { inputTokens: 1, outputTokens: 1 },
+        };
+      },
+    };
+  }
+
+  async function askPreferences(
+    recorded: RecordedCase,
+    answer: Partial<ChatResponse>,
+  ) {
+    await run([recorded], fakeProvider(answer), divergentJudge(), {
+      validate: schemaCheck,
+    });
+    const requests: JudgeChatRequest[] = [];
+    const result = await replayPreferences({
+      steps: [
+        {
+          stepId: "step-1",
+          evidenceQuestionId: "question-1",
+          currentModel: "acme/large-1",
+          needsTools: false,
+          needsStructuredOutput: false,
+          observedContextTokens: 40,
+          corpusSplit: "shortlist",
+        },
+      ],
+      cases: [recorded],
+      pricier: [{ stepIds: ["step-1"], candidateIds: [candidate.id] }],
+      judge: {
+        chat: async (request) => {
+          requests.push(request);
+          return {
+            content: JSON.stringify({ reason: "Fixture.", choice: "1" }),
+            costUsd: 0,
+            costIsEstimate: true,
+            usage: { inputTokens: 1, outputTokens: 1 },
+          };
+        },
+        rankedModels: [judgeModel],
+        providerId: "fake",
+      },
+      store,
+      budget: createBudget({
+        store,
+        projectId,
+        runId: "run-2",
+        authorizedTotalUsd: 1,
+      }),
+    });
+    const spend = (await judgeSpend()).filter(
+      ({ reconcilableTo }) =>
+        typeof reconcilableTo === "object" &&
+        reconcilableTo !== null &&
+        !Array.isArray(reconcilableTo) &&
+        reconcilableTo.purpose === "preference",
+    );
+    return { result, requests, spend };
+  }
+
+  it("is not asked on a tool case, even when the candidate answered with text", async () => {
+    const asked = await askPreferences(toolCase(), {
+      content: "Let me check that order.",
+    });
+
+    expect(asked.result).toEqual({ completed: 0, failed: 0 });
+    expect(asked.requests).toEqual([]);
+    expect(asked.spend).toEqual([]);
+  });
+
+  it("is asked as today on a JSON case whose conversation is text", async () => {
+    const asked = await askPreferences(jsonCase(), { content: '{"total": 3}' });
+
+    expect(asked.result).toEqual({ completed: 1, failed: 0 });
+    expect(asked.requests).toHaveLength(2);
+  });
+
+  it("is not asked on a JSON case whose conversation holds tool calls, which its text request cannot show", async () => {
+    const asked = await askPreferences(
+      jsonCase({
+        messages: [
+          { role: "user", content: "Total for ORD-1?" },
+          {
+            role: "assistant",
+            content: null,
+            tool_calls: [
+              {
+                id: "call_1",
+                type: "function",
+                function: {
+                  name: "lookup_order",
+                  arguments: '{"orderId":"ORD-1"}',
+                },
+              },
+            ],
+          },
+          { role: "tool", tool_call_id: "call_1", content: "12" },
+        ],
+      }),
+      { content: '{"total": 3}' },
+    );
+
+    expect(asked.result).toEqual({ completed: 0, failed: 0 });
+    expect(asked.requests).toEqual([]);
+    expect(asked.spend).toEqual([]);
   });
 });

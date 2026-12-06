@@ -626,6 +626,20 @@ export function recordedAnswerText(output: JsonValue): string {
   return JSON.stringify(output);
 }
 
+// The preference request shows the conversation as text only, so it is never
+// asked on a tool case, nor on a case whose conversation is not text.
+export function preferenceAskable(
+  recordedCase: Pick<RecordedCase, "tools" | "messages" | "system">,
+): boolean {
+  if (recordedCase.tools !== undefined) return false;
+  try {
+    toWireMessages(recordedCase.messages, recordedCase.system);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // A tool case (the step recorded tool definitions) or a JSON case (it recorded
 // a response format). Every other case takes the text path unchanged.
 function hasRequestExtras(recordedCase: RecordedCase): boolean {
@@ -1564,8 +1578,7 @@ export async function replayPreferences(
         gate?.passed !== false ||
         asked.has(execution.executionId) ||
         recordedCase === undefined ||
-        // The preference request shows the conversation as text only.
-        recordedCase.tools !== undefined
+        !preferenceAskable(recordedCase)
       ) {
         return [];
       }

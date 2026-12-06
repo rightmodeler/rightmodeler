@@ -431,7 +431,15 @@ describe("judge preference and evaluators on tool cases", () => {
     const preference = (familyId: string) =>
       outcomes.find((family) => family.familyId === familyId)!.preference;
     expect(preference("text")).toMatchObject({ status: "measured", asked: 2 });
-    expect(preference("tool")).toMatchObject({ status: "measured", asked: 0 });
+    expect(preference("text")).not.toHaveProperty("toolCasesNotAsked");
+    // The two differing held-out tool cases: one judged not equivalent, one
+    // invalid output.
+    expect(preference("tool")).toMatchObject({
+      status: "measured",
+      asked: 0,
+      toolCasesNotAsked: 2,
+      cases: [],
+    });
     const data = reportCandidates(
       outcomes,
       plan,
@@ -446,7 +454,23 @@ describe("judge preference and evaluators on tool cases", () => {
     ]);
     const sections = candidateSections(outcomes, data);
     expect(sections.slice(-2)).toEqual([sentence, ""]);
-    expect(sections.filter((line) => line === sentence)).toHaveLength(1);
+    // A family whose differing cases are all tool cases is not shown as one
+    // with no differing cases.
+    expect(
+      sections.filter((line) => line.startsWith("| tool | delta/cheap |")),
+    ).toEqual([
+      `| tool | delta/cheap | acme/large-1 (1) | ${outcomes[1]!.decisionDisplay} | 2 | n/a vs n/a | none | ${sentence} |`,
+    ]);
+    expect(sections).toContain(
+      `- tool, delta/cheap (held-out half): ${sentence}`,
+    );
+    expect(
+      sections.filter((line) => line.startsWith("| text | delta/cheap |")),
+    ).toEqual([
+      expect.stringMatching(
+        /| prefers candidate 0 of 2 (accepted 0, no preference 0, changed with order 0), unanswered 2; /u,
+      ),
+    ]);
   });
 
   it("leaves the sentence out when no family has tool cases", async () => {

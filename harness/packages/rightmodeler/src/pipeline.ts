@@ -82,6 +82,7 @@ import {
   PlanLoginError,
   PlanRouteUnavailableError,
   planRouteVendors,
+  preferenceAskable,
   ProviderConfigurationError,
   recordedAnswerText,
   releaseDateCount,
@@ -567,6 +568,9 @@ const preferenceReadoutSchema = z.discriminatedUnion("status", [
     interval: z
       .strictObject({ lower: z.number(), upper: z.number() })
       .optional(),
+    // Differing cases the preference is not asked on: tool cases, and cases
+    // whose conversation is not text. Present only when there are some.
+    toolCasesNotAsked: z.number().int().positive().optional(),
     cases: z.array(
       z.strictObject({
         caseId: z.string().min(1),
@@ -5046,10 +5050,16 @@ function preferenceReadout(
       .filter((step) => step.family === familyId)
       .map(({ stepId, evidenceQuestionId }) => [stepId, evidenceQuestionId]),
   );
-  // The preference is never asked on a tool case.
+  const notAskable = new Set(
+    plan.cases
+      .filter((item) => !preferenceAskable(item))
+      .map((item) => JSON.stringify([item.stepId, item.caseId])),
+  );
   const acceptedByCase = new Map(
     plan.cases
-      .filter((item) => item.tools === undefined)
+      .filter(
+        (item) => !notAskable.has(JSON.stringify([item.stepId, item.caseId])),
+      )
       .map((item) => [
         JSON.stringify([item.stepId, item.caseId]),
         recordedAnswerText(item.referenceOutput),
@@ -5076,17 +5086,23 @@ function preferenceReadout(
       preferences.set(fact.executionId, fact);
     }
   }
-  const cases = ledger.executions
+  const differingRuns = ledger.executions.filter(
+    (execution) =>
+      execution.selectionStage === split &&
+      execution.candidateId === candidateId &&
+      evidenceQuestionByStep.get(execution.stepId) ===
+        execution.evidenceQuestionId &&
+      execution.terminalOutcome === "success" &&
+      execution.attribution === "ok" &&
+      differing.has(execution.executionId),
+  );
+  const toolCasesNotAsked = differingRuns.filter((execution) =>
+    notAskable.has(JSON.stringify([execution.stepId, execution.caseId])),
+  ).length;
+  const cases = differingRuns
     .filter(
       (execution) =>
-        execution.selectionStage === split &&
-        execution.candidateId === candidateId &&
-        evidenceQuestionByStep.get(execution.stepId) ===
-          execution.evidenceQuestionId &&
-        execution.terminalOutcome === "success" &&
-        execution.attribution === "ok" &&
         typeof execution.finalOutput === "string" &&
-        differing.has(execution.executionId) &&
         acceptedByCase.has(
           JSON.stringify([execution.stepId, execution.caseId]),
         ),
@@ -5135,6 +5151,7 @@ function preferenceReadout(
     ...(interval === undefined
       ? {}
       : { interval: { lower: interval.lower, upper: interval.upper } }),
+    ...(toolCasesNotAsked === 0 ? {} : { toolCasesNotAsked }),
     cases: cases.map(({ caseId, outcome }) => ({ caseId, outcome })),
   };
 }
@@ -8079,7 +8096,7 @@ export function candidateSections(
           ),
           "",
           ...(candidates.costsMore.some(({ toolCases }) => toolCases === true)
-            ? ["The judge's preference is not asked on tool-call answers.", ""]
+            ? [PREFERENCE_NOT_ON_TOOL_CALLS, ""]
             : []),
         ]),
   ];
@@ -8096,6 +8113,19 @@ function screeningOutcome(
       : "screened out";
 }
 
+const PREFERENCE_NOT_ON_TOOL_CALLS =
+  "The judge's preference is not asked on tool-call answers.";
+
+// A family whose differing cases are all tool cases has differing cases, but
+// none the preference is asked on.
+function noneAsked(
+  readout: Extract<PreferenceReadout, { status: "measured" }>,
+): string {
+  return readout.toolCasesNotAsked === undefined
+    ? "no differing cases"
+    : PREFERENCE_NOT_ON_TOOL_CALLS;
+}
+
 const PREFERENCE_NOT_MEASURED =
   "not measured: an external evaluator grades this run";
 
@@ -8103,7 +8133,7 @@ const PREFERENCE_NOT_MEASURED =
 // decisive ones; never a bare percentage.
 export function formatPreferenceCell(readout: PreferenceReadout): string {
   if (readout.status === "not_measured") return PREFERENCE_NOT_MEASURED;
-  if (readout.asked === 0) return "no differing cases";
+  if (readout.asked === 0) return noneAsked(readout);
   const decisive = readout.candidate + readout.accepted;
   const interval = readout.interval;
   return [
@@ -8135,7 +8165,7 @@ function preferenceJudges(readout: PreferenceReadout | undefined): string {
 function preferenceCases(readout: PreferenceReadout | undefined): string {
   if (readout === undefined) return "";
   if (readout.status === "not_measured") return PREFERENCE_NOT_MEASURED;
-  if (readout.cases.length === 0) return "no differing cases";
+  if (readout.cases.length === 0) return noneAsked(readout);
   return (
     [
       ["candidate", "prefers candidate"],

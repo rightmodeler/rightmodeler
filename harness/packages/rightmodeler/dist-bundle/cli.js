@@ -31008,6 +31008,16 @@ function recordedAnswerText(output) {
   }
   return JSON.stringify(output);
 }
+function preferenceAskable(recordedCase) {
+  if (recordedCase.tools !== void 0)
+    return false;
+  try {
+    toWireMessages(recordedCase.messages, recordedCase.system);
+    return true;
+  } catch {
+    return false;
+  }
+}
 function hasRequestExtras(recordedCase) {
   return recordedCase.tools !== void 0 || recordedCase.responseFormat !== void 0;
 }
@@ -31621,8 +31631,7 @@ async function replayPreferences(input) {
   const targets = ledger.executions.flatMap((execution) => {
     const gate = gateByExecution.get(execution.executionId);
     const recordedCase = casesByKey.get(JSON.stringify([execution.stepId, execution.caseId]));
-    if (execution.selectionStage !== "shortlist" && execution.selectionStage !== "holdout" || evidenceQuestionByStep.get(execution.stepId) !== execution.evidenceQuestionId || pricierByStep.get(execution.stepId)?.has(execution.candidateId) !== true || execution.terminalOutcome !== "success" || execution.attribution !== "ok" || typeof execution.finalOutput !== "string" || gate?.passed !== false || asked.has(execution.executionId) || recordedCase === void 0 || // The preference request shows the conversation as text only.
-    recordedCase.tools !== void 0) {
+    if (execution.selectionStage !== "shortlist" && execution.selectionStage !== "holdout" || evidenceQuestionByStep.get(execution.stepId) !== execution.evidenceQuestionId || pricierByStep.get(execution.stepId)?.has(execution.candidateId) !== true || execution.terminalOutcome !== "success" || execution.attribution !== "ok" || typeof execution.finalOutput !== "string" || gate?.passed !== false || asked.has(execution.executionId) || recordedCase === void 0 || !preferenceAskable(recordedCase)) {
       return [];
     }
     const artifact = gate.artifactRef;
@@ -47722,6 +47731,9 @@ var preferenceReadoutSchema = external_exports.discriminatedUnion("status", [
     unanswered: external_exports.number().int().nonnegative(),
     candidateLongerWhenPreferred: external_exports.number().int().nonnegative(),
     interval: external_exports.strictObject({ lower: external_exports.number(), upper: external_exports.number() }).optional(),
+    // Differing cases the preference is not asked on: tool cases, and cases
+    // whose conversation is not text. Present only when there are some.
+    toolCasesNotAsked: external_exports.number().int().positive().optional(),
     cases: external_exports.array(
       external_exports.strictObject({
         caseId: external_exports.string().min(1),
@@ -50877,8 +50889,13 @@ function preferenceReadout(ledger, plan, familyId, candidateId3, split) {
   const evidenceQuestionByStep = new Map(
     plan.steps.filter((step) => step.family === familyId).map(({ stepId, evidenceQuestionId: evidenceQuestionId2 }) => [stepId, evidenceQuestionId2])
   );
+  const notAskable = new Set(
+    plan.cases.filter((item) => !preferenceAskable(item)).map((item) => JSON.stringify([item.stepId, item.caseId]))
+  );
   const acceptedByCase = new Map(
-    plan.cases.filter((item) => item.tools === void 0).map((item) => [
+    plan.cases.filter(
+      (item) => !notAskable.has(JSON.stringify([item.stepId, item.caseId]))
+    ).map((item) => [
       JSON.stringify([item.stepId, item.caseId]),
       recordedAnswerText(item.referenceOutput)
     ])
@@ -50896,8 +50913,14 @@ function preferenceReadout(ledger, plan, familyId, candidateId3, split) {
       preferences.set(fact.executionId, fact);
     }
   }
-  const cases = ledger.executions.filter(
-    (execution) => execution.selectionStage === split && execution.candidateId === candidateId3 && evidenceQuestionByStep.get(execution.stepId) === execution.evidenceQuestionId && execution.terminalOutcome === "success" && execution.attribution === "ok" && typeof execution.finalOutput === "string" && differing.has(execution.executionId) && acceptedByCase.has(
+  const differingRuns = ledger.executions.filter(
+    (execution) => execution.selectionStage === split && execution.candidateId === candidateId3 && evidenceQuestionByStep.get(execution.stepId) === execution.evidenceQuestionId && execution.terminalOutcome === "success" && execution.attribution === "ok" && differing.has(execution.executionId)
+  );
+  const toolCasesNotAsked = differingRuns.filter(
+    (execution) => notAskable.has(JSON.stringify([execution.stepId, execution.caseId]))
+  ).length;
+  const cases = differingRuns.filter(
+    (execution) => typeof execution.finalOutput === "string" && acceptedByCase.has(
       JSON.stringify([execution.stepId, execution.caseId])
     )
   ).sort(
@@ -50934,6 +50957,7 @@ function preferenceReadout(ledger, plan, familyId, candidateId3, split) {
       (item) => item.outcome === "candidate" && item.candidateLonger
     ).length,
     ...interval === void 0 ? {} : { interval: { lower: interval.lower, upper: interval.upper } },
+    ...toolCasesNotAsked === 0 ? {} : { toolCasesNotAsked },
     cases: cases.map(({ caseId, outcome }) => ({ caseId, outcome }))
   };
 }
@@ -53017,17 +53041,21 @@ function candidateSections(families, candidates) {
         (row2) => `- ${row2.familyId}, ${row2.candidateId} (${row2.split === "holdout" ? "held-out" : "shortlist"} half): ${preferenceCases(row2.preference)}`
       ),
       "",
-      ...candidates.costsMore.some(({ toolCases }) => toolCases === true) ? ["The judge's preference is not asked on tool-call answers.", ""] : []
+      ...candidates.costsMore.some(({ toolCases }) => toolCases === true) ? [PREFERENCE_NOT_ON_TOOL_CALLS, ""] : []
     ]
   ];
 }
 function screeningOutcome(outcome, decisionDisplay) {
   return outcome === "winner" ? `winner on held-out cases: ${decisionDisplay}` : outcome === "not_sent_to_holdout" ? "passed; not sent to the held-out half: a cheaper candidate passed" : "screened out";
 }
+var PREFERENCE_NOT_ON_TOOL_CALLS = "The judge's preference is not asked on tool-call answers.";
+function noneAsked(readout) {
+  return readout.toolCasesNotAsked === void 0 ? "no differing cases" : PREFERENCE_NOT_ON_TOOL_CALLS;
+}
 var PREFERENCE_NOT_MEASURED = "not measured: an external evaluator grades this run";
 function formatPreferenceCell(readout) {
   if (readout.status === "not_measured") return PREFERENCE_NOT_MEASURED;
-  if (readout.asked === 0) return "no differing cases";
+  if (readout.asked === 0) return noneAsked(readout);
   const decisive = readout.candidate + readout.accepted;
   const interval = readout.interval;
   return [
@@ -53048,7 +53076,7 @@ function preferenceJudges(readout) {
 function preferenceCases(readout) {
   if (readout === void 0) return "";
   if (readout.status === "not_measured") return PREFERENCE_NOT_MEASURED;
-  if (readout.cases.length === 0) return "no differing cases";
+  if (readout.cases.length === 0) return noneAsked(readout);
   return [
     ["candidate", "prefers candidate"],
     ["accepted", "accepted"],
