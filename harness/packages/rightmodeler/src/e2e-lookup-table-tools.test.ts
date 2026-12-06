@@ -450,7 +450,7 @@ describe("lookup-table app with tool and JSON reference cases", () => {
     expect(
       warningMessages(none.result.stderr, "shortlist_no_capable_candidates"),
     ).toEqual([
-      "Family triage-ticket: No model other than the current one supports tool calls, which this call site needs, among the 6 models the provider catalog lists. If the catalog publishes no supported parameters, pass --catalog-reference <url> naming the upstream's public model list.",
+      `Family triage-ticket, step ${triageStep}: No model other than the current one supports tool calls, which this call site needs, among the 6 models the provider catalog lists. If the catalog publishes no supported parameters, pass --catalog-reference <url> naming the upstream's public model list. A swap has to work at every call site of the family, so nothing is replayed for it.`,
     ]);
     expect(none.candidateRequests).toEqual([]);
     expect(none.judgeRequests).toEqual([]);
@@ -562,9 +562,11 @@ describe("a family keyed to a call site without tools and one with tools", () =>
     expect(mixed.ledger.spendEvents).toEqual([]);
   });
 
-  it("replays the JSON step that has candidates and then abstains insufficient_distinct_steps when the tools step has none", async () => {
+  // Decisions section 22: a family is not replayed when one of its steps has no capable model.
+  it("replays nothing for a family whose tools step no model can serve, though its JSON step has candidates", async () => {
     const mixed = await run({
       label: "lookup-tools-mixed-json",
+      estimateFirst: true,
       nextMoves: { "acme/small-1": "same", "acme/lite-1": "same" },
       // The cheaper models answer JSON but declare no tool support.
       supportedParameters: {
@@ -647,26 +649,37 @@ describe("a family keyed to a call site without tools and one with tools", () =>
       { json: false, needsTools: true, needsStructuredOutput: false },
       { json: true, needsTools: false, needsStructuredOutput: true },
     ]);
-    expect(
-      warningMessages(mixed.result.stderr, "shortlist_no_capable_candidates"),
-    ).toHaveLength(1);
-    // The JSON step is replayed and judged, then the family has one step of the two it needs.
-    expect(mixed.candidateRequests.length).toBeGreaterThan(0);
-    for (const request of mixed.candidateRequests) {
-      expect(request.tools).toBeUndefined();
-      expect(request.response_format?.type).toBe("json_schema");
+    const toolStep = shortlist.steps.find(
+      ({ family, stepId }) =>
+        family === "extract-invoice" && stepId !== extractStep,
+    )!.stepId;
+    // Printed once for the family, naming the step no model can serve, by the
+    // estimate and again by init.
+    for (const output of [mixed.estimate!.stderr, mixed.result.stderr]) {
+      expect(
+        warningMessages(output, "shortlist_no_capable_candidates"),
+      ).toEqual([
+        `Family extract-invoice, step ${toolStep}: No model other than the current one supports tool calls, which this call site needs, among the 6 models the provider catalog lists. If the catalog publishes no supported parameters, pass --catalog-reference <url> naming the upstream's public model list. A swap has to work at every call site of the family, so nothing is replayed for it.`,
+      ]);
     }
-    expect(mixed.judgeRequests.length).toBeGreaterThan(0);
-    expect(mixed.ledger.spendEvents.length).toBeGreaterThan(0);
+    // The estimate plans no candidate call for either step.
+    const estimate = JSON.parse(mixed.estimate!.stdout) as {
+      projectedCostUsd: number;
+      shortlist: Array<{ stepId: string; candidateIds: string[] }>;
+    };
+    expect(
+      estimate.shortlist
+        .filter(({ stepId }) => stepId === extractStep || stepId === toolStep)
+        .map(({ candidateIds }) => candidateIds),
+    ).toEqual([[], []]);
+    expect(estimate.projectedCostUsd).toBe(0);
+    // The JSON step, which has candidates, is not replayed either.
+    expect(mixed.candidateRequests).toEqual([]);
+    expect(mixed.judgeRequests).toEqual([]);
+    expect(mixed.ledger.spendEvents).toEqual([]);
     expect(mixed.outcome("extract-invoice")).toMatchObject({
       decisionDisplay: "abstain",
-      verdict: {
-        abstainReason: {
-          reason: "insufficient_distinct_steps",
-          observed: 1,
-          required: 2,
-        },
-      },
+      verdict: { abstainReason: { reason: "no_capable_candidates" } },
     });
   });
 });

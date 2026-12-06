@@ -687,7 +687,8 @@ describe("report table for tool and JSON steps", () => {
 
 describe("a family with a step no model can serve", () => {
   // tool-b abstains no-capable-candidates; tool-a has a candidate, and its
-  // answers were judged.
+  // answers were judged (a ledger the replay no longer writes, since it
+  // replays nothing for such a family). The text family is untouched.
   const oneIncapable: Replay = {
     ...replay,
     candidates: replay.candidates.map((assignment) =>
@@ -705,7 +706,7 @@ describe("a family with a step no model can serve", () => {
     ),
   };
 
-  it("judges the tool family on the step that has a candidate when the other step abstains no-capable-candidates", async () => {
+  it("abstains the tool family no_capable_candidates when one step of two abstains no-capable-candidates", async () => {
     const text = textFacts(0);
     const tool = toolFacts(TOOL_OUTCOMES.map(() => "equivalent"));
     const onA = new Set(
@@ -732,7 +733,7 @@ describe("a family with a step no model can serve", () => {
     const outcome = (familyId: string) =>
       outcomes.find((family) => family.familyId === familyId)!;
     expect(outcome("tool").verdict.abstainReason).toMatchObject({
-      reason: "insufficient_review_trials",
+      reason: "no_capable_candidates",
     });
     expect(outcome("text").decisionDisplay).toBe("recommend");
   });

@@ -99,9 +99,9 @@ The exported `ABSTAIN_REASONS` values are:
   such as an exhausted budget lease or a blocked provider; the block is recorded, not scored.
 - `provider_catalog_drift`: the provider catalog no longer carries a model the evidence
   depends on, so the family cannot be priced or replayed as recorded.
-- `no_capable_candidates`: every call site of the family needs tool calls or structured output,
-  and no model in the provider catalog other than the recorded one supports it, so replay is
-  skipped before any spend. If the catalog publishes no supported parameters, pass
+- `no_capable_candidates`: a call site of the family needs tool calls or structured output, and
+  no model in the provider catalog other than the recorded one supports it. A swap has to work at
+  every call site of the family, so replay is skipped for the whole family before any spend. If the catalog publishes no supported parameters, pass
   `--catalog-reference <url>` naming the upstream's public model list.
 - `confirmation_model_metadata_missing`: confirmation needed model metadata that the recorded
   evidence does not carry.

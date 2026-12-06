@@ -4142,11 +4142,24 @@ function replayCandidates(
       )
       .map(({ stepId }) => stepId),
   );
+  // A swap has to work at every call site of its family, so a step that no
+  // model can serve leaves the whole family without a candidate.
+  const incapableFamilies = new Set(
+    shortlisted
+      .filter(({ abstention }) => abstention?.kind === "no-capable-candidates")
+      .map(
+        (assignment) =>
+          plan.steps.find(({ stepId }) => stepId === assignment.stepId)?.family,
+      ),
+  );
   const shortlists = shortlisted.map((assignment) => {
     const family = plan.steps.find(
       ({ stepId }) => stepId === assignment.stepId,
     )?.family;
     if (family === undefined) return assignment;
+    if (incapableFamilies.has(family)) {
+      return { ...assignment, candidates: [] };
+    }
     const familyStepIds = new Set(
       plan.steps
         .filter((step) => step.family === family)
@@ -4235,10 +4248,17 @@ function reportShortlistAbstentions(
                   : assignment.abstention.kind === "no-capable-candidates"
                     ? "shortlist_no_capable_candidates"
                     : "no_priced_candidates",
-            message: `Family ${step.family}: ${assignment.abstention.message}`,
+            message:
+              assignment.abstention.kind === "no-capable-candidates"
+                ? `Family ${step.family}, step ${step.stepId}: ${assignment.abstention.message} A swap has to work at every call site of the family, so nothing is replayed for it.`
+                : `Family ${step.family}: ${assignment.abstention.message}`,
           };
     if (warning === undefined) continue;
-    const warningKey = JSON.stringify([step.family, step.currentModel]);
+    // The family is not replayed at all, so one step is enough to name.
+    const warningKey =
+      assignment.abstention?.kind === "no-capable-candidates"
+        ? JSON.stringify([step.family, "no-capable-candidates"])
+        : JSON.stringify([step.family, step.currentModel]);
     if (warned.has(warningKey)) continue;
     warned.add(warningKey);
     context.reporter.warning(warning.code, warning.message);
@@ -5215,17 +5235,16 @@ function buildFamilyOutcomes(
             required: 1,
           } as const)
         : undefined;
-    const noCapableCandidates =
-      familyAssignments.length > 0 &&
-      familyAssignments.every(
-        ({ abstention }) => abstention?.kind === "no-capable-candidates",
-      )
-        ? ({
-            reason: "no_capable_candidates",
-            observed: 0,
-            required: 1,
-          } as const)
-        : undefined;
+    // One step that no model can serve is enough: nothing was replayed.
+    const noCapableCandidates = familyAssignments.some(
+      ({ abstention }) => abstention?.kind === "no-capable-candidates",
+    )
+      ? ({
+          reason: "no_capable_candidates",
+          observed: 0,
+          required: 1,
+        } as const)
+      : undefined;
     const abstainReason =
       planned ??
       replayBlock?.abstainReason ??

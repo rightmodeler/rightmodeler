@@ -50246,11 +50246,19 @@ function replayCandidates(plan, catalog, callable, window) {
       ({ candidates, droppedByReleaseWindow, abstention: abstention2 }) => abstention2 === void 0 && candidates.length === 0 && droppedByReleaseWindow > 0
     ).map(({ stepId }) => stepId)
   );
+  const incapableFamilies = new Set(
+    shortlisted.filter(({ abstention: abstention2 }) => abstention2?.kind === "no-capable-candidates").map(
+      (assignment) => plan.steps.find(({ stepId }) => stepId === assignment.stepId)?.family
+    )
+  );
   const shortlists = shortlisted.map((assignment) => {
     const family = plan.steps.find(
       ({ stepId }) => stepId === assignment.stepId
     )?.family;
     if (family === void 0) return assignment;
+    if (incapableFamilies.has(family)) {
+      return { ...assignment, candidates: [] };
+    }
     const familyStepIds = new Set(
       plan.steps.filter((step) => step.family === family).map(({ stepId }) => stepId)
     );
@@ -50312,10 +50320,10 @@ function reportShortlistAbstentions(context2, plan, candidates) {
       message: `Family ${step.family}: recorded model ${step.currentModel} resolved to catalog model ${assignment.resolvedCurrentModelId}`
     } : {
       code: assignment.abstention.kind === "current-model-absent" ? "shortlist_current_model_absent" : assignment.abstention.kind === "current-model-ambiguous" ? "shortlist_current_model_ambiguous" : assignment.abstention.kind === "no-capable-candidates" ? "shortlist_no_capable_candidates" : "no_priced_candidates",
-      message: `Family ${step.family}: ${assignment.abstention.message}`
+      message: assignment.abstention.kind === "no-capable-candidates" ? `Family ${step.family}, step ${step.stepId}: ${assignment.abstention.message} A swap has to work at every call site of the family, so nothing is replayed for it.` : `Family ${step.family}: ${assignment.abstention.message}`
     };
     if (warning === void 0) continue;
-    const warningKey = JSON.stringify([step.family, step.currentModel]);
+    const warningKey = assignment.abstention?.kind === "no-capable-candidates" ? JSON.stringify([step.family, "no-capable-candidates"]) : JSON.stringify([step.family, step.currentModel]);
     if (warned.has(warningKey)) continue;
     warned.add(warningKey);
     context2.reporter.warning(warning.code, warning.message);
@@ -51012,7 +51020,7 @@ function buildFamilyOutcomes(plan, allVerdicts, candidates, familyBlocks, ceilin
       observed: 0,
       required: 1
     } : void 0;
-    const noCapableCandidates = familyAssignments.length > 0 && familyAssignments.every(
+    const noCapableCandidates = familyAssignments.some(
       ({ abstention: abstention2 }) => abstention2?.kind === "no-capable-candidates"
     ) ? {
       reason: "no_capable_candidates",
