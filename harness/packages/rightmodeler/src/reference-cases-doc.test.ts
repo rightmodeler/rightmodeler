@@ -77,4 +77,48 @@ describe("reference cases doc", () => {
     ]);
     expect(json?.[0]).not.toHaveProperty("tools");
   });
+
+  it("reads two lines that share a case_id as the steps of one run", () => {
+    const first = JSON.parse(
+      [...doc.matchAll(/```json\n([\s\S]*?)\n```/gu)][1]![1]!,
+    ) as {
+      messages: unknown[];
+      response: { choices: [{ message: { tool_calls: [{ id: string }] } }] };
+    };
+    const call = first.response.choices[0].message;
+    const second = {
+      ...first,
+      messages: [
+        ...first.messages,
+        call,
+        {
+          role: "tool",
+          tool_call_id: call.tool_calls[0].id,
+          content: '{"queued":true}',
+        },
+      ],
+      response: {
+        choices: [
+          {
+            index: 0,
+            message: { role: "assistant", content: "Sent to billing." },
+            finish_reason: "stop",
+          },
+        ],
+      },
+    };
+    const runs = openAiJsonlAdapter.adapt([first, second]);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.steps).toHaveLength(2);
+    expect(runs[0]?.steps.every((step) => step.tools?.length === 1)).toBe(true);
+    expect(runs[0]?.steps[1]?.messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: "assistant",
+          tool_calls: expect.any(Array),
+        }),
+        expect.objectContaining({ role: "tool", tool_call_id: "call_1" }),
+      ]),
+    );
+  });
 });

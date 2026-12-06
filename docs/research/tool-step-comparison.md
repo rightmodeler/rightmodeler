@@ -93,10 +93,10 @@ JSON of the arguments>`, sorted so the order of parallel calls never matters, ca
    equivalent, invalid output, and no answer within the limit, with the sentence "Tool steps are
    replayed one step at a time on the recorded conversation. No tool is run."
 
-What this leaves out of section 3, on purpose: the request a candidate cannot accept as its own
-outcome, the rules for move kind and tool names, the exact pass, the new judge question and the
-computed difference. Each one changes the judge request or adds a rule the judge would otherwise
-decide; keeping the judge prompt unchanged keeps text steps on exactly the path they had.
+Not built from section 3: the exact pass (the owner's pass rule excludes it), the rules for move kind
+and tool names (the judge decides those), the new judge question and the computed difference (the
+judge prompt stays byte for byte), and a separate outcome for a request the candidate cannot
+accept.
 
 ## 5. Sources
 
