@@ -49934,7 +49934,7 @@ async function executeShortlist(context2, inputDigestValue) {
     if (unsendable.length > 0) {
       context2.reporter.warning(
         "recorded_messages_not_replayable",
-        `Family ${family}: ${unsendable.length} of ${familyPlan.cases} recorded cases carry messages the replay cannot send yet and were left out of the replay sample (first: ${unsendable[0]}). Tool calls, non-text parts and tool definitions in a recorded conversation are not replayed.`
+        `Family ${family}: ${unsendable.length} of ${familyPlan.cases} recorded cases carry messages the replay cannot send yet and were left out of the replay sample (first: ${unsendable[0]}). Non-text parts are not replayed, nor are tool calls in a conversation whose trace recorded neither the tool definitions nor a response schema.`
       );
     }
     if (leftOut.unreplayableBy.tools + leftOut.unreplayableBy.structuredOutput > 0) {
@@ -53176,7 +53176,7 @@ function modelRoutesSection(routes) {
       ({ actor, provider, events, costUsd }) => `| ${actor === "replay-driver" ? "candidates" : actor} | ${provider === "configured-provider" ? "api" : provider} | ${events} | ${costUsd.toFixed(8)}${isPlanRouteKind(provider) ? " (list-price equivalent)" : ""} |`
     ),
     "",
-    `Calls through a plan route were measured through a coding CLI, not the API your application calls: the CLI adds its own instructions to each call and cannot set temperature or an output limit, and recorded cases with more than one turn were left out.${routes.some(({ provider }) => provider === "claude-login") ? " Their latency is the API time the CLI reports." : ""} Run \`rightmodeler docs model-routes\` for details.`,
+    `Calls through a plan route were measured through a coding CLI, not the API your application calls: the CLI adds its own instructions to each call and cannot set temperature or an output limit, and recorded cases with more than one turn, or that need tools or a response schema, were left out.${routes.some(({ provider }) => provider === "claude-login") ? " Their latency is the API time the CLI reports." : ""} Run \`rightmodeler docs model-routes\` for details.`,
     "",
     ...routes.some(({ provider }) => provider === "codex-login") ? [
       "Codex does not report which model answered: the requested model is recorded, and a call Codex reports as rerouted is left out of the evidence. Codex keeps a code tool and a patch tool that cannot be turned off, so a call can include a tool step its output does not show; a call where Codex reports a tool step is left out of the evidence. Rightmodeler turns off Codex's code execution for these calls. Codex also adds your global instructions file, when you have one, to every call, and runs each model at its default reasoning effort. Codex reports no latency, so the p50 latency of a Codex answer reads n/a.",

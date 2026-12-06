@@ -307,6 +307,9 @@ describe("built CLI through plan routes", () => {
         /\nThrough a plan you are signed in to \(list-price equivalent, not billed\): \$\d+\.\d{8}\. Billed through the API route: \$\d+\.\d{8}\.\n/u,
       );
       expect(report).toContain("\n## Model routes\n");
+      expect(report).toContain(
+        "recorded cases with more than one turn, or that need tools or a response schema, were left out.",
+      );
       expect(report).toMatch(
         /\| candidates \| claude-login \| \d+ \| \d+\.\d{8} \(list-price equivalent\) \|/u,
       );
