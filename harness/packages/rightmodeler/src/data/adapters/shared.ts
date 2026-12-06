@@ -560,14 +560,18 @@ function decodeResponseFormat(value: unknown): RequestFields["responseFormat"] {
 }
 
 // The tool definitions, tool choice and response format a step was sent with, from the values its
-// trace recorded. Each is left out when absent or not understood, and a tool choice is kept only
-// beside the tools it chooses from.
+// trace recorded. tools lists every place the record may hold its definitions, in order, and the
+// first that can be read wins: an export can carry an empty or names-only list in one place and
+// the full definitions in another. Each field is left out when absent or not understood, and a
+// tool choice is kept only beside the tools it chooses from.
 export function requestFields(source: {
-  readonly tools?: unknown;
+  readonly tools: readonly unknown[];
   readonly toolChoice?: unknown;
   readonly responseFormat?: unknown;
 }): RequestFields {
-  const tools = decodeTools(source.tools);
+  const tools = source.tools
+    .map(decodeTools)
+    .find((decoded) => decoded !== undefined);
   const toolChoice =
     tools === undefined ? undefined : decodeToolChoice(source.toolChoice);
   const responseFormat = decodeResponseFormat(source.responseFormat);

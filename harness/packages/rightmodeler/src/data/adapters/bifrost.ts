@@ -108,7 +108,7 @@ export const bifrostAdapter = createRowAdapter({
           ...(usage === undefined ? {} : { usage }),
           ...(costUsd === undefined ? {} : { costUsd }),
           ...requestFields({
-            tools: params.tools ?? record.tools,
+            tools: [params.tools, record.tools],
             toolChoice: params.tool_choice,
             responseFormat: params.response_format,
           }),

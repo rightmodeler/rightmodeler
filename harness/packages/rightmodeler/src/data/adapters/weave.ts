@@ -83,7 +83,7 @@ export const weaveAdapter = createRowAdapter({
           ),
           ...(stepUsage === undefined ? {} : { usage: stepUsage }),
           ...requestFields({
-            tools: inputs.tools,
+            tools: [inputs.tools],
             toolChoice: inputs.tool_choice,
             responseFormat: inputs.response_format,
           }),

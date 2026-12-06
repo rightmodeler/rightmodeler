@@ -4,9 +4,9 @@ import {
   jsonValue,
   optionalString,
   optionalUsage,
-  requestFields,
   otlpAttributes,
   otlpSpans,
+  requestFields,
   requiredString,
   sampleRecords,
   type TraceExclusionReason,
@@ -164,10 +164,8 @@ export const openInferenceAdapter = createRowAdapter({
       const invocation = jsonEncodedValue(
         spanAttributes["llm.invocation_parameters"],
       );
-      const parameters = {
-        ...(isRecord(invocation) ? invocation : {}),
-        ...request?.body,
-      };
+      const invocationParameters = isRecord(invocation) ? invocation : {};
+      const parameters = { ...invocationParameters, ...request?.body };
       const definitions = toolDefinitions(spanAttributes);
       if (request === undefined) {
         model = requiredString(
@@ -219,7 +217,11 @@ export const openInferenceAdapter = createRowAdapter({
           ),
           ...(usage === undefined ? {} : { usage }),
           ...requestFields({
-            tools: parameters.tools ?? definitions,
+            tools: [
+              request?.body.tools,
+              invocationParameters.tools,
+              definitions,
+            ],
             toolChoice: parameters.tool_choice,
             responseFormat: parameters.response_format,
           }),

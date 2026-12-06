@@ -78,7 +78,7 @@ export const braintrustAdapter = createRowAdapter({
           ),
           ...(usage === undefined ? {} : { usage }),
           ...requestFields({
-            tools: params.tools,
+            tools: [params.tools],
             toolChoice: params.tool_choice,
             responseFormat: params.response_format,
           }),

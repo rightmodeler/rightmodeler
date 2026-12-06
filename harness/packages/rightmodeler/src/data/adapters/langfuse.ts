@@ -94,7 +94,7 @@ export const langfuseAdapter = createRowAdapter({
       ),
       ...(stepUsage === undefined ? {} : { usage: stepUsage }),
       ...requestFields({
-        tools: record.tool_definitions ?? inputObject?.tools,
+        tools: [record.tool_definitions, inputObject?.tools],
         toolChoice: inputObject?.tool_choice,
         responseFormat: inputObject?.response_format,
       }),

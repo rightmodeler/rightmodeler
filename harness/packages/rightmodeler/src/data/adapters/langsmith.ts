@@ -85,7 +85,7 @@ export const langsmithAdapter = createRowAdapter({
           ),
           ...(usage === undefined ? {} : { usage }),
           ...requestFields({
-            tools: inputs.tools ?? invocation.tools,
+            tools: [inputs.tools, invocation.tools],
             toolChoice: inputs.tool_choice ?? invocation.tool_choice,
             responseFormat:
               inputs.response_format ?? invocation.response_format,

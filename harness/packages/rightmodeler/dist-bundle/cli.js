@@ -35407,7 +35407,7 @@ function decodeResponseFormat(value) {
   });
 }
 function requestFields(source) {
-  const tools = decodeTools(source.tools);
+  const tools = source.tools.map(decodeTools).find((decoded) => decoded !== void 0);
   const toolChoice = tools === void 0 ? void 0 : decodeToolChoice(source.toolChoice);
   const responseFormat = decodeResponseFormat(source.responseFormat);
   return {
@@ -35789,7 +35789,7 @@ function aiSdkStep(span, tree) {
       ...system.length === 0 ? {} : { systemPrompt: system.join("\n") },
       ...family === void 0 ? {} : { family },
       ...requestFields({
-        tools: attributes["ai.prompt.tools"],
+        tools: [attributes["ai.prompt.tools"]],
         toolChoice: attributes["ai.prompt.toolChoice"],
         responseFormat: parent?.["ai.schema"] === void 0 ? void 0 : {
           type: "json",
@@ -35991,7 +35991,7 @@ var bifrostAdapter = createRowAdapter({
           ...usage2 === void 0 ? {} : { usage: usage2 },
           ...costUsd === void 0 ? {} : { costUsd },
           ...requestFields({
-            tools: params.tools ?? record2.tools,
+            tools: [params.tools, record2.tools],
             toolChoice: params.tool_choice,
             responseFormat: params.response_format
           }),
@@ -36071,7 +36071,7 @@ var braintrustAdapter = createRowAdapter({
           ),
           ...usage2 === void 0 ? {} : { usage: usage2 },
           ...requestFields({
-            tools: params.tools,
+            tools: [params.tools],
             toolChoice: params.tool_choice,
             responseFormat: params.response_format
           }),
@@ -36679,7 +36679,7 @@ var crucibleAdapter = createRowAdapter({
           output: jsonValue(output, `${label2} output`, format6),
           ...systemPrompt === void 0 ? {} : { systemPrompt },
           ...stepUsage === void 0 ? {} : { usage: stepUsage },
-          ...requestFields({ tools }),
+          ...requestFields({ tools: [tools] }),
           ...costUsd === void 0 ? {} : { costUsd },
           ...durationUs === void 0 ? {} : { durationMs: durationUs / 1e3 },
           trajectoryId: optionalString(span.session_id) ?? traceId,
@@ -36758,7 +36758,7 @@ var heliconeAdapter = createRowAdapter({
           ),
           ...usage2 === void 0 ? {} : { usage: usage2 },
           ...requestFields({
-            tools,
+            tools: [request.tools, schemaRequest.tools],
             toolChoice: request.tool_choice ?? schemaRequest.tool_choice,
             responseFormat: request.response_format ?? schemaRequest.response_format
           }),
@@ -36837,7 +36837,7 @@ var langfuseAdapter = createRowAdapter({
       ),
       ...stepUsage === void 0 ? {} : { usage: stepUsage },
       ...requestFields({
-        tools: record2.tool_definitions ?? inputObject?.tools,
+        tools: [record2.tool_definitions, inputObject?.tools],
         toolChoice: inputObject?.tool_choice,
         responseFormat: inputObject?.response_format
       }),
@@ -36916,7 +36916,7 @@ var langsmithAdapter = createRowAdapter({
           ),
           ...usage2 === void 0 ? {} : { usage: usage2 },
           ...requestFields({
-            tools: inputs.tools ?? invocation.tools,
+            tools: [inputs.tools, invocation.tools],
             toolChoice: inputs.tool_choice ?? invocation.tool_choice,
             responseFormat: inputs.response_format ?? invocation.response_format
           }),
@@ -37032,10 +37032,8 @@ var openInferenceAdapter = createRowAdapter({
       const invocation = jsonEncodedValue(
         spanAttributes["llm.invocation_parameters"]
       );
-      const parameters = {
-        ...isRecord(invocation) ? invocation : {},
-        ...request?.body
-      };
+      const invocationParameters = isRecord(invocation) ? invocation : {};
+      const parameters = { ...invocationParameters, ...request?.body };
       const definitions = toolDefinitions(spanAttributes);
       if (request === void 0) {
         model = requiredString(
@@ -37082,7 +37080,11 @@ var openInferenceAdapter = createRowAdapter({
           ),
           ...usage2 === void 0 ? {} : { usage: usage2 },
           ...requestFields({
-            tools: parameters.tools ?? definitions,
+            tools: [
+              request?.body.tools,
+              invocationParameters.tools,
+              definitions
+            ],
             toolChoice: parameters.tool_choice,
             responseFormat: parameters.response_format
           }),
@@ -37159,7 +37161,7 @@ var weaveAdapter = createRowAdapter({
           ),
           ...stepUsage === void 0 ? {} : { usage: stepUsage },
           ...requestFields({
-            tools: inputs.tools,
+            tools: [inputs.tools],
             toolChoice: inputs.tool_choice,
             responseFormat: inputs.response_format
           }),
@@ -37303,7 +37305,7 @@ function otelStep(span, tree) {
       ...systemPrompt === void 0 ? {} : { systemPrompt },
       ...family === void 0 ? {} : { family },
       ...requestFields({
-        tools: attributes["gen_ai.tool.definitions"],
+        tools: [attributes["gen_ai.tool.definitions"]],
         toolChoice: callAttribute(span, tree, "ai.prompt.toolChoice"),
         responseFormat: schema === void 0 ? void 0 : {
           type: "json",
@@ -37414,7 +37416,7 @@ function adaptOpenAi(records) {
         ...stepUsage === void 0 ? {} : { usage: stepUsage },
         trajectoryId: traceId,
         ...requestFields({
-          tools: record2.tools,
+          tools: [record2.tools],
           toolChoice: record2.tool_choice,
           responseFormat: record2.response_format
         })

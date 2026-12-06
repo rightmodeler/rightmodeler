@@ -510,7 +510,20 @@ describe("requestFields", () => {
       expected: { responseFormat: { type: "json_object" } },
     },
   ])("reads $name", ({ source, expected }) => {
-    expect(requestFields(source)).toEqual(expected);
+    expect(requestFields({ ...source, tools: [source.tools] })).toEqual(
+      expected,
+    );
+  });
+
+  it("takes the first place that holds readable tool definitions", () => {
+    const namesOnly = [{ name: "lookup_order" }];
+    expect(
+      requestFields({
+        tools: [undefined, {}, namesOnly, [openAiTool], [{ ...openAiTool }]],
+        toolChoice: "required",
+      }),
+    ).toEqual({ tools: [canonicalTool], toolChoice: "required" });
+    expect(requestFields({ tools: [] })).toEqual({});
   });
 
   it("never throws on values it does not understand", () => {
@@ -538,7 +551,7 @@ describe("requestFields", () => {
     for (const tools of odd) {
       for (const value of odd) {
         const fields = requestFields({
-          tools,
+          tools: [tools],
           toolChoice: value,
           responseFormat: value,
         });
@@ -640,6 +653,25 @@ describe("readers fill the request fields from full records", () => {
     });
   });
 
+  it("langsmith reads the invocation params when inputs offer names only", () => {
+    const [run] = langsmithAdapter.adapt([
+      {
+        run_type: "llm",
+        trace_id: "trace-1",
+        name: "ChatOpenAI",
+        inputs: {
+          messages: [{ role: "user", content: "Where is ORD-1?" }],
+          tools: [{ name: "lookup_order" }],
+        },
+        outputs: { choices: [] },
+        extra: {
+          invocation_params: { model: "acme/large-1", tools: [openAiTool] },
+        },
+      },
+    ]);
+    expect(run?.steps[0]?.tools).toEqual([canonicalTool]);
+  });
+
   it("helicone reads request_body", () => {
     const [run] = heliconeAdapter.adapt([
       {
@@ -683,6 +715,24 @@ describe("readers fill the request fields from full records", () => {
       tools: [canonicalTool],
       toolChoice: "required",
     });
+  });
+
+  it("langfuse reads the request input when tool_definitions is empty", () => {
+    const [run] = langfuseAdapter.adapt([
+      {
+        trace_id: "trace-1",
+        parent_observation_id: null,
+        type: "GENERATION",
+        provided_model_name: "acme/large-1",
+        input: JSON.stringify({
+          messages: [{ role: "user", content: "Where is ORD-1?" }],
+          tools: [openAiTool],
+        }),
+        output: "Let me check.",
+        tool_definitions: {},
+      },
+    ]);
+    expect(run?.steps[0]?.tools).toEqual([canonicalTool]);
   });
 
   it("bifrost reads the top-level tools when params has none", () => {

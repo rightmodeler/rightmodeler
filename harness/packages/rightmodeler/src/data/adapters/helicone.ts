@@ -101,7 +101,7 @@ export const heliconeAdapter = createRowAdapter({
           ),
           ...(usage === undefined ? {} : { usage }),
           ...requestFields({
-            tools,
+            tools: [request.tools, schemaRequest.tools],
             toolChoice: request.tool_choice ?? schemaRequest.tool_choice,
             responseFormat:
               request.response_format ?? schemaRequest.response_format,

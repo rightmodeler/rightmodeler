@@ -238,7 +238,7 @@ function aiSdkStep(span: TraceSpan, tree: SpanTree): SpanStep {
       ...(system.length === 0 ? {} : { systemPrompt: system.join("\n") }),
       ...(family === undefined ? {} : { family }),
       ...requestFields({
-        tools: attributes["ai.prompt.tools"],
+        tools: [attributes["ai.prompt.tools"]],
         toolChoice: attributes["ai.prompt.toolChoice"],
         responseFormat:
           parent?.["ai.schema"] === undefined

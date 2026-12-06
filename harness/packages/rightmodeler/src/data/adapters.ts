@@ -13,8 +13,8 @@ import {
   optionalString,
   optionalUsage,
   otlpAttributes,
-  requestFields,
   otlpSpans,
+  requestFields,
   requiredString,
   sampleRecords,
   strictRuns,
@@ -227,7 +227,7 @@ function otelStep(span: TraceSpan, tree: SpanTree): SpanStep {
       ...(systemPrompt === undefined ? {} : { systemPrompt }),
       ...(family === undefined ? {} : { family }),
       ...requestFields({
-        tools: attributes["gen_ai.tool.definitions"],
+        tools: [attributes["gen_ai.tool.definitions"]],
         toolChoice: callAttribute(span, tree, "ai.prompt.toolChoice"),
         responseFormat:
           schema === undefined
@@ -357,7 +357,7 @@ function adaptOpenAi(records: unknown): NormalizedRun[] {
         ...(stepUsage === undefined ? {} : { usage: stepUsage }),
         trajectoryId: traceId,
         ...requestFields({
-          tools: record.tools,
+          tools: [record.tools],
           toolChoice: record.tool_choice,
           responseFormat: record.response_format,
         }),
