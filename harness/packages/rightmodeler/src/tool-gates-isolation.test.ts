@@ -684,3 +684,56 @@ describe("report table for tool and JSON steps", () => {
     expect(toolStepSection([])).toEqual([]);
   });
 });
+
+describe("a family with a step no model can serve", () => {
+  // tool-b abstains no-capable-candidates; tool-a has a candidate, and its
+  // answers were judged.
+  const oneIncapable: Replay = {
+    ...replay,
+    candidates: replay.candidates.map((assignment) =>
+      assignment.stepId === "tool-b"
+        ? {
+            ...assignment,
+            candidates: [],
+            abstention: {
+              kind: "no-capable-candidates" as const,
+              message:
+                "No model other than the current one supports tool calls.",
+            },
+          }
+        : assignment,
+    ),
+  };
+
+  it("judges the tool family on the step that has a candidate when the other step abstains no-capable-candidates", async () => {
+    const text = textFacts(0);
+    const tool = toolFacts(TOOL_OUTCOMES.map(() => "equivalent"));
+    const onA = new Set(
+      tool.executions
+        .filter(({ stepId }) => stepId === "tool-a")
+        .map(({ executionId }) => executionId),
+    );
+    const { families: outcomes } = await familyOutcomesFromLedger(
+      ledger(
+        [
+          ...text.executions,
+          ...tool.executions.filter(({ executionId }) => onA.has(executionId)),
+        ],
+        [
+          ...text.assessments,
+          ...tool.assessments.filter(({ executionId }) => onA.has(executionId)),
+        ],
+      ),
+      plan,
+      oneIncapable,
+      ceilings,
+      policy,
+    );
+    const outcome = (familyId: string) =>
+      outcomes.find((family) => family.familyId === familyId)!;
+    expect(outcome("tool").verdict.abstainReason).toMatchObject({
+      reason: "insufficient_review_trials",
+    });
+    expect(outcome("text").decisionDisplay).toBe("recommend");
+  });
+});
