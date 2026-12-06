@@ -156,10 +156,10 @@ function toolRow(report: string, family: string): string[] | undefined {
 }
 
 describe("lookup-table app with tool and JSON reference cases", () => {
-  it("recommends router and enrich-summary, and chat-agent unconfirmed, from both case files", async () => {
+  it("recommends router, and chat-agent unconfirmed, from both case files", async () => {
     const agent = await run({
       label: "lookup-tools-agent",
-      families: ["router", "enrich-summary", "chat-agent"],
+      families: ["router", "chat-agent"],
       nextMoves: { "acme/small-1": "same", "acme/lite-1": "same" },
       supportedParameters: capable("acme/small-1", "acme/lite-1"),
       topOne: true,
@@ -167,7 +167,6 @@ describe("lookup-table app with tool and JSON reference cases", () => {
 
     expect(agent.result.code, agent.result.stderr).toBe(1);
     expect(agent.outcome("router")?.decisionDisplay).toBe("recommend");
-    expect(agent.outcome("enrich-summary")?.decisionDisplay).toBe("recommend");
     expect(agent.outcome("chat-agent")).toMatchObject({
       decisionDisplay: "recommend (unconfirmed)",
       confirmation: { status: "blocked", blocker: confirmationBlocker },
@@ -233,10 +232,41 @@ describe("lookup-table app with tool and JSON reference cases", () => {
     expect(agent.report).toContain(toolSentence);
   });
 
-  it("recommends enrich-keywords, triage-ticket and extract-invoice from both case files, within the estimate", async () => {
+  it("recommends enrich-summary and triage-ticket from both case files", async () => {
+    const triage = await run({
+      label: "lookup-tools-triage",
+      families: ["enrich-summary", "triage-ticket"],
+      nextMoves: { "acme/small-1": "same", "acme/lite-1": "same" },
+      supportedParameters: capable("acme/small-1", "acme/lite-1"),
+      topOne: true,
+    });
+
+    expect(triage.result.code, triage.result.stderr).toBe(1);
+    for (const family of ["enrich-summary", "triage-ticket"]) {
+      expect(triage.outcome(family)?.decisionDisplay, family).toBe("recommend");
+    }
+    const tickets = triage.candidateRequests.filter((request) =>
+      userText(request).startsWith("Ticket "),
+    );
+    expect(tickets.length).toBeGreaterThan(0);
+    for (const request of tickets) {
+      expect(request.tools?.map(({ function: fn }) => fn.name)).toEqual([
+        "routeTicket",
+      ]);
+      expect(request.tool_choice).toBe("required");
+    }
+    expect(toolRow(triage.report, "triage-ticket")?.slice(1)).toEqual([
+      expect.stringMatching(/^[1-9]\d*$/u),
+      "0",
+      "0",
+      "0",
+    ]);
+  });
+
+  it("recommends enrich-keywords and extract-invoice from both case files, within the estimate", async () => {
     const forms = await run({
       label: "lookup-tools-forms",
-      families: ["enrich-keywords", "triage-ticket", "extract-invoice"],
+      families: ["enrich-keywords", "extract-invoice"],
       nextMoves: { "acme/small-1": "same", "acme/lite-1": "same" },
       supportedParameters: capable("acme/small-1", "acme/lite-1"),
       topOne: true,
@@ -245,11 +275,7 @@ describe("lookup-table app with tool and JSON reference cases", () => {
 
     expect(forms.estimate?.code, forms.estimate?.stderr).toBe(0);
     expect(forms.result.code, forms.result.stderr).toBe(1);
-    for (const family of [
-      "enrich-keywords",
-      "triage-ticket",
-      "extract-invoice",
-    ]) {
+    for (const family of ["enrich-keywords", "extract-invoice"]) {
       expect(forms.outcome(family)?.decisionDisplay, family).toBe("recommend");
     }
     // The estimate plans the run, so it is the one that names the cases left out.
@@ -258,38 +284,26 @@ describe("lookup-table app with tool and JSON reference cases", () => {
     ).toEqual([
       "Family extract-invoice: 4 of 88 traced cases were left out of the replay sample: 4 came from a call site that needs a response schema the traces did not record.",
     ]);
-    const triage = forms.candidateRequests.filter((request) =>
-      userText(request).startsWith("Ticket "),
-    );
     const invoices = forms.candidateRequests.filter((request) =>
       userText(request).startsWith("Invoice "),
     );
-    expect(triage.length).toBeGreaterThan(0);
     expect(invoices.length).toBeGreaterThan(0);
-    for (const request of triage) {
-      expect(request.tools?.map(({ function: fn }) => fn.name)).toEqual([
-        "routeTicket",
-      ]);
-      expect(request.tool_choice).toBe("required");
-    }
     for (const request of invoices) {
       expect(request.tools).toBeUndefined();
       expect(request.response_format?.type).toBe("json_schema");
     }
-    for (const family of ["triage-ticket", "extract-invoice"]) {
-      expect(toolRow(forms.report, family)?.slice(1), family).toEqual([
-        expect.stringMatching(/^[1-9]\d*$/u),
-        "0",
-        "0",
-        "0",
-      ]);
-    }
+    expect(toolRow(forms.report, "extract-invoice")?.slice(1)).toEqual([
+      expect.stringMatching(/^[1-9]\d*$/u),
+      "0",
+      "0",
+      "0",
+    ]);
     const estimate = JSON.parse(forms.estimate!.stdout) as {
       projectedCostUsd: number;
       shortlist: Array<{ stepId: string; candidateIds: string[] }>;
     };
     expect(
-      estimate.shortlist.find(({ stepId }) => stepId === triageStep)
+      estimate.shortlist.find(({ stepId }) => stepId === extractStep)
         ?.candidateIds,
     ).toEqual(["acme/lite-1"]);
     const spent = forms.ledger.spendEvents.reduce(
@@ -391,6 +405,25 @@ describe("lookup-table app with tool and JSON reference cases", () => {
         "<<<UNTRUSTED REFERENCE>>>\ntool call: lookupOrder ",
       );
     }
+    // Each refund call is judged divergent in both orders; the text answers after a tool
+    // result are judged equivalent.
+    const otherToolIds = new Set(
+      otherTool.map(({ executionId }) => executionId),
+    );
+    const verdicts = moves.ledger.assessments
+      .filter(({ executionId }) => otherToolIds.has(executionId))
+      .map(
+        ({ artifactRef }) =>
+          (artifactRef as { evidence: { positionSwapVerdicts: string[] } })
+            .evidence.positionSwapVerdicts,
+      );
+    expect(verdicts).toHaveLength(otherTool.length);
+    expect(
+      verdicts.filter((pair) => pair.join() === "divergent,divergent"),
+    ).toHaveLength(refunds.length / 2);
+    expect(
+      verdicts.filter((pair) => pair.join() === "equivalent,equivalent"),
+    ).toHaveLength(otherTool.length - refunds.length / 2);
     const assessed = new Set(
       moves.ledger.assessments.map(({ executionId }) => executionId),
     );

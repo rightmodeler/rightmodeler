@@ -359,8 +359,9 @@ writeFileSync(
   jsonl(toolRecords),
 );
 
-// Prints the split of each file alone, then of the tool and JSON families when both
-// files are read together, as the tests read them.
+// Prints the split of each file alone, then of both files read together as the tests read
+// them: a trace directory is read in name order, which puts the tools file first, and the
+// split depends on that order.
 const required = minimumTrialsForFloor(0.85, CANDIDATES) + MARGIN;
 function checkSplit(lines, families, toolCasesOnly) {
   const corpus = buildCorpus(openAiJsonlAdapter.adapt(lines), {
@@ -392,7 +393,7 @@ checkSplit(
 );
 console.log("lookup-table-app.jsonl with lookup-table-app-tools.jsonl:");
 checkSplit(
-  [...records, ...toolRecords],
+  [...toolRecords, ...records],
   new Set(["chat-agent", "triage-ticket", "extract-invoice"]),
   true,
 );

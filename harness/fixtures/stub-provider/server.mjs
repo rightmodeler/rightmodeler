@@ -888,7 +888,11 @@ async function selftest() {
 
     const toolStub = await startStubProvider({
       port: 0,
-      nextMoves: { "acme/small-1": "same", "acme/lite-1": "break_schema" },
+      nextMoves: {
+        "acme/small-1": "same",
+        "acme/lite-1": "break_schema",
+        "acme/max-1": "text",
+      },
       supportedParameters: { "acme/small-1": ["tools", "response_format"] },
     });
     try {
@@ -950,6 +954,17 @@ async function selftest() {
         )
       ) {
         throw new Error("Expected arguments that break the schema.");
+      }
+      const text = await chat({
+        model: "acme/max-1",
+        messages: [question],
+        tools: [lookup],
+      });
+      if (
+        text.choices[0].message.tool_calls !== undefined ||
+        !text.choices[0].message.content.startsWith("Deterministic reply")
+      ) {
+        throw new Error("Expected text in place of a call.");
       }
       const invoice = await chat({
         messages: [{ role: "user", content: "total: 12.5, currency: EUR" }],
