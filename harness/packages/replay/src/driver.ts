@@ -17,12 +17,20 @@ import {
   type Store,
 } from "@rightmodeler/core";
 import {
+  candidateNextMove,
   judgeExecution,
   judgePreference,
   PREFERENCE_RUBRIC_VERSION,
+  recordedNextMove,
+  renderJsonAnswer,
+  renderNextMove,
+  validateNextMove,
   type CorpusSplit,
   type JudgeChat,
   type JudgeChatResult,
+  type NextMove,
+  type ResponseFormat,
+  type ToolDefinition,
 } from "@rightmodeler/kernel";
 
 import {
@@ -36,6 +44,7 @@ import {
   estimateInputTokens,
   isUsageLimit,
   type ChatMessage,
+  type ChatResponse,
   type ModelCatalogEntry,
   type ModelPricing,
   ProviderConfigurationError,
@@ -86,10 +95,15 @@ export interface ReplayModeAInput {
     warning?: (code: string, message: string) => void;
     providerId?: string;
   };
+  // The JSON Schema check for the validity of a tool or JSON case's answer.
+  // Required when such cases are judged.
+  validate?: SchemaCheck;
   store: Store;
   budget: Budget;
   concurrency: number;
 }
+
+type SchemaCheck = Parameters<typeof validateNextMove>[0]["validate"];
 
 interface BlockedCellBase {
   stepId: string;
@@ -118,7 +132,7 @@ interface ReplayCell {
 interface JudgeCell {
   readonly cell: ReplayCell;
   readonly executionId: string;
-  readonly candidateOutput: string;
+  readonly candidateOutput: JsonValue;
   readonly recordAttempt: (
     attempt: ProviderAttempt,
     logicalCallId?: ReturnType<typeof randomUUID>,
@@ -157,7 +171,7 @@ async function replayFactState(
   readonly unusableJudges: Set<string>;
   readonly unassessed: Map<
     string,
-    { executionId: string; candidateOutput: string }
+    { executionId: string; candidateOutput: JsonValue }
   >;
 }> {
   const ledger = await readLedger(store, projectId);
@@ -194,13 +208,14 @@ async function replayFactState(
   }
   const unassessed = new Map<
     string,
-    { executionId: string; candidateOutput: string }
+    { executionId: string; candidateOutput: JsonValue }
   >();
   for (const execution of executions) {
     if (
       execution.attribution === "ok" &&
       execution.terminalOutcome === "success" &&
-      typeof execution.finalOutput === "string" &&
+      (typeof execution.finalOutput === "string" ||
+        storedToolMove(execution.finalOutput) !== undefined) &&
       !assessed.has(execution.executionId)
     ) {
       unassessed.set(
@@ -611,6 +626,116 @@ export function recordedAnswerText(output: JsonValue): string {
   return JSON.stringify(output);
 }
 
+// A tool case (the step recorded tool definitions) or a JSON case (it recorded
+// a response format). Every other case takes the text path unchanged.
+function hasRequestExtras(recordedCase: RecordedCase): boolean {
+  return (
+    recordedCase.tools !== undefined ||
+    recordedCase.responseFormat !== undefined
+  );
+}
+
+// An answer with tool calls is stored with its text and its calls; any other
+// answer is stored as its text, as a text case's always is.
+function storedAnswer(response: ChatResponse): JsonValue {
+  if (response.toolCalls === undefined) return response.content;
+  const move = candidateNextMove(response);
+  return {
+    text: move.text,
+    toolCalls: move.toolCalls.map((call) => ({
+      name: call.name,
+      arguments: call.arguments,
+    })),
+  };
+}
+
+// The stored answer with tool calls, read back exactly as storedAnswer writes it.
+function storedToolMove(value: JsonValue): NextMove | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const { text, toolCalls } = value;
+  if (
+    Object.keys(value).length !== 2 ||
+    (typeof text !== "string" && text !== null) ||
+    !Array.isArray(toolCalls)
+  ) {
+    return undefined;
+  }
+  const calls = toolCalls.map((call) =>
+    typeof call === "object" &&
+    call !== null &&
+    !Array.isArray(call) &&
+    typeof call.name === "string" &&
+    call.arguments !== undefined
+      ? { name: call.name, arguments: call.arguments }
+      : undefined,
+  );
+  return calls.every((call) => call !== undefined)
+    ? { text: text ?? null, toolCalls: calls }
+    : undefined;
+}
+
+function storedMove(value: JsonValue): NextMove {
+  return typeof value === "string"
+    ? candidateNextMove({ content: value })
+    : storedToolMove(value)!;
+}
+
+// What the judge compares. A text case passes exactly what it always has, and
+// so does a tool case whose two answers are both text. A move with tool calls
+// is rendered without call ids, and a JSON case's text answer as canonical JSON.
+function judgedAnswers(
+  recordedCase: RecordedCase,
+  candidateOutput: JsonValue,
+): { readonly reference: string; readonly candidate: string } {
+  const recordedText = recordedAnswerText(recordedCase.referenceOutput);
+  if (!hasRequestExtras(recordedCase)) {
+    return { reference: recordedText, candidate: candidateOutput as string };
+  }
+  const shown = (move: NextMove | undefined, text: string) =>
+    move !== undefined && move.toolCalls.length > 0
+      ? renderNextMove(move)
+      : recordedCase.responseFormat === undefined
+        ? text
+        : renderJsonAnswer(text);
+  return {
+    reference: shown(
+      recordedNextMove(recordedCase.referenceOutput),
+      recordedText,
+    ),
+    candidate:
+      typeof candidateOutput === "string"
+        ? shown(undefined, candidateOutput)
+        : renderNextMove(storedMove(candidateOutput)),
+  };
+}
+
+// Output that cannot be valid for the step: a tool it was not offered,
+// arguments that break the tool's schema, or JSON that breaks the response
+// schema. The check is skipped when the recorded answer fails it too, or
+// cannot be read, so a schema the recorded model did not meet fails no one.
+function invalidOutput(
+  recordedCase: RecordedCase,
+  candidateOutput: JsonValue,
+  validate: SchemaCheck,
+): { readonly reason: string; readonly detail: string } | undefined {
+  if (!hasRequestExtras(recordedCase)) return undefined;
+  const check = (move: NextMove) =>
+    validateNextMove({
+      move,
+      tools: recordedCase.tools as unknown as
+        readonly ToolDefinition[] | undefined,
+      responseFormat: recordedCase.responseFormat as unknown as
+        ResponseFormat | undefined,
+      validate,
+    });
+  const recorded = recordedNextMove(recordedCase.referenceOutput);
+  if (recorded === undefined || !check(recorded).valid) return undefined;
+  const result = check(storedMove(candidateOutput));
+  return result.valid ? undefined : result;
+}
+
 export async function replayModeA(
   input: ReplayModeAInput,
 ): Promise<ReplayModeAResult> {
@@ -639,6 +764,13 @@ export async function replayModeA(
   const judges = input.judge?.rankedModels.slice(0, 4) ?? [];
   if (input.judge !== undefined && judges.length === 0) {
     throw new Error("At least one ranked judge model is required");
+  }
+  if (
+    input.judge !== undefined &&
+    input.validate === undefined &&
+    input.cases.some(hasRequestExtras)
+  ) {
+    throw new Error("Judging tool or JSON cases requires a schema check");
   }
   const judgeProviderId = input.judge?.providerId ?? input.provider.providerId;
   const unusableJudges = replayState.unusableJudges;
@@ -687,6 +819,51 @@ export async function replayModeA(
         },
       }),
     );
+  }
+
+  // Invalid output fails without a judge call, so it writes no judge spend.
+  async function completeAsInvalid(
+    job: JudgeCell,
+    invalid: { readonly reason: string; readonly detail: string },
+  ): Promise<void> {
+    const assessmentId = mintAssessmentId();
+    await writeReplayFact(
+      input.store,
+      input.budget.projectId,
+      assessmentId,
+      assessmentSchema.parse({
+        assessmentId,
+        executionId: job.executionId,
+        evaluatorId: "next-move-validity",
+        metricName: "replacement-quality",
+        score: 0,
+        passed: false,
+        rubricVersion: "next-move-v1",
+        artifactRef: {
+          deterministic: true,
+          outcome: "invalid_output",
+          reason: invalid.reason,
+          detail: invalid.detail,
+        },
+      }),
+    );
+  }
+
+  // The validity check comes first; everything it does not fail goes to the
+  // judge. It runs here rather than in the judge queue so that it never
+  // depends on a usable judge.
+  async function settle(job: JudgeCell): Promise<void> {
+    const invalid = invalidOutput(
+      job.cell.recordedCase,
+      job.candidateOutput,
+      input.validate!,
+    );
+    if (invalid !== undefined) {
+      await completeAsInvalid(job, invalid);
+      return;
+    }
+    judgeQueue.push(job);
+    pumpJudges();
   }
 
   async function recordJudgeFailure(
@@ -838,8 +1015,7 @@ export async function replayModeA(
         judgeModel: judge.judgeModel,
         supportsStructuredOutput: judge.supportsStructuredOutput,
         task: job.cell.recordedCase.task,
-        reference: recordedAnswerText(job.cell.recordedCase.referenceOutput),
-        candidate: job.candidateOutput,
+        ...judgedAnswers(job.cell.recordedCase, job.candidateOutput),
       });
       return { status: "success", assessment };
     } catch (error) {
@@ -1070,14 +1246,13 @@ export async function replayModeA(
       result.skipped += 1;
       const pending = replayState.unassessed.get(key);
       if (pending !== undefined && input.judge !== undefined) {
-        judgeQueue.push({
+        await settle({
           cell,
           executionId: pending.executionId,
           candidateOutput: pending.candidateOutput,
           recordAttempt: attemptRecorder(cell, pending.executionId)
             .recordAttempt,
         });
-        pumpJudges();
       }
       return;
     }
@@ -1129,12 +1304,13 @@ export async function replayModeA(
 
     const executionId = mintExecutionId();
     const recorder = attemptRecorder(cell, executionId);
+    const extras = hasRequestExtras(cell.recordedCase);
     try {
       let response;
       try {
         response = await input.provider.chat({
           model: cell.candidate.id,
-          messages: toWireMessages(
+          messages: (extras ? toToolWireMessages : toWireMessages)(
             cell.recordedCase.messages,
             cell.recordedCase.system,
           ),
@@ -1205,7 +1381,7 @@ export async function replayModeA(
             corpusSplit: cell.recordedCase.corpusSplit,
             selectionStage: cell.step.selectionStage ?? cell.step.corpusSplit,
             terminalOutcome: "abstain",
-            finalOutput: response.content,
+            finalOutput: extras ? storedAnswer(response) : response.content,
             attribution: "substituted",
           }),
         );
@@ -1216,9 +1392,14 @@ export async function replayModeA(
         result.completed += 1;
         return;
       }
+      // A tool or JSON answer cut off at the output limit is no answer: its
+      // arguments or object are incomplete, so it is not judged.
       const silentFailure =
-        response.content.trim().length === 0 &&
-        response.usage.outputTokens === 0;
+        (extras && response.finishReason === "length") ||
+        (response.content.trim().length === 0 &&
+          response.toolCalls === undefined &&
+          response.usage.outputTokens === 0);
+      const finalOutput = extras ? storedAnswer(response) : response.content;
       const execution = executionSchema.parse({
         executionId,
         evidenceQuestionId: cell.step.evidenceQuestionId,
@@ -1229,7 +1410,7 @@ export async function replayModeA(
         corpusSplit: cell.recordedCase.corpusSplit,
         selectionStage: cell.step.selectionStage ?? cell.step.corpusSplit,
         terminalOutcome: silentFailure ? "failure" : "success",
-        finalOutput: response.content,
+        finalOutput,
         attribution: silentFailure ? "silent-failure" : "ok",
       });
       await writeReplayFact(
@@ -1240,13 +1421,12 @@ export async function replayModeA(
       );
       result.completed += 1;
       if (silentFailure || input.judge === undefined) return;
-      judgeQueue.push({
+      await settle({
         cell,
         executionId,
-        candidateOutput: response.content,
+        candidateOutput: finalOutput,
         recordAttempt: recorder.recordAttempt,
       });
-      pumpJudges();
     } finally {
       try {
         clearInterval(heartbeatTimer);
@@ -1383,7 +1563,9 @@ export async function replayPreferences(
         typeof execution.finalOutput !== "string" ||
         gate?.passed !== false ||
         asked.has(execution.executionId) ||
-        recordedCase === undefined
+        recordedCase === undefined ||
+        // The preference request shows the conversation as text only.
+        recordedCase.tools !== undefined
       ) {
         return [];
       }

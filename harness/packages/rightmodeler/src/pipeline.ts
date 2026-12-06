@@ -192,6 +192,7 @@ import {
   type ResultSinkConfig,
 } from "./evaluators/result-sinks.js";
 import type {
+  EvaluatorCase,
   EvaluatorCaseResult,
   EvaluatorProvider,
 } from "./evaluators/types.js";
@@ -209,6 +210,7 @@ import {
   isShareableBaseUrl,
 } from "./guidance.js";
 import { ProtocolError, Reporter } from "./protocol.js";
+import { schemaCheck } from "./schema-check.js";
 import {
   formatDeltaPct,
   formatLatencyMs,
@@ -4674,6 +4676,7 @@ async function executeReplay(
         candidates: familyAssignments,
         provider: routes.candidates.provider,
         ...(judge === undefined ? {} : { judge }),
+        validate: schemaCheck,
         store: context.store,
         budget,
         concurrency: context.maxConcurrency ?? 4,
@@ -5043,11 +5046,14 @@ function preferenceReadout(
       .filter((step) => step.family === familyId)
       .map(({ stepId, evidenceQuestionId }) => [stepId, evidenceQuestionId]),
   );
+  // The preference is never asked on a tool case.
   const acceptedByCase = new Map(
-    plan.cases.map((item) => [
-      JSON.stringify([item.stepId, item.caseId]),
-      recordedAnswerText(item.referenceOutput),
-    ]),
+    plan.cases
+      .filter((item) => item.tools === undefined)
+      .map((item) => [
+        JSON.stringify([item.stepId, item.caseId]),
+        recordedAnswerText(item.referenceOutput),
+      ]),
   );
   const differing = new Set(
     ledger.assessments
@@ -6185,18 +6191,7 @@ async function assessExternalExecutions(input: {
           `Execution ${execution.executionId} has no recorded evaluator case`,
         );
       }
-      return {
-        caseId: execution.executionId,
-        input: jsonValue({
-          task: recordedCase.task,
-          ...(recordedCase.system === undefined
-            ? {}
-            : { system: recordedCase.system }),
-          messages: recordedCase.messages,
-        }),
-        expected: recordedCase.referenceOutput,
-        output: execution.finalOutput,
-      };
+      return evaluatorCase(execution, recordedCase);
     }),
   });
   const status = await pollEvaluator(input.evaluator, launched.providerRunId);
@@ -6244,6 +6239,37 @@ async function assessExternalExecutions(input: {
       },
     ];
   });
+}
+
+// What an external evaluator grades: the plan case as the candidate saw it,
+// with the tool definitions, tool choice and response format of a tool or
+// JSON step, and the stored answer, which holds the tool calls when there are
+// some.
+export function evaluatorCase(
+  execution: Execution,
+  recordedCase: z.infer<typeof replayPlanSchema>["cases"][number],
+): EvaluatorCase {
+  return {
+    caseId: execution.executionId,
+    input: jsonValue({
+      task: recordedCase.task,
+      ...(recordedCase.system === undefined
+        ? {}
+        : { system: recordedCase.system }),
+      messages: recordedCase.messages,
+      ...(recordedCase.tools === undefined
+        ? {}
+        : { tools: recordedCase.tools }),
+      ...(recordedCase.toolChoice === undefined
+        ? {}
+        : { toolChoice: recordedCase.toolChoice }),
+      ...(recordedCase.responseFormat === undefined
+        ? {}
+        : { responseFormat: recordedCase.responseFormat }),
+    }),
+    expected: recordedCase.referenceOutput,
+    output: execution.finalOutput,
+  };
 }
 
 async function persistEvaluatorMetrics(
@@ -6384,10 +6410,14 @@ async function materializeAggregationFacts(
     if (selected === undefined) {
       return [];
     }
+    // Invalid output fails without a judge call: it is complete evidence of a
+    // failed case, with no judge model and no order to disagree with.
     const judge =
       assessment === undefined || evaluation.evaluatorKind !== "judge"
         ? undefined
-        : judgeMetadata(assessment);
+        : isDeterministic(assessment)
+          ? { orderConsistent: true }
+          : judgeMetadata(assessment);
     if (
       execution.corpusSplit !== "shortlist" &&
       execution.corpusSplit !== "holdout"
@@ -7011,6 +7041,16 @@ function chatMessages(
   });
 }
 
+function isDeterministic(assessment: Assessment): boolean {
+  const artifact = assessment.artifactRef;
+  return (
+    typeof artifact === "object" &&
+    artifact !== null &&
+    !Array.isArray(artifact) &&
+    artifact.deterministic === true
+  );
+}
+
 function judgeMetadata(assessment: Assessment):
   | {
       judgeModel: string;
@@ -7189,6 +7229,9 @@ interface CostsMoreRow {
   candidateCostPerCaseUsd: number | null;
   recordedCostPerCaseUsd: number | null;
   preference?: PreferenceReadout;
+  // Present only for a family with tool cases, where the preference is not
+  // asked.
+  toolCases?: true;
 }
 
 export function blockedFamilyDiagnosis(
@@ -7919,6 +7962,9 @@ function costsMoreRows(
         compareText(left.modelId, right.modelId) ||
         (left.usdPerMillion ?? -1) - (right.usdPerMillion ?? -1),
     );
+    const toolCases = plan.cases.some(
+      (item) => item.family === family.familyId && item.tools !== undefined,
+    );
     const row = (
       candidateId: string,
       decision: string,
@@ -7942,6 +7988,7 @@ function costsMoreRows(
               candidateCostPerCaseUsd: measured?.winnerCostPerCaseUsd ?? null,
               recordedCostPerCaseUsd: measured?.incumbentCostPerCaseUsd ?? null,
               ...(preference === undefined ? {} : { preference }),
+              ...(toolCases ? { toolCases: true as const } : {}),
             },
           ];
     };
@@ -8031,6 +8078,9 @@ export function candidateSections(
               `- ${row.familyId}, ${row.candidateId} (${row.split === "holdout" ? "held-out" : "shortlist"} half): ${preferenceCases(row.preference)}`,
           ),
           "",
+          ...(candidates.costsMore.some(({ toolCases }) => toolCases === true)
+            ? ["The judge's preference is not asked on tool-call answers.", ""]
+            : []),
         ]),
   ];
 }

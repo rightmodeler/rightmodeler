@@ -10502,8 +10502,8 @@ var require_json_schema_2020_12 = __commonJS({
         with$data(this, validation)
       ].forEach((sch) => this.addMetaSchema(sch, void 0, false));
       return this;
-      function with$data(ajv2, sch) {
-        return $data ? ajv2.$dataMetaSchema(sch, META_SUPPORT_DATA) : sch;
+      function with$data(ajv3, sch) {
+        return $data ? ajv3.$dataMetaSchema(sch, META_SUPPORT_DATA) : sch;
       }
     }
     exports.default = addMetaSchema2020;
@@ -10521,7 +10521,7 @@ var require__ = __commonJS({
     var discriminator_1 = require_discriminator();
     var json_schema_2020_12_1 = require_json_schema_2020_12();
     var META_SCHEMA_ID = "https://json-schema.org/draft/2020-12/schema";
-    var Ajv20202 = class extends core_1.default {
+    var Ajv20203 = class extends core_1.default {
       constructor(opts = {}) {
         super({
           ...opts,
@@ -10548,11 +10548,11 @@ var require__ = __commonJS({
         return this.opts.defaultMeta = super.defaultMeta() || (this.getSchema(META_SCHEMA_ID) ? META_SCHEMA_ID : void 0);
       }
     };
-    exports.Ajv2020 = Ajv20202;
-    module.exports = exports = Ajv20202;
-    module.exports.Ajv2020 = Ajv20202;
+    exports.Ajv2020 = Ajv20203;
+    module.exports = exports = Ajv20203;
+    module.exports.Ajv2020 = Ajv20203;
     Object.defineProperty(exports, "__esModule", { value: true });
-    exports.default = Ajv20202;
+    exports.default = Ajv20203;
     var validate_1 = require_validate();
     Object.defineProperty(exports, "KeywordCxt", { enumerable: true, get: function() {
       return validate_1.KeywordCxt;
@@ -29554,6 +29554,70 @@ function recordedNextMove(output) {
   }
   return void 0;
 }
+function candidateNextMove(response) {
+  const toolCalls2 = (response.toolCalls ?? []).map(({ name, arguments: text }) => ({
+    name,
+    arguments: parsedJson(text) ?? text
+  }));
+  return moveOf([response.content], toolCalls2);
+}
+function renderNextMove(move) {
+  const calls = move.toolCalls.map((call) => `tool call: ${call.name} ${canonicalJson(call.arguments)}`).sort(compareText);
+  if (calls.length === 0)
+    return move.text ?? "";
+  return move.text === null ? calls.join("\n") : [...calls, move.text].join("\n");
+}
+function renderJsonAnswer(text) {
+  const value = parsedJson(text);
+  return value === void 0 ? text : canonicalJson(value);
+}
+function validateNextMove(input) {
+  const offered = new Map((input.tools ?? []).map((tool) => [tool.function.name, tool.function]));
+  for (const call of input.move.toolCalls) {
+    const tool = offered.get(call.name);
+    if (tool === void 0) {
+      return {
+        valid: false,
+        reason: "unknown_tool",
+        detail: `${call.name} was not offered`
+      };
+    }
+    if (objectOf2(call.arguments) === void 0) {
+      return {
+        valid: false,
+        reason: "arguments_not_object",
+        detail: `${call.name} arguments are not a JSON object`
+      };
+    }
+    const problem = input.validate(tool.parameters, call.arguments);
+    if (problem !== void 0 && problem !== "skip") {
+      return {
+        valid: false,
+        reason: "arguments_schema",
+        detail: `${call.name}: ${problem}`
+      };
+    }
+  }
+  const format12 = input.responseFormat;
+  if (format12 === void 0 || input.move.toolCalls.length > 0) {
+    return { valid: true };
+  }
+  const value = input.move.text === null ? void 0 : parsedJson(input.move.text);
+  if (value === void 0) {
+    return {
+      valid: false,
+      reason: "not_json",
+      detail: "the answer is not JSON"
+    };
+  }
+  if (format12.type === "json_schema") {
+    const problem = input.validate(format12.json_schema.schema, value);
+    if (problem !== void 0 && problem !== "skip") {
+      return { valid: false, reason: "schema", detail: problem };
+    }
+  }
+  return { valid: true };
+}
 function toolJudgeTask(task, tools) {
   const definitions = tools.map(({ function: tool }) => canonicalJson({
     name: tool.name,
@@ -30676,7 +30740,7 @@ async function replayFactState(store, projectId3, runId) {
   }
   const unassessed = /* @__PURE__ */ new Map();
   for (const execution of executions) {
-    if (execution.attribution === "ok" && execution.terminalOutcome === "success" && typeof execution.finalOutput === "string" && !assessed.has(execution.executionId)) {
+    if (execution.attribution === "ok" && execution.terminalOutcome === "success" && (typeof execution.finalOutput === "string" || storedToolMove(execution.finalOutput) !== void 0) && !assessed.has(execution.executionId)) {
       unassessed.set(replayCorrelationKey(execution.evidenceQuestionId, execution.caseId, execution.candidateId), {
         executionId: execution.executionId,
         candidateOutput: execution.finalOutput
@@ -30944,6 +31008,61 @@ function recordedAnswerText(output) {
   }
   return JSON.stringify(output);
 }
+function hasRequestExtras(recordedCase) {
+  return recordedCase.tools !== void 0 || recordedCase.responseFormat !== void 0;
+}
+function storedAnswer(response) {
+  if (response.toolCalls === void 0)
+    return response.content;
+  const move = candidateNextMove(response);
+  return {
+    text: move.text,
+    toolCalls: move.toolCalls.map((call) => ({
+      name: call.name,
+      arguments: call.arguments
+    }))
+  };
+}
+function storedToolMove(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return void 0;
+  }
+  const { text, toolCalls: toolCalls2 } = value;
+  if (Object.keys(value).length !== 2 || typeof text !== "string" && text !== null || !Array.isArray(toolCalls2)) {
+    return void 0;
+  }
+  const calls = toolCalls2.map((call) => typeof call === "object" && call !== null && !Array.isArray(call) && typeof call.name === "string" && call.arguments !== void 0 ? { name: call.name, arguments: call.arguments } : void 0);
+  return calls.every((call) => call !== void 0) ? { text: text ?? null, toolCalls: calls } : void 0;
+}
+function storedMove(value) {
+  return typeof value === "string" ? candidateNextMove({ content: value }) : storedToolMove(value);
+}
+function judgedAnswers(recordedCase, candidateOutput) {
+  const recordedText = recordedAnswerText(recordedCase.referenceOutput);
+  if (!hasRequestExtras(recordedCase)) {
+    return { reference: recordedText, candidate: candidateOutput };
+  }
+  const shown = (move, text) => move !== void 0 && move.toolCalls.length > 0 ? renderNextMove(move) : recordedCase.responseFormat === void 0 ? text : renderJsonAnswer(text);
+  return {
+    reference: shown(recordedNextMove(recordedCase.referenceOutput), recordedText),
+    candidate: typeof candidateOutput === "string" ? shown(void 0, candidateOutput) : renderNextMove(storedMove(candidateOutput))
+  };
+}
+function invalidOutput(recordedCase, candidateOutput, validate) {
+  if (!hasRequestExtras(recordedCase))
+    return void 0;
+  const check2 = (move) => validateNextMove({
+    move,
+    tools: recordedCase.tools,
+    responseFormat: recordedCase.responseFormat,
+    validate
+  });
+  const recorded = recordedNextMove(recordedCase.referenceOutput);
+  if (recorded === void 0 || !check2(recorded).valid)
+    return void 0;
+  const result2 = check2(storedMove(candidateOutput));
+  return result2.valid ? void 0 : result2;
+}
 async function replayModeA(input) {
   if (!Number.isSafeInteger(input.concurrency) || input.concurrency < 1) {
     throw new Error("concurrency must be a positive integer");
@@ -30966,6 +31085,9 @@ async function replayModeA(input) {
   const judges = input.judge?.rankedModels.slice(0, 4) ?? [];
   if (input.judge !== void 0 && judges.length === 0) {
     throw new Error("At least one ranked judge model is required");
+  }
+  if (input.judge !== void 0 && input.validate === void 0 && input.cases.some(hasRequestExtras)) {
+    throw new Error("Judging tool or JSON cases requires a schema check");
   }
   const judgeProviderId = input.judge?.providerId ?? input.provider.providerId;
   const unusableJudges = replayState.unusableJudges;
@@ -30997,6 +31119,33 @@ async function replayModeA(input) {
         orderConsistent: judged.orderConsistent
       }
     }));
+  }
+  async function completeAsInvalid(job, invalid) {
+    const assessmentId = mintAssessmentId();
+    await writeReplayFact(input.store, input.budget.projectId, assessmentId, assessmentSchema.parse({
+      assessmentId,
+      executionId: job.executionId,
+      evaluatorId: "next-move-validity",
+      metricName: "replacement-quality",
+      score: 0,
+      passed: false,
+      rubricVersion: "next-move-v1",
+      artifactRef: {
+        deterministic: true,
+        outcome: "invalid_output",
+        reason: invalid.reason,
+        detail: invalid.detail
+      }
+    }));
+  }
+  async function settle(job) {
+    const invalid = invalidOutput(job.cell.recordedCase, job.candidateOutput, input.validate);
+    if (invalid !== void 0) {
+      await completeAsInvalid(job, invalid);
+      return;
+    }
+    judgeQueue.push(job);
+    pumpJudges();
   }
   async function recordJudgeFailure(job, judgeModel, judgeFailureKind, error51) {
     const failureId = randomUUID7();
@@ -31106,8 +31255,7 @@ async function replayModeA(input) {
         judgeModel: judge.judgeModel,
         supportsStructuredOutput: judge.supportsStructuredOutput,
         task: job.cell.recordedCase.task,
-        reference: recordedAnswerText(job.cell.recordedCase.referenceOutput),
-        candidate: job.candidateOutput
+        ...judgedAnswers(job.cell.recordedCase, job.candidateOutput)
       });
       return { status: "success", assessment };
     } catch (error51) {
@@ -31263,13 +31411,12 @@ async function replayModeA(input) {
       result2.skipped += 1;
       const pending = replayState.unassessed.get(key);
       if (pending !== void 0 && input.judge !== void 0) {
-        judgeQueue.push({
+        await settle({
           cell,
           executionId: pending.executionId,
           candidateOutput: pending.candidateOutput,
           recordAttempt: attemptRecorder(cell, pending.executionId).recordAttempt
         });
-        pumpJudges();
       }
       return;
     }
@@ -31310,12 +31457,13 @@ async function replayModeA(input) {
     }, BUDGET_HEARTBEAT_INTERVAL_MS);
     const executionId = mintExecutionId();
     const recorder = attemptRecorder(cell, executionId);
+    const extras = hasRequestExtras(cell.recordedCase);
     try {
       let response;
       try {
         response = await input.provider.chat({
           model: cell.candidate.id,
-          messages: toWireMessages(cell.recordedCase.messages, cell.recordedCase.system),
+          messages: (extras ? toToolWireMessages : toWireMessages)(cell.recordedCase.messages, cell.recordedCase.system),
           temperature: cell.recordedCase.temperature,
           maxOutputTokens: cell.recordedCase.maxOutputTokens,
           estimatedInputTokens: cell.recordedCase.contextTokens,
@@ -31375,7 +31523,7 @@ async function replayModeA(input) {
           corpusSplit: cell.recordedCase.corpusSplit,
           selectionStage: cell.step.selectionStage ?? cell.step.corpusSplit,
           terminalOutcome: "abstain",
-          finalOutput: response.content,
+          finalOutput: extras ? storedAnswer(response) : response.content,
           attribution: "substituted"
         }));
         result2.substituted.push({
@@ -31385,7 +31533,8 @@ async function replayModeA(input) {
         result2.completed += 1;
         return;
       }
-      const silentFailure = response.content.trim().length === 0 && response.usage.outputTokens === 0;
+      const silentFailure = extras && response.finishReason === "length" || response.content.trim().length === 0 && response.toolCalls === void 0 && response.usage.outputTokens === 0;
+      const finalOutput = extras ? storedAnswer(response) : response.content;
       const execution = executionSchema.parse({
         executionId,
         evidenceQuestionId: cell.step.evidenceQuestionId,
@@ -31396,20 +31545,19 @@ async function replayModeA(input) {
         corpusSplit: cell.recordedCase.corpusSplit,
         selectionStage: cell.step.selectionStage ?? cell.step.corpusSplit,
         terminalOutcome: silentFailure ? "failure" : "success",
-        finalOutput: response.content,
+        finalOutput,
         attribution: silentFailure ? "silent-failure" : "ok"
       });
       await writeReplayFact(input.store, input.budget.projectId, executionId, execution);
       result2.completed += 1;
       if (silentFailure || input.judge === void 0)
         return;
-      judgeQueue.push({
+      await settle({
         cell,
         executionId,
-        candidateOutput: response.content,
+        candidateOutput: finalOutput,
         recordAttempt: recorder.recordAttempt
       });
-      pumpJudges();
     } finally {
       try {
         clearInterval(heartbeatTimer);
@@ -31473,7 +31621,8 @@ async function replayPreferences(input) {
   const targets = ledger.executions.flatMap((execution) => {
     const gate = gateByExecution.get(execution.executionId);
     const recordedCase = casesByKey.get(JSON.stringify([execution.stepId, execution.caseId]));
-    if (execution.selectionStage !== "shortlist" && execution.selectionStage !== "holdout" || evidenceQuestionByStep.get(execution.stepId) !== execution.evidenceQuestionId || pricierByStep.get(execution.stepId)?.has(execution.candidateId) !== true || execution.terminalOutcome !== "success" || execution.attribution !== "ok" || typeof execution.finalOutput !== "string" || gate?.passed !== false || asked.has(execution.executionId) || recordedCase === void 0) {
+    if (execution.selectionStage !== "shortlist" && execution.selectionStage !== "holdout" || evidenceQuestionByStep.get(execution.stepId) !== execution.evidenceQuestionId || pricierByStep.get(execution.stepId)?.has(execution.candidateId) !== true || execution.terminalOutcome !== "success" || execution.attribution !== "ok" || typeof execution.finalOutput !== "string" || gate?.passed !== false || asked.has(execution.executionId) || recordedCase === void 0 || // The preference request shows the conversation as text only.
+    recordedCase.tools !== void 0) {
       return [];
     }
     const artifact = gate.artifactRef;
@@ -34030,7 +34179,7 @@ var declarativeMatcherSpecSchema = external_exports.strictObject({
       issue2(context2, "GLOB_BREADTH", ["filePatterns", index], "file pattern matches every file");
     }
   }
-  const compiled = [];
+  const compiled2 = [];
   for (const [index, pattern] of spec.patterns.entries()) {
     const { source, flags } = parsedRegex(pattern.regex);
     if (!["", "i", "m", "im"].includes(flags)) {
@@ -34056,10 +34205,10 @@ var declarativeMatcherSpecSchema = external_exports.strictObject({
       issue2(context2, "MATCH_EXPLOSION", ["patterns", index, "regex"], "regular expression produces more than 25 candidates per KB");
       continue;
     }
-    compiled.push(regex);
+    compiled2.push(regex);
   }
   for (const [index, example] of spec.examples.entries()) {
-    if (!compiled.some((regex) => regex.test(example))) {
+    if (!compiled2.some((regex) => regex.test(example))) {
       issue2(context2, "EXAMPLE_UNMATCHED", ["examples", index], "example is not matched by a declared pattern");
     }
   }
@@ -44078,7 +44227,7 @@ function traceStepKey(traceId, stepIndex) {
 function missingNeed(needs, has) {
   return REQUEST_NEEDS.find((need) => needs[need] && !has[need]);
 }
-function hasRequestExtras(has) {
+function hasRequestExtras2(has) {
   return REQUEST_NEEDS.some((need) => has[need]);
 }
 var SPLITS = ["shortlist", "holdout"];
@@ -46293,6 +46442,33 @@ function formatNumber(value) {
 }
 function formatRate(value) {
   return typeof value === "number" && Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : "0.0%";
+}
+
+// src/schema-check.ts
+var import__2 = __toESM(require__(), 1);
+var ajv2 = new import__2.Ajv2020({
+  strict: false,
+  validateFormats: false,
+  validateSchema: false,
+  addUsedSchema: false
+});
+var compiled = /* @__PURE__ */ new Map();
+function schemaCheck(schema, value) {
+  const key = canonicalJson(schema);
+  if (!compiled.has(key)) {
+    let validate2;
+    try {
+      validate2 = ajv2.compile(schema);
+    } catch {
+      validate2 = void 0;
+    }
+    compiled.set(key, validate2);
+  }
+  const validate = compiled.get(key);
+  if (validate === void 0) return "skip";
+  if (validate(value)) return void 0;
+  const error51 = validate.errors?.[0];
+  return error51 === void 0 ? "does not match the schema" : `${error51.instancePath || "/"} ${error51.message ?? "does not match the schema"}`;
 }
 
 // src/routes.ts
@@ -49498,7 +49674,7 @@ async function planFamilies(context2, corpus, reconciled, runs, approved) {
       (corpusCase, index) => unsendableReason(corpusCase, requests[index])
     );
     const routeExtraCases = familyCases.map(
-      (_, index) => candidateRoute !== void 0 && reasons[index] === void 0 && hasRequestExtras(has[index])
+      (_, index) => candidateRoute !== void 0 && reasons[index] === void 0 && hasRequestExtras2(has[index])
     );
     const multiTurnCases = familyCases.map(
       ({ content }, index) => candidateRoute !== void 0 && reasons[index] === void 0 && !routeExtraCases[index] && !isSingleTurn(toWireMessages(content.messages, content.systemPrompt))
@@ -49643,7 +49819,7 @@ function caseRequest(corpusCase, extrasByStep, usageByCase) {
   };
 }
 function requestExtrasDigest(cases) {
-  const withExtras = cases.filter(({ request }) => hasRequestExtras(requestHas(request))).sort((left, right) => compareText(left.caseId, right.caseId));
+  const withExtras = cases.filter(({ request }) => hasRequestExtras2(requestHas(request))).sort((left, right) => compareText(left.caseId, right.caseId));
   if (withExtras.length === 0) return void 0;
   return computeRunSpecDigest(
     jsonValue2(
@@ -49653,7 +49829,7 @@ function requestExtrasDigest(cases) {
 }
 function unsendableReason(corpusCase, request) {
   try {
-    if (!hasRequestExtras(requestHas(request))) {
+    if (!hasRequestExtras2(requestHas(request))) {
       toWireMessages(
         corpusCase.content.messages,
         corpusCase.content.systemPrompt
@@ -50433,6 +50609,7 @@ async function executeReplay(context2, inputDigestValue, runId) {
         candidates: familyAssignments,
         provider: routes.candidates.provider,
         ...judge === void 0 ? {} : { judge },
+        validate: schemaCheck,
         store: context2.store,
         budget,
         concurrency: context2.maxConcurrency ?? 4
@@ -50701,7 +50878,7 @@ function preferenceReadout(ledger, plan, familyId, candidateId3, split) {
     plan.steps.filter((step) => step.family === familyId).map(({ stepId, evidenceQuestionId: evidenceQuestionId2 }) => [stepId, evidenceQuestionId2])
   );
   const acceptedByCase = new Map(
-    plan.cases.map((item) => [
+    plan.cases.filter((item) => item.tools === void 0).map((item) => [
       JSON.stringify([item.stepId, item.caseId]),
       recordedAnswerText(item.referenceOutput)
     ])
@@ -51554,16 +51731,7 @@ async function assessExternalExecutions(input) {
           `Execution ${execution.executionId} has no recorded evaluator case`
         );
       }
-      return {
-        caseId: execution.executionId,
-        input: jsonValue2({
-          task: recordedCase.task,
-          ...recordedCase.system === void 0 ? {} : { system: recordedCase.system },
-          messages: recordedCase.messages
-        }),
-        expected: recordedCase.referenceOutput,
-        output: execution.finalOutput
-      };
+      return evaluatorCase(execution, recordedCase);
     })
   });
   const status = await pollEvaluator(input.evaluator, launched.providerRunId);
@@ -51599,6 +51767,21 @@ async function assessExternalExecutions(input) {
       }
     ];
   });
+}
+function evaluatorCase(execution, recordedCase) {
+  return {
+    caseId: execution.executionId,
+    input: jsonValue2({
+      task: recordedCase.task,
+      ...recordedCase.system === void 0 ? {} : { system: recordedCase.system },
+      messages: recordedCase.messages,
+      ...recordedCase.tools === void 0 ? {} : { tools: recordedCase.tools },
+      ...recordedCase.toolChoice === void 0 ? {} : { toolChoice: recordedCase.toolChoice },
+      ...recordedCase.responseFormat === void 0 ? {} : { responseFormat: recordedCase.responseFormat }
+    }),
+    expected: recordedCase.referenceOutput,
+    output: execution.finalOutput
+  };
 }
 async function persistEvaluatorMetrics(context2, evaluator, config2, evaluatorIdentity, providerRunId, result2, existingMetrics) {
   for (const metric of result2.metrics) {
@@ -51697,7 +51880,7 @@ async function materializeAggregationFacts(policy, ledger, plan, candidates, eva
     if (selected === void 0) {
       return [];
     }
-    const judge = assessment === void 0 || evaluation.evaluatorKind !== "judge" ? void 0 : judgeMetadata(assessment);
+    const judge = assessment === void 0 || evaluation.evaluatorKind !== "judge" ? void 0 : isDeterministic(assessment) ? { orderConsistent: true } : judgeMetadata(assessment);
     if (execution.corpusSplit !== "shortlist" && execution.corpusSplit !== "holdout") {
       return [];
     }
@@ -52161,6 +52344,10 @@ function chatMessages(messages) {
     }
     return message2;
   });
+}
+function isDeterministic(assessment) {
+  const artifact = assessment.artifactRef;
+  return typeof artifact === "object" && artifact !== null && !Array.isArray(artifact) && artifact.deterministic === true;
 }
 function judgeMetadata(assessment) {
   const artifact = assessment.artifactRef;
@@ -52747,6 +52934,9 @@ function costsMoreRows(families, plan, candidates, receipts, screenedReceipts) {
     ].sort(
       (left, right) => compareText(left.modelId, right.modelId) || (left.usdPerMillion ?? -1) - (right.usdPerMillion ?? -1)
     );
+    const toolCases = plan.cases.some(
+      (item) => item.family === family.familyId && item.tools !== void 0
+    );
     const row2 = (candidateId3, decision, split, preference, measured) => {
       const prices = reportOnlyFor(
         familyListPricing(plan, candidates, family.familyId, candidateId3)
@@ -52761,7 +52951,8 @@ function costsMoreRows(families, plan, candidates, receipts, screenedReceipts) {
           candidateUsdPerMillion: prices.candidateUsdPerMillion,
           candidateCostPerCaseUsd: measured?.winnerCostPerCaseUsd ?? null,
           recordedCostPerCaseUsd: measured?.incumbentCostPerCaseUsd ?? null,
-          ...preference === void 0 ? {} : { preference }
+          ...preference === void 0 ? {} : { preference },
+          ...toolCases ? { toolCases: true } : {}
         }
       ];
     };
@@ -52825,7 +53016,8 @@ function candidateSections(families, candidates) {
       ...candidates.costsMore.map(
         (row2) => `- ${row2.familyId}, ${row2.candidateId} (${row2.split === "holdout" ? "held-out" : "shortlist"} half): ${preferenceCases(row2.preference)}`
       ),
-      ""
+      "",
+      ...candidates.costsMore.some(({ toolCases }) => toolCases === true) ? ["The judge's preference is not asked on tool-call answers.", ""] : []
     ]
   ];
 }

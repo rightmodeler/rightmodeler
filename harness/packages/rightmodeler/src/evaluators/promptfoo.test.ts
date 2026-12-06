@@ -649,6 +649,39 @@ describe("promptfoo invocation", () => {
     ]);
   });
 
+  it("grades an answer with tool calls as its JSON text, which the stub echoes back unchanged", async () => {
+    const provider = stubEvaluator(await assertionsCopy());
+    const answer = {
+      text: null,
+      toolCalls: [{ name: "lookup_order", arguments: { orderId: "ORD-1" } }],
+    };
+
+    const { providerRunId } = await provider.launch({
+      experimentName: "invocation",
+      cases: [
+        {
+          caseId: "execution-1",
+          input: { prompt: "capital" },
+          expected: "Paris",
+          output: answer,
+        },
+      ],
+    });
+
+    expect(await provider.status(providerRunId)).toBe("complete");
+    expect(await provider.collect(providerRunId)).toEqual([
+      expect.objectContaining({
+        caseId: "execution-1",
+        metrics: [
+          expect.objectContaining({
+            metricName: "output_similarity",
+            passed: false,
+          }),
+        ],
+      }),
+    ]);
+  });
+
   it("names an error row external_evaluator_error for its own case and keeps the batch complete", async () => {
     const provider = stubEvaluator(await assertionsCopy());
 
