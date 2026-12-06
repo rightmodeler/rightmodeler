@@ -5,6 +5,7 @@ import {
   candidateSections,
   evaluatorCase,
   familyOutcomesFromLedger,
+  materializeAggregationFacts,
   releasePolicy,
   reportCandidates,
   toolStepRows,
@@ -616,6 +617,43 @@ describe("report table for tool and JSON steps", () => {
       "Tool steps are replayed one step at a time on the recorded conversation. No tool is run.",
       "",
     ]);
+  });
+
+  it("counts the facts a ledger gives, through the same aggregation facts the gates read", async () => {
+    for (const [outcomes, expected] of [
+      [
+        ["equivalent", "equivalent", "invalid", "no_answer"],
+        [HOLDOUT_CASES - 2, 0, 1, 1],
+      ],
+      [
+        ["invalid", "no_answer", "not_equivalent", "equivalent"],
+        [HOLDOUT_CASES - 1, 1, 0, 0],
+      ],
+    ] as const) {
+      const text = textFacts(0b1010);
+      const tool = toolFacts(outcomes);
+      const facts = await materializeAggregationFacts(
+        policy,
+        ledger(
+          [...text.executions, ...tool.executions],
+          [...text.assessments, ...tool.assessments],
+        ),
+        plan,
+        replay.candidates,
+        replay.evaluation,
+        ceilings,
+      );
+      expect(toolStepRows(plan, facts)).toEqual([
+        {
+          familyId: "tool",
+          candidateId,
+          judgedEquivalent: expected[0],
+          judgedNotEquivalent: expected[1],
+          invalidOutput: expected[2],
+          noAnswer: expected[3],
+        },
+      ]);
+    }
   });
 
   it("counts JSON cases that offer no tools", () => {

@@ -6365,7 +6365,7 @@ async function persistEvaluatorMetrics(
   }
 }
 
-async function materializeAggregationFacts(
+export async function materializeAggregationFacts(
   policy: ReleaseGatePolicy,
   ledger: Ledger,
   plan: z.infer<typeof replayPlanSchema>,
