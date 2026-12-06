@@ -3,8 +3,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { JsonValue } from "@rightmodeler/core";
-import { recordedNextMove, renderNextMove } from "@rightmodeler/kernel";
-import { recordedAnswerText } from "@rightmodeler/replay";
+import {
+  candidateNextMove,
+  recordedNextMove,
+  renderNextMove,
+  toolJudgeTask,
+  validateNextMove,
+} from "@rightmodeler/kernel";
+import { recordedAnswerText, type ChatResponse } from "@rightmodeler/replay";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -57,14 +63,18 @@ const expected: Record<
   "reference-cases/lookup-table-app.jsonl": { text: 260, calls: 0, unread: 0 },
 };
 
-async function readOutputs(file: string): Promise<JsonValue[]> {
+async function readSteps(file: string) {
   const text = decodeText(await readTraceFile(join(fixturesDir, file)));
   const adapter = detectFormat(text, traceAdapters);
   const records = parseTraceRecords(text);
   const result =
     adapter.adaptFiles?.([records]) ?? adapter.adaptWithReport(records);
   const runs = JSON.parse(JSON.stringify(result.runs)) as NormalizedRun[];
-  return runs.flatMap(({ steps }) => steps.map(({ output }) => output));
+  return runs.flatMap(({ steps }) => steps);
+}
+
+async function readOutputs(file: string): Promise<JsonValue[]> {
+  return (await readSteps(file)).map(({ output }) => output);
 }
 
 describe("recordedNextMove on the fixture traces", () => {
@@ -97,5 +107,48 @@ describe("recordedNextMove on the fixture traces", () => {
       }
     }
     expect(counts).toEqual(expected[file]);
+  });
+
+  it("finds every recorded answer of a tool or JSON step valid under the request fields the readers stored", async () => {
+    let checked = 0;
+    for (const file of files) {
+      for (const step of await readSteps(file)) {
+        const move = recordedNextMove(step.output);
+        if (step.tools === undefined && step.responseFormat === undefined) {
+          continue;
+        }
+        if (move === undefined) continue;
+        expect(
+          validateNextMove({
+            move,
+            tools: step.tools,
+            responseFormat: step.responseFormat,
+            validate: () => undefined,
+          }),
+          file,
+        ).toEqual({ valid: true });
+        if (step.tools !== undefined) {
+          const task = toolJudgeTask("Evaluate the response.", step.tools);
+          for (const tool of step.tools) {
+            expect(task).toContain(
+              `"name":${JSON.stringify(tool.function.name)}`,
+            );
+          }
+        }
+        checked += 1;
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+    const response: ChatResponse = {
+      content: "",
+      toolCalls: [{ name: "lookup_order", arguments: '{"order_id":"ORD-1"}' }],
+      usage: { inputTokens: 1, outputTokens: 1 },
+      costUsd: 0,
+      costIsEstimate: false,
+    };
+    expect(candidateNextMove(response)).toEqual({
+      text: null,
+      toolCalls: [{ name: "lookup_order", arguments: { order_id: "ORD-1" } }],
+    });
   });
 });
