@@ -371,6 +371,22 @@ describe("buildSwapDiff", () => {
       'import { ROUTER_MODEL } from "./models";',
       "ROUTER_MODEL",
     ],
+    [
+      "a provider method",
+      'import { openai } from "@ai-sdk/openai";',
+      'openai.chat("acme/large-1")',
+    ],
+    [
+      "a gateway method",
+      'import { gateway } from "ai";',
+      'gateway.languageModel("acme/large-1")',
+    ],
+    ["a template literal", "", "`acme/large-1`"],
+    [
+      "a template literal inside a provider call",
+      'import { gateway } from "ai";',
+      "gateway(`acme/large-1`)",
+    ],
   ] as const) {
     it(`refuses a call whose model comes from ${label}`, async () => {
       const root = await copyFixture();
