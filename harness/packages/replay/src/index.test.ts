@@ -2802,6 +2802,30 @@ describe("shortlist", () => {
     );
   });
 
+  it("abstains as unpriced before it abstains on capability, so an unpriced catalog still stops the run", () => {
+    const result = shortlist(
+      [
+        step({ stepId: "text", currentModel: "vendor/current" }),
+        step({
+          stepId: "agent",
+          currentModel: "vendor/current",
+          needsTools: true,
+        }),
+      ],
+      catalog.map((model) => ({
+        ...model,
+        pricing: null,
+        supportsTools: false,
+        supportsStructuredOutput: false,
+      })),
+    );
+
+    expect(result.map(({ abstention }) => abstention?.kind)).toEqual([
+      "no-priced-candidates",
+      "no-priced-candidates",
+    ]);
+  });
+
   it("does not abstain on capability when another model supports it, even one that is not cheaper", () => {
     const result = shortlist(
       [

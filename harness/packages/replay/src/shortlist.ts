@@ -149,37 +149,6 @@ export function shortlist(
     const current = resolution.model;
     const resolvedCurrentModelId =
       resolution.kind === "resolved" ? current.id : undefined;
-    // A step that needs tools or structured output where no other model
-    // supports it abstains by name instead of ending with no candidates.
-    if (
-      (step.needsTools || step.needsStructuredOutput) &&
-      !rankable.some(
-        (candidate) =>
-          candidate.id !== current.id &&
-          (!step.needsTools || candidate.supportsTools) &&
-          (!step.needsStructuredOutput || candidate.supportsStructuredOutput),
-      )
-    ) {
-      const needed = [
-        ...(step.needsTools ? ["tool calls"] : []),
-        ...(step.needsStructuredOutput ? ["structured output"] : []),
-      ].join(" and ");
-      return {
-        stepId: step.stepId,
-        candidates: [],
-        droppedByTop: 0,
-        droppedFreeModels: 0,
-        droppedByOutputCeiling: 0,
-        droppedByReleaseWindow: 0,
-        ...(resolvedCurrentModelId === undefined
-          ? {}
-          : { resolvedCurrentModelId }),
-        abstention: {
-          kind: "no-capable-candidates",
-          message: `No model other than the current one supports ${needed}, which this call site needs, among the ${catalog.length} models the provider catalog lists. If the catalog publishes no supported parameters, pass --catalog-reference <url> naming the upstream's public model list.`,
-        },
-      };
-    }
     const currentPrice = blendedPrice(current);
     const capable = rankable.filter(
       (candidate) =>
@@ -258,6 +227,38 @@ export function shortlist(
           kind: "no-priced-candidates",
           message:
             "The provider catalog publishes no per-token pricing, so no candidate can be priced against the current model.",
+        },
+      };
+    }
+    // A step that needs tools or structured output where no other model
+    // supports it abstains by name instead of ending with no candidates. An
+    // unpriced catalog still abstains as unpriced first, which stops the run.
+    if (
+      (step.needsTools || step.needsStructuredOutput) &&
+      !rankable.some(
+        (candidate) =>
+          candidate.id !== current.id &&
+          (!step.needsTools || candidate.supportsTools) &&
+          (!step.needsStructuredOutput || candidate.supportsStructuredOutput),
+      )
+    ) {
+      const needed = [
+        ...(step.needsTools ? ["tool calls"] : []),
+        ...(step.needsStructuredOutput ? ["structured output"] : []),
+      ].join(" and ");
+      return {
+        stepId: step.stepId,
+        candidates: [],
+        droppedByTop: 0,
+        droppedFreeModels: 0,
+        droppedByOutputCeiling: 0,
+        droppedByReleaseWindow: 0,
+        ...(resolvedCurrentModelId === undefined
+          ? {}
+          : { resolvedCurrentModelId }),
+        abstention: {
+          kind: "no-capable-candidates",
+          message: `No model other than the current one supports ${needed}, which this call site needs, among the ${catalog.length} models the provider catalog lists. If the catalog publishes no supported parameters, pass --catalog-reference <url> naming the upstream's public model list.`,
         },
       };
     }

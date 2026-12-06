@@ -305,7 +305,7 @@ describe("planning tool and JSON cases", () => {
       plan.cases.find(({ family }) => family === "extract-order")!
         .responseFormat,
     ).toMatchObject({ type: "json_schema", json_schema: { name: "response" } });
-  }, 120_000);
+  });
 
   it("leaves tool and object cases out of a login route's sample by name and keeps the text families' plans", async () => {
     const { root, repo } = await fixtureRepo("login");
@@ -321,8 +321,10 @@ describe("planning tool and JSON cases", () => {
       ({ code }) => code === "plan_route_cases_left_out",
     );
     for (const familyId of ["support-agent", "extract-order"]) {
+      // Every case of these families is sent with tools or a schema.
       const cases = familyPlan(login.plan, familyId).cases;
       expect(familyPlan(login.plan, familyId).stepIds).toEqual([]);
+      expect(familyPlan(login.plan, familyId).leftOutCases).toBe(cases);
       expect(
         login.plan.cases.filter(({ family }) => family === familyId),
       ).toEqual([]);
@@ -333,12 +335,7 @@ describe("planning tool and JSON cases", () => {
       ).toEqual([
         {
           code: "plan_route_cases_left_out",
-          message: expect.stringMatching(
-            new RegExp(
-              `^Family ${familyId}: (\\d+ of ${cases} recorded cases have an earlier assistant or tool turn or more than one user message, and the claude-login route sends one user turn; )?\\d+ of ${cases} recorded cases need tools or a response schema, which the claude-login route cannot send, so they were left out of the replay sample\\.$`,
-              "u",
-            ),
-          ),
+          message: `Family ${familyId}: ${cases} of ${cases} recorded cases need tools or a response schema, which the claude-login route cannot send, so they were left out of the replay sample.`,
         },
       ]);
     }
@@ -358,7 +355,7 @@ describe("planning tool and JSON cases", () => {
       );
     }
     expect(login.plan.steps.some(({ needsTools }) => needsTools)).toBe(false);
-  }, 120_000);
+  });
 
   it("says once that traces read by an earlier version kept no tool definitions", async () => {
     const { root, repo } = await fixtureRepo("earlier");
@@ -412,7 +409,7 @@ describe("planning tool and JSON cases", () => {
           "These traces were read by an earlier rightmodeler, which kept no tool definitions or response schemas. Run init again with --traces <file> to read them.",
       },
     ]);
-  }, 120_000);
+  });
 
   it("stops with no_replayable_call_sites only when no case carries what any call site needs", async () => {
     const textFree = {
@@ -439,7 +436,7 @@ describe("planning tool and JSON cases", () => {
       message:
         "No replayable call sites were found: every matched call site needs tools or a response schema, and no recorded case carries the tool definitions or the response schema it needs",
     });
-  }, 120_000);
+  });
 });
 
 describe("replayOutputCap", () => {

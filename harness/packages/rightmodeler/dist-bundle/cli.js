@@ -33469,25 +33469,6 @@ function shortlist(stepRecords, catalog, options = {}) {
     }
     const current = resolution.model;
     const resolvedCurrentModelId = resolution.kind === "resolved" ? current.id : void 0;
-    if ((step.needsTools || step.needsStructuredOutput) && !rankable.some((candidate) => candidate.id !== current.id && (!step.needsTools || candidate.supportsTools) && (!step.needsStructuredOutput || candidate.supportsStructuredOutput))) {
-      const needed = [
-        ...step.needsTools ? ["tool calls"] : [],
-        ...step.needsStructuredOutput ? ["structured output"] : []
-      ].join(" and ");
-      return {
-        stepId: step.stepId,
-        candidates: [],
-        droppedByTop: 0,
-        droppedFreeModels: 0,
-        droppedByOutputCeiling: 0,
-        droppedByReleaseWindow: 0,
-        ...resolvedCurrentModelId === void 0 ? {} : { resolvedCurrentModelId },
-        abstention: {
-          kind: "no-capable-candidates",
-          message: `No model other than the current one supports ${needed}, which this call site needs, among the ${catalog.length} models the provider catalog lists. If the catalog publishes no supported parameters, pass --catalog-reference <url> naming the upstream's public model list.`
-        }
-      };
-    }
     const currentPrice = blendedPrice(current);
     const capable = rankable.filter((candidate) => candidate.id !== current.id && (named === void 0 || named.has(candidate.id)) && (allow === void 0 || allow.has(candidate.id)) && !deny.has(candidate.id) && (!step.needsTools || candidate.supportsTools) && (!step.needsStructuredOutput || candidate.supportsStructuredOutput) && candidate.contextLength >= step.observedContextTokens);
     const fitsCeiling = (candidate) => step.recordedMaxOutputTokens === void 0 || candidate.maxOutputTokens === void 0 || candidate.maxOutputTokens === null || candidate.maxOutputTokens >= step.recordedMaxOutputTokens;
@@ -33517,6 +33498,25 @@ function shortlist(stepRecords, catalog, options = {}) {
         abstention: {
           kind: "no-priced-candidates",
           message: "The provider catalog publishes no per-token pricing, so no candidate can be priced against the current model."
+        }
+      };
+    }
+    if ((step.needsTools || step.needsStructuredOutput) && !rankable.some((candidate) => candidate.id !== current.id && (!step.needsTools || candidate.supportsTools) && (!step.needsStructuredOutput || candidate.supportsStructuredOutput))) {
+      const needed = [
+        ...step.needsTools ? ["tool calls"] : [],
+        ...step.needsStructuredOutput ? ["structured output"] : []
+      ].join(" and ");
+      return {
+        stepId: step.stepId,
+        candidates: [],
+        droppedByTop: 0,
+        droppedFreeModels: 0,
+        droppedByOutputCeiling: 0,
+        droppedByReleaseWindow: 0,
+        ...resolvedCurrentModelId === void 0 ? {} : { resolvedCurrentModelId },
+        abstention: {
+          kind: "no-capable-candidates",
+          message: `No model other than the current one supports ${needed}, which this call site needs, among the ${catalog.length} models the provider catalog lists. If the catalog publishes no supported parameters, pass --catalog-reference <url> naming the upstream's public model list.`
         }
       };
     }
