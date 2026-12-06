@@ -47238,8 +47238,11 @@ function valueAfter2(content, scan2, start, allowWrapper) {
   let index = start;
   while (/\s/.test(content[index] ?? "")) index += 1;
   if (allowWrapper) {
-    const wrapper = /^[A-Za-z_$][\w$]*\s*\(\s*/.exec(scan2.mask.slice(index));
-    if (wrapper !== null) index += wrapper[0].length;
+    const wrapper = /^[A-Za-z_$][\w$]*\s*\(/.exec(scan2.mask.slice(index));
+    if (wrapper !== null) {
+      index += wrapper[0].length;
+      while (/\s/.test(content[index] ?? "")) index += 1;
+    }
   }
   const string4 = scan2.stringAt.get(index);
   if (string4 !== void 0) {

@@ -479,6 +479,48 @@ describe("lintSwapDiff", () => {
     expect(result).toEqual({ pass: true, violations: [] });
   });
 
+  for (const [label, call] of [
+    ["the AI Gateway", 'gateway("<model>")'],
+    ["a vendor provider", 'openai("<model>")'],
+    ["a provider factory", 'acme("<model>")'],
+    ["a provider call with options", 'openai("<model>", { user: "router" })'],
+    ["a provider call with inner spaces", 'gateway( "<model>" )'],
+  ] as const) {
+    it(`accepts a swapped model literal inside ${label}`, () => {
+      const source = (model: string) =>
+        `generateText({\n  model: ${call.replace("<model>", model)},\n  prompt,\n});\n`;
+      const result = lint({
+        files: [
+          {
+            path: "src/router.ts",
+            before: source("acme/large-1"),
+            after: source("acme/small-1"),
+          },
+        ],
+        allowedModels,
+      });
+
+      expect(result).toEqual({ pass: true, violations: [] });
+    });
+  }
+
+  it("rejects a model outside the allowed sets inside a provider call", () => {
+    const result = lint({
+      files: [
+        {
+          path: "src/router.ts",
+          before: 'generateText({\n  model: gateway("acme/large-1"),\n});\n',
+          after: 'generateText({\n  model: gateway("acme/max-1"),\n});\n',
+        },
+      ],
+      allowedModels,
+    });
+
+    expect(result.violations).toEqual([
+      { path: "src/router.ts", line: 2, kind: "disallowed_model" },
+    ]);
+  });
+
   it("rejects a changed provider call beside a swapped model literal", () => {
     const result = lint({
       files: [

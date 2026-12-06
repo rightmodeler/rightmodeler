@@ -1,9 +1,10 @@
 import "./test-utils/hermetic-home.js";
 
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   FsStore,
@@ -21,6 +22,7 @@ import {
   demoGraphPath,
   execFileAsync,
   fixtureCopy,
+  initializeFixtureRepository,
   jsonOutput,
   lastStderrEvent,
   minimumHoldout,
@@ -44,6 +46,13 @@ import {
 } from "./test-utils/e2e.js";
 
 afterAll(removeTemporaryDirectories);
+
+const lookupTableCasesPath = fileURLToPath(
+  new URL(
+    "../../../fixtures/reference-cases/lookup-table-app.jsonl",
+    import.meta.url,
+  ),
+);
 
 describe("built CLI pipeline", () => {
   it("abstains a family whose recorded cases are all unsendable on the holdout floor", async () => {
@@ -1753,6 +1762,137 @@ describe("built CLI pipeline", () => {
       }
     } finally {
       await modelStub.close();
+    }
+  });
+
+  it("swaps only the model literal inside a provider call", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rightmodeler-apply-wrapped-"));
+    temporaryDirectories.push(root);
+    const repo = join(root, "app");
+    const source = [
+      'import { gateway, generateText } from "ai";',
+      "",
+      "export async function routeMessage(prompt: string): Promise<string> {",
+      "  const { text } = await generateText({",
+      '    model: gateway("acme/large-1"),',
+      "    system:",
+      '      "Route the message to billing, shipping, account or other. Answer with the route only.",',
+      "    prompt,",
+      '    telemetry: { functionId: "router" },',
+      "  });",
+      "  return text.trim();",
+      "}",
+      "",
+    ].join("\n");
+    await mkdir(join(repo, "src"), { recursive: true });
+    await writeFile(join(repo, "src", "router.ts"), source);
+    await initializeFixtureRepository(repo);
+    const cases = join(root, "cases.jsonl");
+    await writeFile(
+      cases,
+      (await readFile(lookupTableCasesPath, "utf8"))
+        .split("\n")
+        .filter((line) => line.includes('"name":"router"'))
+        .join("\n") + "\n",
+    );
+    const provider = await startStub();
+    const githubToken = "github-e2e-token";
+    const github = await startGithubStub(githubToken);
+    const githubBaseUrl = `http://127.0.0.1:${github.port}`;
+    const authorization = { authorization: `Bearer ${githubToken}` };
+    const env = {
+      RIGHTMODELER_E2E_API_KEY: secret,
+      RIGHTMODELER_GITHUB_E2E_TOKEN: githubToken,
+    };
+    const applyArgs = [
+      "apply",
+      "--owner",
+      "acme",
+      "--github-repo",
+      "demo-app",
+      "--github-base-url",
+      githubBaseUrl,
+      "--github-token-env",
+      "RIGHTMODELER_GITHUB_E2E_TOKEN",
+      "--output",
+      "json",
+      "--repo",
+      repo,
+    ];
+    try {
+      const seeded = await fetch(`${githubBaseUrl}/__test/seed`, {
+        method: "POST",
+        headers: { ...authorization, "content-type": "application/json" },
+        body: JSON.stringify({
+          owner: "acme",
+          repo: "demo-app",
+          defaultBranch: "main",
+          sha: (
+            await execFileAsync("git", ["-C", repo, "rev-parse", "HEAD"], {
+              encoding: "utf8",
+            })
+          ).stdout.trim(),
+          tree: { src: { "router.ts": source } },
+        }),
+      });
+      expect(seeded.status).toBe(201);
+      const initialized = await runCli(
+        [
+          "init",
+          "--through",
+          "report",
+          "--traces",
+          cases,
+          "--base-url",
+          `http://127.0.0.1:${provider.port}/v1`,
+          "--api-key-env",
+          "RIGHTMODELER_E2E_API_KEY",
+          "--output",
+          "json",
+          "--repo",
+          repo,
+        ],
+        { env },
+      );
+      expect(initialized.code, initialized.stderr).toBe(1);
+      expect(jsonOutput(initialized)).toMatchObject({
+        verdicts: [
+          {
+            familyId: "router",
+            decision: "recommend",
+            candidateId: "acme/lite-1",
+          },
+        ],
+      });
+
+      const dryRun = await runCli([...applyArgs, "--dry-run"], { env });
+      expect(dryRun.code, dryRun.stdout).toBe(0);
+      expect(jsonOutput(dryRun)).toMatchObject({
+        status: "dry_run",
+        files: ["src/router.ts"],
+      });
+      expect(String(jsonOutput(dryRun).body)).toContain(
+        "| `acme/large-1` | `acme/lite-1` |",
+      );
+
+      // The dry run names the file; the stub's branch holds the text it would write.
+      const applied = await runCli(applyArgs, { env });
+      expect(applied.code, applied.stdout).toBe(0);
+      const { branch } = jsonOutput(applied) as { branch: string };
+      const written = (await (
+        await fetch(
+          `${githubBaseUrl}/repos/acme/demo-app/contents/src/router.ts?ref=${encodeURIComponent(branch)}`,
+          { headers: authorization },
+        )
+      ).json()) as { content: string };
+      expect(Buffer.from(written.content, "base64").toString("utf8")).toBe(
+        source.replace(
+          'model: gateway("acme/large-1"),',
+          'model: gateway("acme/lite-1"),',
+        ),
+      );
+    } finally {
+      await Promise.all([provider.close(), github.close()]);
     }
   });
 });
