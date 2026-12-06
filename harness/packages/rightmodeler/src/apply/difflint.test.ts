@@ -479,6 +479,23 @@ describe("lintSwapDiff", () => {
     expect(result).toEqual({ pass: true, violations: [] });
   });
 
+  it("rejects a changed provider call beside a swapped model literal", () => {
+    const result = lint({
+      files: [
+        {
+          path: "src/router.ts",
+          before: 'generateText({\n  model: gateway("acme/large-1"),\n});\n',
+          after: 'generateText({\n  model: openai("acme/small-1"),\n});\n',
+        },
+      ],
+      allowedModels,
+    });
+
+    expect(result.violations).toEqual([
+      { path: "src/router.ts", line: 2, kind: "non_model_change" },
+    ]);
+  });
+
   it("allows a formatter-added trailing comma on the swapped line", () => {
     const result = lint({
       files: [

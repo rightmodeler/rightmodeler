@@ -453,6 +453,53 @@ describe("buildSwapDiff", () => {
     });
   }
 
+  for (const [label, header, model] of [
+    ["the AI Gateway", 'import { gateway } from "ai";', "gateway"],
+    ["a vendor provider", 'import { openai } from "@ai-sdk/openai";', "openai"],
+    [
+      "a provider factory",
+      'const acme = createOpenAICompatible({ name: "acme", baseURL: "http://localhost/v1" });',
+      "acme",
+    ],
+  ] as const) {
+    it(`edits only the model literal inside ${label} call`, async () => {
+      const root = await copyFixture();
+      const path = "src/wrapped.ts";
+      const source = [
+        'import { generateText } from "ai";',
+        header,
+        "export async function route(prompt: string) {",
+        `  return generateText({ model: ${model}("acme/large-1"), prompt, telemetry: { functionId: "router" } });`,
+        "}",
+        "",
+      ].join("\n");
+      await writeFile(join(root, path), source);
+      const stepRecords = scan(root, createMatcherRegistry(), "project").filter(
+        ({ callSite }) => callSite.path === path,
+      );
+      expect(stepRecords.map(({ currentModel }) => currentModel)).toEqual([
+        "acme/large-1",
+      ]);
+
+      const file = successful(
+        buildSwapDiff({
+          repoDir: root,
+          projectId: "project",
+          swaps: [
+            {
+              stepRecord: stepRecords[0]!,
+              fromModel: "acme/large-1",
+              toModel: "acme/small-1",
+            },
+          ],
+        })[0],
+      );
+      expect(file.after).toBe(
+        source.replace(`${model}("acme/large-1")`, `${model}("acme/small-1")`),
+      );
+    });
+  }
+
   it("refuses a generic call and its plain twin with no functionId and edits neither", async () => {
     const root = await copyFixture();
     const path = "src/generic-twins.ts";
