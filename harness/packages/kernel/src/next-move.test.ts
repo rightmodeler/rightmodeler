@@ -1097,16 +1097,18 @@ describe("next move swarm", () => {
       const callIds = calls.map(() =>
         chance(0.3) ? undefined : `zzid-${Math.floor(random() * 1_000)}`,
       );
-      const shapes = recordedShapes(calls, callIds, move.text);
-      const shape = pick(Object.keys(shapes));
-      const recorded = recordedNextMove(shapes[shape]!);
-      expect(recorded, `${label} / ${shape}`).toBeDefined();
-      const rendered = renderNextMove(recorded!);
-      expect(rendered, `${label} / ${shape}`).toBe(expected);
-      expect(rendered, `${label} / ${shape}`).not.toContain("zzid-");
-      checked += 1;
+      for (const [shape, output] of Object.entries(
+        recordedShapes(calls, callIds, move.text),
+      )) {
+        const recorded = recordedNextMove(output);
+        expect(recorded, `${label} / ${shape}`).toBeDefined();
+        const rendered = renderNextMove(recorded!);
+        expect(rendered, `${label} / ${shape}`).toBe(expected);
+        expect(rendered, `${label} / ${shape}`).not.toContain("zzid-");
+        checked += 1;
+      }
     }
-    expect(checked).toBe(runs);
+    expect(checked).toBe(runs * 6);
   });
 
   it(`swarm: ${runs} seeded random moves that fit their schemas are valid, and one mutation that breaks a schema is invalid for the right reason`, () => {

@@ -538,7 +538,7 @@ describe("toToolWireMessages", () => {
 // or stray, the definitions marker, reasoning and image entries, and the shape chosen per entry)
 // and builds a random conversation from them. RIGHTMODELER_SWARM_RUNS raises the number of
 // seeds for a long run.
-const runs = Number(process.env.RIGHTMODELER_SWARM_RUNS ?? 500);
+const runs = Number(process.env.RIGHTMODELER_SWARM_RUNS ?? 2000);
 
 function mulberry32(seed: number): () => number {
   let state = seed >>> 0;
@@ -556,9 +556,14 @@ type RecordedId = string | "absent" | "null" | "empty";
 const missingIds = ["absent", "null", "empty"] as const;
 const isMissing = (id: RecordedId) =>
   (missingIds as readonly string[]).includes(id);
-// Ids reused across messages, two of them the positional ids that calls without one in the
-// second and third message would take.
-const reusedIds = ["c1", "c2", "call_2_1", "call_3_1"];
+// An id reused across messages, and the positional ids that calls without one in recorded
+// message `number` would take.
+const reusedIds = (number: number) => [
+  "c1",
+  `call_${number}_1`,
+  `call_${number}_2`,
+  `call_${number}_3`,
+];
 
 type Entry =
   | { kind: "user" | "assistant" | "reasoning" | "image" | "definitions" }
@@ -653,10 +658,15 @@ function buildConversation(seed: number): {
   const conversationShape: Shape = pick(["openai", "parts"]);
   const shape = () =>
     features.mixShapes ? pick(["openai", "parts"] as const) : conversationShape;
+  const shuffled = <T>(items: readonly T[]): T[] =>
+    items
+      .map((item) => ({ item, key: random() }))
+      .sort((a, b) => a.key - b.key)
+      .map(({ item }) => item);
   let nextId = 1;
   const freshIds = (count: number) =>
     features.reuseIds
-      ? [...reusedIds].sort(() => random() - 0.5).slice(0, count)
+      ? shuffled(reusedIds(conversation.length + 1)).slice(0, count)
       : Array.from({ length: count }, () => `id-${nextId++}`);
   const content = (s: Shape): JsonValue => {
     const value = chance(0.5) ? `result ${nextId++}` : { status: nextId++ };
@@ -698,7 +708,7 @@ function buildConversation(seed: number): {
       pushResults([
         features.missingResultIds && chance(0.5)
           ? pick(missingIds)
-          : pick([...reusedIds, "id-1"]),
+          : pick([...reusedIds(conversation.length), "id-1"]),
       ]);
     } else {
       const count = 1 + Math.floor(random() * 3);
@@ -721,10 +731,10 @@ function buildConversation(seed: number): {
           : isMissing(id)
             ? chance(0.7)
               ? pick(missingIds)
-              : pick([...reusedIds, "id-1"])
+              : pick([...reusedIds(conversation.length), "id-1"])
             : id,
       );
-      if (features.shuffleResults) answers.sort(() => random() - 0.5);
+      if (features.shuffleResults) answers = shuffled(answers);
       if (features.dropResults && chance(0.5)) {
         answers = answers.filter((_, index) => index !== 0);
       }
