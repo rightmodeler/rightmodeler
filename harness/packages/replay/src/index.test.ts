@@ -2757,6 +2757,74 @@ describe("shortlist", () => {
     });
   });
 
+  it("abstains by name when no other model supports what a step needs, and leaves a text step its candidates", () => {
+    const noCapability = catalog.map((model) => ({
+      ...model,
+      supportsTools: model.id === "vendor/current",
+      supportsStructuredOutput: model.id === "vendor/current",
+    }));
+    const result = shortlist(
+      [
+        step({ stepId: "text", currentModel: "vendor/current" }),
+        step({
+          stepId: "agent",
+          currentModel: "vendor/current",
+          needsTools: true,
+        }),
+        step({
+          stepId: "extract",
+          currentModel: "vendor/current",
+          needsTools: true,
+          needsStructuredOutput: true,
+        }),
+      ],
+      noCapability,
+    );
+
+    expect(result[0]).toMatchObject({ stepId: "text" });
+    expect(result[0]!.abstention).toBeUndefined();
+    expect(result[0]!.candidates.length).toBeGreaterThan(0);
+    expect(result[1]).toEqual({
+      stepId: "agent",
+      candidates: [],
+      droppedByTop: 0,
+      droppedFreeModels: 0,
+      droppedByOutputCeiling: 0,
+      droppedByReleaseWindow: 0,
+      abstention: {
+        kind: "no-capable-candidates",
+        message:
+          "No model other than the current one supports tool calls, which this call site needs, among the 6 models the provider catalog lists. If the catalog publishes no supported parameters, pass --catalog-reference <url> naming the upstream's public model list.",
+      },
+    });
+    expect(result[2]!.abstention?.message).toMatch(
+      /^No model other than the current one supports tool calls and structured output, which/u,
+    );
+  });
+
+  it("does not abstain on capability when another model supports it, even one that is not cheaper", () => {
+    const result = shortlist(
+      [
+        step({
+          currentModel: "vendor/current",
+          needsTools: true,
+          needsStructuredOutput: true,
+        }),
+      ],
+      catalog.map((model) =>
+        model.id === "vendor/not-cheaper"
+          ? model
+          : {
+              ...model,
+              supportsStructuredOutput: model.id === "vendor/current",
+            },
+      ),
+    );
+
+    expect(result[0]).toMatchObject({ candidates: [] });
+    expect(result[0]!.abstention).toBeUndefined();
+  });
+
   it("resolves a bare recorded model id to one gateway slug", () => {
     const result = shortlist(
       [step({ currentModel: "gpt-4o" })],

@@ -252,20 +252,39 @@ describe("AI SDK call-site binding", () => {
       });
       expect(triage.abstainReason).toBeUndefined();
 
-      for (const [familyId, required] of [
-        ["support-agent", 12],
-        ["extract-order", 5],
-        ["extract-order-stream", 5],
+      // Tool and object cases now sit on their own call sites; the fixture
+      // holds too few of them for the held-out floor. The GenAI dialect
+      // records no object schema, so its object cases stay out.
+      const legacy = capture === "ai-sdk-v7-legacy.jsonl";
+      for (const [familyId, holdoutCases, cases] of [
+        ["support-agent", 6, 12],
+        ["extract-order", 3, 5],
+        ["extract-order-stream", 1, 5],
       ] as const) {
-        expect(familyPlan(result.shortlist, familyId)).toMatchObject({
-          binding: "trace_key",
-          stepIds: [],
-          abstainReason: {
-            reason: "bound_call_sites_not_replayable",
-            observed: 0,
-            required,
-          },
-        });
+        const plan = familyPlan(result.shortlist, familyId);
+        if (legacy || familyId === "support-agent") {
+          expect(plan).toMatchObject({
+            binding: "trace_key",
+            stepIds: [],
+            holdoutCases,
+            abstainReason: {
+              reason: "holdout_below_floor_minimum",
+              observed: holdoutCases,
+              required: 22,
+            },
+          });
+          expect(plan.leftOutCases).toBeUndefined();
+        } else {
+          expect(plan).toMatchObject({
+            binding: "trace_key",
+            stepIds: [],
+            abstainReason: {
+              reason: "bound_call_sites_not_replayable",
+              observed: 0,
+              required: cases,
+            },
+          });
+        }
       }
 
       for (const replayCase of result.shortlist.cases) {
@@ -548,14 +567,22 @@ describe("AI SDK call-site binding", () => {
       "src/support-agent.mjs": supportAgent,
     });
     const byPath = stepIdsByPath(repo);
+    // The traces of the tool call site record no tool definitions.
     const traces = await editedCapture(root, (attributes) =>
       functionId(attributes) === "support-agent"
-        ? attributes.map((attribute) =>
-            attribute.key === "ai.telemetry.functionId"
-              ? { key: attribute.key, value: { stringValue: "summarize" } }
-              : attribute.key === "ai.model.id"
-                ? { key: attribute.key, value: { stringValue: "acme/max-1" } }
-                : attribute,
+        ? attributes.flatMap((attribute) =>
+            attribute.key === "ai.prompt.tools"
+              ? []
+              : attribute.key === "ai.telemetry.functionId"
+                ? [{ key: attribute.key, value: { stringValue: "summarize" } }]
+                : attribute.key === "ai.model.id"
+                  ? [
+                      {
+                        key: attribute.key,
+                        value: { stringValue: "acme/max-1" },
+                      },
+                    ]
+                  : [attribute],
           )
         : attributes,
     );
@@ -572,7 +599,9 @@ describe("AI SDK call-site binding", () => {
     expect(summarize.leftOutCases).toBe(12);
     expect(result.warnings).toContainEqual({
       code: "family_cases_left_out",
-      message: expect.stringContaining("Family summarize: 6 of"),
+      message: expect.stringMatching(
+        /^Family summarize: 6 of \d+ traced cases were left out of the replay sample: 6 came from a call site that needs tools the traces did not record\.$/u,
+      ),
     });
     expect(result.warnings).toContainEqual({
       code: "recorded_messages_not_replayable",

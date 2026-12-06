@@ -1,8 +1,6 @@
 {
   "demo-app + traces/ai-sdk-v6.jsonl": {
-    "warnings": {
-      "recorded_messages_not_replayable": 1
-    },
+    "warnings": {},
     "scanRecords": [
       {
         "stepId": "b44610ecbc1ad0656bdc661a0dcf21d255c38ce3a5fda8f29016a4f572541a34",
@@ -173,7 +171,6 @@
   },
   "demo-app + traces/ai-sdk-v7-genai.jsonl": {
     "warnings": {
-      "recorded_messages_not_replayable": 1,
       "trace_steps_excluded": 1
     },
     "scanRecords": [
@@ -876,7 +873,6 @@
   },
   "demo-app + traces/ai-sdk-v7-legacy-split.jsonl": {
     "warnings": {
-      "recorded_messages_not_replayable": 1,
       "trace_steps_excluded": 1
     },
     "scanRecords": [
@@ -1049,7 +1045,6 @@
   },
   "demo-app + traces/ai-sdk-v7-legacy.jsonl": {
     "warnings": {
-      "recorded_messages_not_replayable": 1,
       "trace_steps_excluded": 1
     },
     "scanRecords": [
@@ -1752,7 +1747,6 @@
   },
   "demo-app + traces/bifrost.jsonl": {
     "warnings": {
-      "recorded_messages_not_replayable": 1,
       "trace_steps_excluded": 1
     },
     "scanRecords": [
@@ -2239,7 +2233,6 @@
   },
   "demo-app + traces/crucible.jsonl": {
     "warnings": {
-      "recorded_messages_not_replayable": 1,
       "trace_steps_excluded": 1
     },
     "scanRecords": [
@@ -2345,8 +2338,8 @@
         "binding": "trace_match",
         "abstainReason": {
           "observed": 0,
-          "reason": "holdout_below_floor_minimum",
-          "required": 22
+          "reason": "ambiguous_call_site_binding",
+          "required": 2
         },
         "leftOutCases": 2,
         "evidenceQuestionId": "ef4ee543f8e6742d8ac6b470dd106b386418532b8e7e4b4cfecc2b15d065fee1"
@@ -2384,7 +2377,6 @@
   },
   "demo-app + traces/envoy-openinference.jsonl": {
     "warnings": {
-      "recorded_messages_not_replayable": 1,
       "trace_steps_excluded": 1
     },
     "scanRecords": [
@@ -2541,9 +2533,7 @@
     "cases": []
   },
   "demo-app + traces/helicone.jsonl": {
-    "warnings": {
-      "recorded_messages_not_replayable": 1
-    },
+    "warnings": {},
     "scanRecords": [
       {
         "stepId": "b44610ecbc1ad0656bdc661a0dcf21d255c38ce3a5fda8f29016a4f572541a34",
@@ -2656,9 +2646,7 @@
     "cases": []
   },
   "demo-app + traces/langfuse.jsonl": {
-    "warnings": {
-      "recorded_messages_not_replayable": 1
-    },
+    "warnings": {},
     "scanRecords": [
       {
         "stepId": "b44610ecbc1ad0656bdc661a0dcf21d255c38ce3a5fda8f29016a4f572541a34",
@@ -4176,7 +4164,6 @@
   },
   "ai-sdk-app + traces/ai-sdk-v7-legacy.jsonl": {
     "warnings": {
-      "recorded_messages_not_replayable": 1,
       "trace_steps_excluded": 1
     },
     "scanRecords": [
@@ -4300,44 +4287,41 @@
       {
         "familyId": "support-agent",
         "cases": 12,
-        "holdoutCases": 0,
+        "holdoutCases": 6,
         "stepIds": [],
         "binding": "trace_key",
         "abstainReason": {
-          "observed": 0,
-          "reason": "bound_call_sites_not_replayable",
-          "required": 12
+          "observed": 6,
+          "reason": "holdout_below_floor_minimum",
+          "required": 22
         },
-        "leftOutCases": 12,
-        "evidenceQuestionId": "47dd42ac7b44d54775d8d3098cd2f7db372c034d8c8e60db8d5408491486f94c"
+        "evidenceQuestionId": "3623667a8a4fd1179db47484954d37c40c8647efc3aff45a6b9fe0e529b1d720"
       },
       {
         "familyId": "extract-order",
         "cases": 5,
-        "holdoutCases": 0,
+        "holdoutCases": 3,
         "stepIds": [],
         "binding": "trace_key",
         "abstainReason": {
-          "observed": 0,
-          "reason": "bound_call_sites_not_replayable",
-          "required": 5
+          "observed": 3,
+          "reason": "holdout_below_floor_minimum",
+          "required": 22
         },
-        "leftOutCases": 5,
-        "evidenceQuestionId": "eb01a5badbdc580bdefeebcf5924e93bbe5324491775655730750a902ca85001"
+        "evidenceQuestionId": "99850e5ba9a29469713e20e0d8df52a31b999a5ccd4af5d985e8eca0a7b9f362"
       },
       {
         "familyId": "extract-order-stream",
         "cases": 5,
-        "holdoutCases": 0,
+        "holdoutCases": 1,
         "stepIds": [],
         "binding": "trace_key",
         "abstainReason": {
-          "observed": 0,
-          "reason": "bound_call_sites_not_replayable",
-          "required": 5
+          "observed": 1,
+          "reason": "holdout_below_floor_minimum",
+          "required": 22
         },
-        "leftOutCases": 5,
-        "evidenceQuestionId": "944b5a2bace1fa21dd0b6efe38ff0d16be8e6c611181994c3cd6765ca4ddd6d3"
+        "evidenceQuestionId": "df19338233da458d21ee7ffc03b7a04c6264a3975fdd79ca21d1e2bf37d10c8b"
       }
     ],
     "steps": [
@@ -5398,7 +5382,6 @@
   },
   "ai-sdk-app + traces/ai-sdk-v7-genai.jsonl": {
     "warnings": {
-      "recorded_messages_not_replayable": 1,
       "trace_steps_excluded": 1
     },
     "scanRecords": [
@@ -5522,16 +5505,15 @@
       {
         "familyId": "support-agent",
         "cases": 12,
-        "holdoutCases": 0,
+        "holdoutCases": 6,
         "stepIds": [],
         "binding": "trace_key",
         "abstainReason": {
-          "observed": 0,
-          "reason": "bound_call_sites_not_replayable",
-          "required": 12
+          "observed": 6,
+          "reason": "holdout_below_floor_minimum",
+          "required": 22
         },
-        "leftOutCases": 12,
-        "evidenceQuestionId": "06e9c3ed37c31a2ae816c1aeaa76fde32781c9ea80890bb96cf979da8cb719ac"
+        "evidenceQuestionId": "0c73b900c2a35b6a53f312dc7035104a587150695b2cdd0977e8ea5ad752ee46"
       },
       {
         "familyId": "extract-order",
