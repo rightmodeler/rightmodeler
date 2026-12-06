@@ -29626,6 +29626,17 @@ function toolJudgeTask(task, tools) {
   }));
   return [task, "", "Tools offered at this step:", ...definitions].join("\n");
 }
+function hasModelToolHistory(messages) {
+  return messages.some((value) => {
+    const message2 = objectOf2(value);
+    if (message2?.role !== "assistant")
+      return false;
+    if (Array.isArray(message2.tool_calls) && message2.tool_calls.length > 0) {
+      return true;
+    }
+    return Array.isArray(message2.parts) && message2.parts.some((part) => objectOf2(part)?.type === "tool_call");
+  });
+}
 
 // ../kernel/dist/preference.js
 var PREFERENCE_RUBRIC_VERSION = "preference-swap-v1";
@@ -43076,7 +43087,10 @@ function estimateReplayCost(input) {
   };
 }
 function judgeCallCost(replayCase, judge) {
-  return replayCase.contextTokens * judge.pricing.input + judge.maxOutputTokens * judge.pricing.output;
+  return judgeInputTokens(replayCase) * judge.pricing.input + judge.maxOutputTokens * judge.pricing.output;
+}
+function judgeInputTokens(replayCase) {
+  return replayCase.tools === void 0 || replayCase.task === void 0 ? replayCase.contextTokens : replayCase.contextTokens + estimateInputTokens(replayCase.task);
 }
 function reservationCost(replayCase, candidate) {
   if (candidate.pricing === null) {
@@ -50122,9 +50136,15 @@ function approvedRecords(approved, family, records) {
     const matchingStepId = records.filter(
       (record2) => record2.stepId === swap.stepId && record2.currentModel === swap.toModel
     );
-    const matching = matchingStepId.length > 0 ? matchingStepId : records.filter(
+    const inFile = (pool) => pool.filter(
       (record2) => record2.callSite.path === swap.path && record2.currentModel === swap.toModel
     );
+    const textInFile = inFile(
+      records.filter(
+        ({ capabilityRequirements: capabilityRequirements2 }) => !capabilityRequirements2.includes("tools") && !capabilityRequirements2.includes("structured_output")
+      )
+    );
+    const matching = matchingStepId.length > 0 ? matchingStepId : textInFile.length > 0 ? textInFile : inFile(records);
     if (matching.length !== 1) {
       throw new Error(
         `Approved swap ${approved.runSpecDigest} does not resolve to one installed call site: ${swap.path}; expected ${swap.toModel}, observed ${JSON.stringify(
@@ -51563,6 +51583,11 @@ function familyNeedsConfirmation(familyId, plan, records) {
   );
   return records.some(
     (record2) => ids.has(record2.stepId) && !(record2.downstreamStepIds.length === 0 && record2.prefixProvenance === "external")
+  ) || // A prompt that holds the model's own earlier tool calls depends on what
+  // the model did before, even when each step sits in its own trajectory
+  // (as in reference cases) and so reads as external.
+  plan.cases.some(
+    (item) => item.family === familyId && hasModelToolHistory(item.messages)
   );
 }
 function configuredStepRecords(config2, records) {
@@ -52738,6 +52763,7 @@ async function buildReport(context2, ledger) {
     screenedReceipts,
     context2.release.gate.passFraction
   );
+  const toolSteps = toolStepRows(plan, aggregationFacts);
   return {
     verdicts,
     families: decisionOutput.families,
@@ -52793,8 +52819,56 @@ async function buildReport(context2, ledger) {
     }),
     apply: lifecycleReport(ledger.lifecycleEvents),
     ...codeContext === void 0 ? {} : { codeContext },
-    ...candidates === void 0 ? {} : { candidates }
+    ...candidates === void 0 ? {} : { candidates },
+    ...toolSteps.length === 0 ? {} : { toolSteps }
   };
+}
+function toolStepRows(plan, facts) {
+  const toolOrJsonCases = new Set(
+    plan.cases.filter(
+      ({ tools, responseFormat }) => tools !== void 0 || responseFormat !== void 0
+    ).map(({ caseId }) => caseId)
+  );
+  const rows = /* @__PURE__ */ new Map();
+  for (const { execution, assessment, familyId } of facts) {
+    if (execution.corpusSplit !== "holdout" || !toolOrJsonCases.has(execution.caseId)) {
+      continue;
+    }
+    const key = JSON.stringify([familyId, execution.candidateId]);
+    const row2 = rows.get(key) ?? {
+      familyId,
+      candidateId: execution.candidateId,
+      judgedEquivalent: 0,
+      judgedNotEquivalent: 0,
+      invalidOutput: 0,
+      noAnswer: 0
+    };
+    rows.set(key, row2);
+    if (execution.terminalOutcome === "failure" && execution.attribution === "silent-failure") {
+      row2.noAnswer += 1;
+    } else if (execution.terminalOutcome === "success" && assessment !== void 0) {
+      if (isDeterministic(assessment)) row2.invalidOutput += 1;
+      else if (assessment.passed) row2.judgedEquivalent += 1;
+      else row2.judgedNotEquivalent += 1;
+    }
+  }
+  return [...rows.values()].sort(
+    (left, right) => compareText(left.familyId, right.familyId) || compareText(left.candidateId, right.candidateId)
+  );
+}
+function toolStepSection(rows) {
+  return rows.length === 0 ? [] : [
+    "## Tool and JSON steps (held-out half)",
+    "",
+    "| Family | Candidate | Judged equivalent | Judged not equivalent | Invalid output | No answer within the limit |",
+    "| --- | --- | --- | --- | --- | --- |",
+    ...rows.map(
+      (row2) => `| ${row2.familyId} | ${row2.candidateId} | ${row2.judgedEquivalent} | ${row2.judgedNotEquivalent} | ${row2.invalidOutput} | ${row2.noAnswer} |`
+    ),
+    "",
+    "Tool steps are replayed one step at a time on the recorded conversation. No tool is run.",
+    ""
+  ];
 }
 function renderReport(report) {
   const lines = [
@@ -52856,6 +52930,7 @@ function renderReport(report) {
       return `| ${family.familyId} | ${selection.status} | ${selection.shortlistedCandidateIds.join(", ")} | ${confirmed} | ${estimate} |`;
     }),
     "",
+    ...toolStepSection(report.toolSteps ?? []),
     "## Candidate provider errors",
     "",
     ...report.candidateErrors.length === 0 ? ["None."] : report.candidateErrors.map(

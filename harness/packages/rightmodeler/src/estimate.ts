@@ -1,8 +1,9 @@
 import { compareText } from "@rightmodeler/core";
-import type {
-  ModelCatalogEntry,
-  ModelPricing,
-  StepShortlist,
+import {
+  estimateInputTokens,
+  type ModelCatalogEntry,
+  type ModelPricing,
+  type StepShortlist,
 } from "@rightmodeler/replay";
 
 export interface ReplayCostStep {
@@ -15,6 +16,8 @@ export interface ReplayCostCase {
   readonly contextTokens: number;
   readonly maxOutputTokens: number;
   readonly stepId: string;
+  readonly task?: string;
+  readonly tools?: readonly unknown[];
 }
 
 export interface ReplayCostEstimate {
@@ -254,9 +257,17 @@ function judgeCallCost(
   },
 ): number {
   return (
-    replayCase.contextTokens * judge.pricing.input +
+    judgeInputTokens(replayCase) * judge.pricing.input +
     judge.maxOutputTokens * judge.pricing.output
   );
+}
+
+// A tool case's judge task carries the tool definitions, so its judge calls
+// also price the task's own length. A text case keeps today's figure.
+function judgeInputTokens(replayCase: ReplayCostCase): number {
+  return replayCase.tools === undefined || replayCase.task === undefined
+    ? replayCase.contextTokens
+    : replayCase.contextTokens + estimateInputTokens(replayCase.task);
 }
 
 function reservationCost(

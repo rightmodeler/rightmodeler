@@ -50,6 +50,7 @@ import {
   aggregate,
   diagnoseFailure,
   evaluateGates,
+  hasModelToolHistory,
   MIN_DISTINCT_STEPS,
   minimumTrialsForFloor,
   NoNeutralJudgeError,
@@ -3957,7 +3958,7 @@ function approvedPlacement(
   };
 }
 
-function approvedRecords(
+export function approvedRecords(
   approved: ApprovedSwapSet,
   family: string,
   records: readonly StepRecord[],
@@ -3970,14 +3971,28 @@ function approvedRecords(
       (record) =>
         record.stepId === swap.stepId && record.currentModel === swap.toModel,
     );
+    const inFile = (pool: readonly StepRecord[]) =>
+      pool.filter(
+        (record) =>
+          record.callSite.path === swap.path &&
+          record.currentModel === swap.toModel,
+      );
+    // Before 0.8.0 this fallback saw only call sites that need neither tools
+    // nor structured output. It looks there first, so a tools call site in
+    // the same file does not turn a swap 0.7.0 resolved into an ambiguous one.
+    const textInFile = inFile(
+      records.filter(
+        ({ capabilityRequirements }) =>
+          !capabilityRequirements.includes("tools") &&
+          !capabilityRequirements.includes("structured_output"),
+      ),
+    );
     const matching =
       matchingStepId.length > 0
         ? matchingStepId
-        : records.filter(
-            (record) =>
-              record.callSite.path === swap.path &&
-              record.currentModel === swap.toModel,
-          );
+        : textInFile.length > 0
+          ? textInFile
+          : inFile(records);
     if (matching.length !== 1) {
       throw new Error(
         `Approved swap ${approved.runSpecDigest} does not resolve to one installed call site: ${swap.path}; expected ${swap.toModel}, observed ${JSON.stringify(
@@ -5945,7 +5960,7 @@ async function executeConfirm(
   return key;
 }
 
-function familyNeedsConfirmation(
+export function familyNeedsConfirmation(
   familyId: string,
   plan: z.infer<typeof replayPlanSchema>,
   records: readonly z.infer<typeof stepRecordSchema>[],
@@ -5955,13 +5970,21 @@ function familyNeedsConfirmation(
       .filter((step) => step.family === familyId)
       .map(({ stepId }) => stepId),
   );
-  return records.some(
-    (record) =>
-      ids.has(record.stepId) &&
-      !(
-        record.downstreamStepIds.length === 0 &&
-        record.prefixProvenance === "external"
-      ),
+  return (
+    records.some(
+      (record) =>
+        ids.has(record.stepId) &&
+        !(
+          record.downstreamStepIds.length === 0 &&
+          record.prefixProvenance === "external"
+        ),
+    ) ||
+    // A prompt that holds the model's own earlier tool calls depends on what
+    // the model did before, even when each step sits in its own trajectory
+    // (as in reference cases) and so reads as external.
+    plan.cases.some(
+      (item) => item.family === familyId && hasModelToolHistory(item.messages),
+    )
   );
 }
 
@@ -7232,6 +7255,18 @@ interface ReportData {
     passFraction: number;
     costsMore: CostsMoreRow[];
   };
+  // Present only when some family has tool or JSON cases with held-out
+  // answers, so a report without them is unchanged.
+  toolSteps?: ToolStepRow[];
+}
+
+interface ToolStepRow {
+  familyId: string;
+  candidateId: string;
+  judgedEquivalent: number;
+  judgedNotEquivalent: number;
+  invalidOutput: number;
+  noAnswer: number;
 }
 
 interface CostsMoreRow {
@@ -7694,6 +7729,7 @@ async function buildReport(
     screenedReceipts,
     context.release.gate.passFraction,
   );
+  const toolSteps = toolStepRows(plan, aggregationFacts);
   return {
     verdicts,
     families: decisionOutput.families,
@@ -7757,7 +7793,84 @@ async function buildReport(
     apply: lifecycleReport(ledger.lifecycleEvents),
     ...(codeContext === undefined ? {} : { codeContext }),
     ...(candidates === undefined ? {} : { candidates }),
+    ...(toolSteps.length === 0 ? {} : { toolSteps }),
   };
+}
+
+// How each candidate's held-out answers to a family's tool and JSON cases
+// ended. Text cases are left out, and so is an answer that fits none of the
+// four outcomes (a provider error, a substituted model, an answer with no
+// grade yet).
+export function toolStepRows(
+  plan: z.infer<typeof replayPlanSchema>,
+  facts: readonly Pick<
+    AggregationFact,
+    "execution" | "assessment" | "familyId"
+  >[],
+): ToolStepRow[] {
+  const toolOrJsonCases = new Set(
+    plan.cases
+      .filter(
+        ({ tools, responseFormat }) =>
+          tools !== undefined || responseFormat !== undefined,
+      )
+      .map(({ caseId }) => caseId),
+  );
+  const rows = new Map<string, ToolStepRow>();
+  for (const { execution, assessment, familyId } of facts) {
+    if (
+      execution.corpusSplit !== "holdout" ||
+      !toolOrJsonCases.has(execution.caseId)
+    ) {
+      continue;
+    }
+    const key = JSON.stringify([familyId, execution.candidateId]);
+    const row = rows.get(key) ?? {
+      familyId,
+      candidateId: execution.candidateId,
+      judgedEquivalent: 0,
+      judgedNotEquivalent: 0,
+      invalidOutput: 0,
+      noAnswer: 0,
+    };
+    rows.set(key, row);
+    if (
+      execution.terminalOutcome === "failure" &&
+      execution.attribution === "silent-failure"
+    ) {
+      row.noAnswer += 1;
+    } else if (
+      execution.terminalOutcome === "success" &&
+      assessment !== undefined
+    ) {
+      if (isDeterministic(assessment)) row.invalidOutput += 1;
+      else if (assessment.passed) row.judgedEquivalent += 1;
+      else row.judgedNotEquivalent += 1;
+    }
+  }
+  return [...rows.values()].sort(
+    (left, right) =>
+      compareText(left.familyId, right.familyId) ||
+      compareText(left.candidateId, right.candidateId),
+  );
+}
+
+export function toolStepSection(rows: readonly ToolStepRow[]): string[] {
+  return rows.length === 0
+    ? []
+    : [
+        "## Tool and JSON steps (held-out half)",
+        "",
+        "| Family | Candidate | Judged equivalent | Judged not equivalent | Invalid output | No answer within the limit |",
+        "| --- | --- | --- | --- | --- | --- |",
+        ...rows.map(
+          (row) =>
+            `| ${row.familyId} | ${row.candidateId} | ${row.judgedEquivalent} | ${row.judgedNotEquivalent} | ${row.invalidOutput} | ${row.noAnswer} |`,
+        ),
+        "",
+        "Tool steps are replayed one step at a time on the recorded conversation. No tool is run.",
+        "",
+      ];
 }
 
 function renderReport(report: ReportData): string {
@@ -7836,6 +7949,7 @@ function renderReport(report: ReportData): string {
       return `| ${family.familyId} | ${selection.status} | ${selection.shortlistedCandidateIds.join(", ")} | ${confirmed} | ${estimate} |`;
     }),
     "",
+    ...toolStepSection(report.toolSteps ?? []),
     "## Candidate provider errors",
     "",
     ...(report.candidateErrors.length === 0

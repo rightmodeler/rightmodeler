@@ -7,6 +7,8 @@ import {
   familyOutcomesFromLedger,
   releasePolicy,
   reportCandidates,
+  toolStepRows,
+  toolStepSection,
 } from "./pipeline.js";
 
 type Plan = Parameters<typeof familyOutcomesFromLedger>[1];
@@ -528,5 +530,119 @@ describe("judge preference and evaluators on tool cases", () => {
       expected: "accepted answer",
       output: "candidate answer",
     });
+  });
+});
+
+describe("report table for tool and JSON steps", () => {
+  // The held-out half of the tool family: one answer per outcome, one that
+  // ended on a provider error, one with no grade yet, the rest equivalent.
+  function heldOutFacts(candidate: string) {
+    return cases
+      .filter(({ familyId }) => familyId === "tool")
+      .map(({ caseId }) => {
+        const base = { ...execution(caseId), candidateId: candidate };
+        const fact = (
+          overrides: Partial<Execution>,
+          assessment: Assessment | undefined,
+        ) => ({
+          execution: { ...base, ...overrides },
+          assessment,
+          familyId: "tool",
+        });
+        if (caseId === "oh00") return fact({}, invalid(base.executionId));
+        if (caseId === "oh01") {
+          return fact(
+            { terminalOutcome: "failure", attribution: "silent-failure" },
+            undefined,
+          );
+        }
+        if (caseId === "oh02") {
+          return fact({}, judged(base.executionId, false));
+        }
+        if (caseId === "oh03") {
+          return fact(
+            { terminalOutcome: "failure", attribution: "lost" },
+            undefined,
+          );
+        }
+        if (caseId === "oh04") return fact({}, undefined);
+        return fact({}, judged(base.executionId, true));
+      });
+  }
+  const textFamilyFacts = () => {
+    const text = textFacts(0b0101);
+    return text.executions.map((item, index) => ({
+      execution: item,
+      assessment: text.assessments[index],
+      familyId: "text",
+    }));
+  };
+
+  it("counts each candidate's held-out answers to tool cases by outcome, leaving out text cases and the shortlist half", () => {
+    const other = heldOutFacts("delta/other").filter(
+      ({ execution: item }) => item.caseId === "oh05" || item.caseId === "oh00",
+    );
+    const rows = toolStepRows(plan, [
+      ...textFamilyFacts(),
+      ...other,
+      ...heldOutFacts(candidateId),
+    ]);
+    expect(rows).toEqual([
+      {
+        familyId: "tool",
+        candidateId: "delta/cheap",
+        judgedEquivalent: HOLDOUT_CASES - 5,
+        judgedNotEquivalent: 1,
+        invalidOutput: 1,
+        noAnswer: 1,
+      },
+      {
+        familyId: "tool",
+        candidateId: "delta/other",
+        judgedEquivalent: 1,
+        judgedNotEquivalent: 0,
+        invalidOutput: 1,
+        noAnswer: 0,
+      },
+    ]);
+    expect(toolStepSection(rows)).toEqual([
+      "## Tool and JSON steps (held-out half)",
+      "",
+      "| Family | Candidate | Judged equivalent | Judged not equivalent | Invalid output | No answer within the limit |",
+      "| --- | --- | --- | --- | --- | --- |",
+      `| tool | delta/cheap | ${HOLDOUT_CASES - 5} | 1 | 1 | 1 |`,
+      "| tool | delta/other | 1 | 0 | 1 | 0 |",
+      "",
+      "Tool steps are replayed one step at a time on the recorded conversation. No tool is run.",
+      "",
+    ]);
+  });
+
+  it("counts JSON cases that offer no tools", () => {
+    const jsonPlan: Plan = {
+      ...plan,
+      cases: plan.cases.map(({ tools, ...item }) =>
+        tools === undefined
+          ? item
+          : { ...item, responseFormat: { type: "json_object" as const } },
+      ),
+    };
+    expect(toolStepRows(jsonPlan, heldOutFacts(candidateId))).toEqual([
+      expect.objectContaining({ candidateId, invalidOutput: 1, noAnswer: 1 }),
+    ]);
+  });
+
+  it("adds nothing for a run without tool or JSON cases", () => {
+    const textOnly: Plan = {
+      ...plan,
+      cases: plan.cases.filter(({ family }) => family === "text"),
+    };
+    expect(
+      toolStepRows(textOnly, [
+        ...textFamilyFacts(),
+        ...heldOutFacts(candidateId),
+      ]),
+    ).toEqual([]);
+    expect(toolStepSection([])).toEqual([]);
   });
 });

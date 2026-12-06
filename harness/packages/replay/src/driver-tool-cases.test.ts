@@ -3,22 +3,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { FsStore, readLedger, type JsonValue } from "@rightmodeler/core";
-import type { JudgeChatRequest } from "@rightmodeler/kernel";
+import { toolJudgeTask, type JudgeChatRequest } from "@rightmodeler/kernel";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   createBudget,
+  estimateInputTokens,
   recordedAnswerText,
   replayModeA,
   replayPreferences,
   toToolWireMessages,
   toWireMessages,
+  type Budget,
   type ChatRequest,
   type ChatResponse,
   type ModelCatalogEntry,
   type ProviderClient,
   type RecordedCase,
   type ReplayModeAInput,
+  type ReserveExecutionInput,
 } from "./index.js";
 
 const projectId = "tool-cases";
@@ -782,6 +785,87 @@ describe("Mode A replay of tool and JSON cases", () => {
       ["invalid", "success", "ok"],
     ]);
     expect(facts.assessments).toEqual([]);
+  });
+
+  it("reserves each judge call for its whole request, with the tool definitions the judge task carries", async () => {
+    const fileTicket = {
+      type: "function",
+      function: {
+        name: "file_ticket",
+        parameters: {
+          type: "object",
+          properties: Object.fromEntries(
+            Array.from({ length: 120 }, (_, index) => [
+              `field_${index}`,
+              { type: "string" },
+            ]),
+          ),
+        },
+      },
+    } as const;
+    const task = toolJudgeTask(
+      "Evaluate the support response for the recorded request.",
+      [fileTicket],
+    );
+    const real = createBudget({
+      store,
+      projectId,
+      runId: "run-1",
+      authorizedTotalUsd: 1,
+    });
+    const reserved: ReserveExecutionInput[] = [];
+    const budget: Budget = {
+      store: real.store,
+      projectId: real.projectId,
+      runId: real.runId,
+      state: () => real.state(),
+      reserveExecution: (input) => {
+        reserved.push(input);
+        return real.reserveExecution(input);
+      },
+    };
+    const recorded = toolCase({
+      task,
+      tools: [fileTicket],
+      referenceOutput: {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: "call_recorded",
+            type: "function",
+            function: {
+              name: "file_ticket",
+              arguments: '{"field_0":"refund"}',
+            },
+          },
+        ],
+      },
+    });
+    const judge = fakeJudge();
+
+    await run(
+      [recorded],
+      fakeProvider({
+        toolCalls: calls(["file_ticket", '{"field_0":"refund"}']),
+      }),
+      judge,
+      { validate: schemaCheck, budget },
+    );
+
+    expect(judge.requests).toHaveLength(2);
+    expect(reserved[0]).toMatchObject({
+      contextTokens: recorded.contextTokens,
+      maxOutputTokens: recorded.maxOutputTokens,
+    });
+    const judgeReservations = reserved.slice(1);
+    expect(judgeReservations).toHaveLength(2);
+    for (const reservation of judgeReservations) {
+      expect(reservation.maxOutputTokens).toBe(judgeModel.maxOutputTokens);
+      expect(reservation.contextTokens).toBeGreaterThan(
+        estimateInputTokens(task),
+      );
+    }
   });
 
   it("refuses to judge tool or JSON cases without a schema check", async () => {
