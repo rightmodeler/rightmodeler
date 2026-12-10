@@ -42,9 +42,9 @@ export default function TermsPage() {
 
           <H2>Agreement</H2>
           <P>
-            By using www.rightmodeler.com (the site), operated by rightmodeler,
-            an ELM-OS project (rightmodeler, we, or us), you agree to these
-            terms. If you do not agree, do not use the site.
+            By using www.rightmodeler.com (the site), operated by rightmodeler
+            (rightmodeler, we, or us), you agree to these terms. If you do not
+            agree, do not use the site.
           </P>
 
           <H2>The service</H2>

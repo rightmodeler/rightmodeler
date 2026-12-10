@@ -14,7 +14,7 @@ The short version: we collect almost nothing, what you hand us stays with the te
 
 ## Who we are
 
-rightmodeler is an ELM-OS project (referred to here as rightmodeler, we, or us). We operate this website at www.rightmodeler.com. Questions about this policy reach us at ${CONTACT_EMAIL}.
+rightmodeler is an open-source project (referred to here as rightmodeler, we, or us). We operate this website at www.rightmodeler.com. Questions about this policy reach us at ${CONTACT_EMAIL}.
 
 ## What we collect
 
