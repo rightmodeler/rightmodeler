@@ -30801,7 +30801,7 @@ function toWireMessages(messages, system) {
       throw new Error(`Recorded message ${index + 1}.role is unsupported`);
     }
     if (Array.isArray(message2.tool_calls) && message2.tool_calls.length > 0) {
-      throw new Error(`Recorded message ${index + 1} carries tool calls, which replay does not send yet`);
+      throw new Error(`Recorded message ${index + 1} carries tool calls, which replay sends only with tool definitions or a response schema`);
     }
     const content = (() => {
       if (typeof message2.content === "string")
@@ -30810,6 +30810,10 @@ function toWireMessages(messages, system) {
         throw new Error(`Recorded message ${index + 1} must have string content or text parts`);
       }
       return message2.parts.map((part, partIndex) => {
+        const type = jsonObjectOf(part)?.type;
+        if (type === "tool_call" || type === "tool_call_response") {
+          throw new Error(`Recorded message ${index + 1} carries ${type === "tool_call" ? "tool calls" : "a tool result"}, which replay sends only with tool definitions or a response schema`);
+        }
         if (typeof part !== "object" || part === null || Array.isArray(part) || part.type !== "text" || typeof part.content !== "string") {
           throw new Error(`Recorded message ${index + 1}.parts[${partIndex}] must be a text part`);
         }
@@ -49413,7 +49417,7 @@ function noReplayableCallSites() {
     exitCode: 2,
     code: "no_replayable_call_sites",
     message: "No replayable call sites were found: every matched call site needs tools or a response schema, and no recorded case carries the tool definitions or the response schema it needs",
-    remedy: "Run init again with --traces <file> so the traces' tool definitions and response schemas are read, add reference cases with tools or response_format, or point --repo at a service with plain text completions, then rerun."
+    remedy: "Run init again with --traces <file> so the traces' tool definitions and response schemas are read, add reference cases with tools or response_format, or point --repo at a service whose calls need no tools or response schema, then rerun."
   });
 }
 function invalidModeBConfig(message2) {
@@ -50065,6 +50069,10 @@ async function executeShortlist(context2, inputDigestValue) {
   const cases = [];
   const sampleSizes = {};
   let leftOutForMissingFields = false;
+  const readByEarlierVersion = planned.some(
+    ({ unsendable, leftOut }) => unsendable.length > 0 || leftOut.unreplayable > 0
+  ) && (await loadIngest(context2)).reader === void 0;
+  const notRecorded = readByEarlierVersion ? ", which the earlier reader did not keep" : " the traces did not record";
   for (const {
     plan: familyPlan,
     caseSteps,
@@ -50086,15 +50094,15 @@ async function executeShortlist(context2, inputDigestValue) {
         [leftOut.unmatched, "matched no scanned call site"],
         [
           leftOut.unreplayableBy.tools,
-          "came from a call site that needs tools the traces did not record"
+          `came from a call site that needs tools${notRecorded}`
         ],
         [
           leftOut.unreplayableBy.structuredOutput,
-          "came from a call site that needs a response schema the traces did not record"
+          `came from a call site that needs a response schema${notRecorded}`
         ],
         [
           leftOut.unreplayableBy.toolChoice,
-          "came from a call site that needs a tool choice the traces did not record"
+          `came from a call site that needs a tool choice${notRecorded}`
         ]
       ];
       context2.reporter.warning(
@@ -50105,7 +50113,7 @@ async function executeShortlist(context2, inputDigestValue) {
     if (unsendable.length > 0) {
       context2.reporter.warning(
         "recorded_messages_not_replayable",
-        `Family ${family}: ${unsendable.length} of ${familyPlan.cases} recorded cases carry messages the replay cannot send yet and were left out of the replay sample (first: ${unsendable[0]}). Non-text parts are not replayed, nor are tool calls in a conversation whose trace recorded neither the tool definitions nor a response schema.`
+        `Family ${family}: ${unsendable.length} of ${familyPlan.cases} recorded cases carry messages the replay cannot send and were left out of the replay sample (first: ${unsendable[0]}). ${readByEarlierVersion ? "Non-text parts are not replayed, nor are tool calls in traces an earlier rightmodeler read, since it kept no tool definitions or response schemas; for those, run init again with --traces <file>." : "Non-text parts are not replayed, nor are tool calls in a conversation whose trace recorded neither the tool definitions nor a response schema."}`
       );
     }
     if (leftOut.unreplayableBy.tools + leftOut.unreplayableBy.structuredOutput > 0) {
@@ -50221,7 +50229,7 @@ async function executeShortlist(context2, inputDigestValue) {
       `${path}:${line} takes its functionId from the caller. ${families.length === 1 ? `Family ${families[0]} is` : `Families ${families.join(", ")} are`} replayed on it by the functionId in their traces, not by a literal in the code. apply will not edit this call.`
     );
   }
-  if (leftOutForMissingFields && (await loadIngest(context2)).reader === void 0) {
+  if (leftOutForMissingFields && readByEarlierVersion) {
     context2.reporter.warning(
       "traces_read_by_earlier_version",
       "These traces were read by an earlier rightmodeler, which kept no tool definitions or response schemas. Run init again with --traces <file> to read them."

@@ -838,7 +838,9 @@ describe("built CLI pipeline", () => {
       );
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toContain("Family summarize: 4 of 70");
-      expect(warnings[0]).toContain("must be a text part");
+      expect(warnings[0]).toContain(
+        "carries tool calls, which replay sends only with tool definitions or a response schema",
+      );
       expect(warnings[0]).toContain(
         "Non-text parts are not replayed, nor are tool calls in a conversation whose trace recorded neither the tool definitions nor a response schema.",
       );

@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { runPipeline, type FamilyPlan } from "./pipeline.js";
 import { Reporter } from "./protocol.js";
+import { markReadByEarlierVersion } from "./test-utils/earlier-reader.js";
 import { commitGitFixture, makeGitFixture } from "./test-utils/git-fixture.js";
 
 const temporaryDirectories: string[] = [];
@@ -607,6 +608,31 @@ describe("AI SDK call-site binding", () => {
       code: "recorded_messages_not_replayable",
       message: expect.stringContaining("Family summarize: 6 of"),
     });
+
+    // Runs an earlier reader kept lack the definitions whatever the trace
+    // recorded, so the same plan names that reader instead of the trace.
+    await markReadByEarlierVersion(join(root, "store"));
+    const earlier = await shortlist(root, repo, traces);
+
+    expect(familyPlan(earlier.shortlist, "summarize")).toEqual(
+      familyPlan(result.shortlist, "summarize"),
+    );
+    expect(earlier.warnings).toContainEqual({
+      code: "family_cases_left_out",
+      message: expect.stringMatching(
+        /^Family summarize: 6 of \d+ traced cases were left out of the replay sample: 6 came from a call site that needs tools, which the earlier reader did not keep\.$/u,
+      ),
+    });
+    expect(earlier.warnings).toContainEqual({
+      code: "traces_read_by_earlier_version",
+      message:
+        "These traces were read by an earlier rightmodeler, which kept no tool definitions or response schemas. Run init again with --traces <file> to read them.",
+    });
+    expect(
+      earlier.warnings.filter(({ message }) =>
+        /did not record|recorded neither/u.test(message),
+      ),
+    ).toEqual([]);
   }, 120_000);
 
   it("warns once per group of same-shape calls that no functionId tells apart", async () => {

@@ -18,6 +18,7 @@ import {
   type PipelineOptions,
 } from "./pipeline.js";
 import { Reporter } from "./protocol.js";
+import { markReadByEarlierVersion } from "./test-utils/earlier-reader.js";
 import { commitGitFixture, makeGitFixture } from "./test-utils/git-fixture.js";
 
 // Planning tool and JSON cases from the AI SDK app and its legacy capture, whose
@@ -375,27 +376,7 @@ describe("planning tool and JSON cases", () => {
       ),
     ).toEqual([]);
 
-    // Make the store look like one whose traces 0.7.0 read: its ingest
-    // artifact has no reader, and the plan is built again from it.
-    const { store, entry, state } = await readSetupState(first.storeRoot);
-    const ingest = await artifact<Record<string, JsonValue>>(
-      first.storeRoot,
-      "ingest",
-    );
-    delete ingest.reader;
-    const ingestKey = `${state.stages.ingest!.outputKey}.earlier`;
-    await store.putImmutable(ingestKey, Buffer.from(JSON.stringify(ingest)));
-    state.stages.ingest!.outputKey = ingestKey;
-    delete state.stages.shortlist;
-    expect(
-      await store.compareAndSwap(
-        setupStateKey("project"),
-        entry.version,
-        Buffer.from(JSON.stringify(state)),
-        entry.fenceToken,
-      ),
-    ).toBe(true);
-
+    await markReadByEarlierVersion(first.storeRoot);
     const second = await shortlist(root, repo, undefined);
 
     expect(
@@ -408,6 +389,34 @@ describe("planning tool and JSON cases", () => {
         message:
           "These traces were read by an earlier rightmodeler, which kept no tool definitions or response schemas. Run init again with --traces <file> to read them.",
       },
+    ]);
+  });
+
+  it("blames the trace for missing tool definitions only when this version read it", async () => {
+    const { root, repo } = await fixtureRepo("earlier-messages");
+    const first = await shortlist(
+      root,
+      repo,
+      await capture(root, 12, ["ai.prompt.tools"]),
+    );
+    const unsendable = (warnings: Warning[]) =>
+      warnings
+        .filter(({ code }) => code === "recorded_messages_not_replayable")
+        .map(({ message }) => message);
+    const head =
+      "Family support-agent: 72 of 144 recorded cases carry messages the replay cannot send and were left out of the replay sample (first: Recorded message 2 carries tool calls, which replay sends only with tool definitions or a response schema).";
+    // This version read the trace, so the trace is what lacks the definitions.
+    expect(unsendable(first.warnings)).toEqual([
+      `${head} Non-text parts are not replayed, nor are tool calls in a conversation whose trace recorded neither the tool definitions nor a response schema.`,
+    ]);
+
+    await markReadByEarlierVersion(first.storeRoot);
+    const second = await shortlist(root, repo, undefined);
+
+    // An earlier reader dropped them, so the message names the reader and the
+    // way to read the trace again.
+    expect(unsendable(second.warnings)).toEqual([
+      `${head} Non-text parts are not replayed, nor are tool calls in traces an earlier rightmodeler read, since it kept no tool definitions or response schemas; for those, run init again with --traces <file>.`,
     ]);
   });
 

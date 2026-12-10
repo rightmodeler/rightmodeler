@@ -61,9 +61,9 @@ The exported `ABSTAIN_REASONS` values are:
   bound by trace key, fewer than `min(2, bound call sites)`.
 - `bound_call_sites_not_replayable`: the family has no case left to replay because the call sites
   bound to it, by its trace key or by its own traces, offer tools, set a tool choice or ask for
-  structured output, and its traces did not record the tool definitions, tool choice or response
-  schema they need, so replay is skipped before any spend. The `family_cases_left_out`
-  warning names what was missing. Traces read by rightmodeler 0.7.0 or earlier kept none of these
+  structured output, and its stored traces lack the tool definitions, tool choice or response
+  schema they need, so replay is skipped before any spend. Traces read by rightmodeler
+  0.7.0 or earlier kept none of these
   (`traces_read_by_earlier_version`): run `init` again with `--traces`. Otherwise write reference
   cases with `tools`, `tool_choice` or `response_format` (`rightmodeler docs reference-cases`).
 - `ambiguous_call_site_binding`: none of the family's traced cases can be tied to a call site of

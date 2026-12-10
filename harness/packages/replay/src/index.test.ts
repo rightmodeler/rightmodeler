@@ -3750,6 +3750,36 @@ describe("toWireMessages", () => {
       toWireMessages([{ role: "assistant", content: "", tool_calls: [] }]),
     ).toEqual([{ role: "assistant", content: "" }]);
   });
+
+  it("names a tool part as a tool call or result, and any other non-text part as not text", () => {
+    const refusal = (part: JsonValue) => {
+      try {
+        toWireMessages([
+          { role: "user", content: "hi" },
+          { role: "assistant", parts: [part] },
+        ]);
+        return undefined;
+      } catch (error) {
+        return (error as Error).message;
+      }
+    };
+    expect(
+      refusal({ type: "tool_call", id: "c1", name: "lookup", arguments: {} }),
+    ).toBe(
+      "Recorded message 2 carries tool calls, which replay sends only with tool definitions or a response schema",
+    );
+    expect(
+      refusal({ type: "tool_call_response", id: "c1", response: "ok" }),
+    ).toBe(
+      "Recorded message 2 carries a tool result, which replay sends only with tool definitions or a response schema",
+    );
+    for (const type of ["image", "file", "reasoning"]) {
+      expect(refusal({ type, content: "x" }), type).toBe(
+        "Recorded message 2.parts[0] must be a text part",
+      );
+    }
+    expect(refusal({ type: "text", content: "x" })).toBeUndefined();
+  });
 });
 
 describe("Mode A replay", () => {

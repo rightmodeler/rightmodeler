@@ -1229,35 +1229,35 @@
       "converted": 23,
       "digest": "1bdf57c5ad66f69c59f02d670455b0a7a1c01bcfa8171c1f9a0564d7138c1d60",
       "errors": {
-        "Recorded message 2.parts[0] must be a text part": 1
+        "Recorded message 2 carries tool calls, which replay sends only with tool definitions or a response schema": 1
       }
     },
     "traces/ai-sdk-v7-genai.jsonl": {
       "converted": 144,
       "digest": "95c7fdd60cc3ccf4e411aed03a11d2ffe8fd5690dba065b0b7f8fda5dfee4722",
       "errors": {
-        "Recorded message 2.parts[0] must be a text part": 6
+        "Recorded message 2 carries tool calls, which replay sends only with tool definitions or a response schema": 6
       }
     },
     "traces/ai-sdk-v7-legacy-split.jsonl": {
       "converted": 7,
       "digest": "339f1c2df4c14eed1f42082e429c62bdf897182ebcbea7e9e302744b9e7aa342",
       "errors": {
-        "Recorded message 2.parts[0] must be a text part": 1
+        "Recorded message 2 carries tool calls, which replay sends only with tool definitions or a response schema": 1
       }
     },
     "traces/ai-sdk-v7-legacy.jsonl": {
       "converted": 144,
       "digest": "95c7fdd60cc3ccf4e411aed03a11d2ffe8fd5690dba065b0b7f8fda5dfee4722",
       "errors": {
-        "Recorded message 2.parts[0] must be a text part": 6
+        "Recorded message 2 carries tool calls, which replay sends only with tool definitions or a response schema": 6
       }
     },
     "traces/bifrost.jsonl": {
       "converted": 5,
       "digest": "adc87c460e351727c802b1d95b16f5af758d41ed01b4211e7957c9a32e0482da",
       "errors": {
-        "Recorded message 2 carries tool calls, which replay does not send yet": 1
+        "Recorded message 2 carries tool calls, which replay sends only with tool definitions or a response schema": 1
       }
     },
     "traces/braintrust.jsonl": {
@@ -1276,14 +1276,14 @@
       "converted": 1,
       "digest": "9cba02f3e919b98afe333302264355b4a41eec91cc3f2a8826fa177c08ffcfab",
       "errors": {
-        "Recorded message 2 carries tool calls, which replay does not send yet": 1
+        "Recorded message 2 carries tool calls, which replay sends only with tool definitions or a response schema": 1
       }
     },
     "traces/crucible.jsonl": {
       "converted": 2,
       "digest": "4f17f9874099827b6adb4ccf646f1c3e13b1e27f2b04333d16b502233bfefaff",
       "errors": {
-        "Recorded message 2.parts[0] must be a text part": 1,
+        "Recorded message 2 carries tool calls, which replay sends only with tool definitions or a response schema": 1,
         "Recorded message 2.role is unsupported": 1
       }
     },
@@ -1291,7 +1291,7 @@
       "converted": 6,
       "digest": "c5174004c03e4be4cbab02c61c56c4a15a4777afc8018abda712036455d90d0d",
       "errors": {
-        "Recorded message 2 carries tool calls, which replay does not send yet": 1
+        "Recorded message 2 carries tool calls, which replay sends only with tool definitions or a response schema": 1
       }
     },
     "traces/helicone.jsonl": {
@@ -1334,7 +1334,7 @@
       "converted": 1,
       "digest": "73fbdc8329728d35be2be43b9d27a28d9d559abf9d415170d1c84944b7bc27f4",
       "errors": {
-        "Recorded message 1.parts[0] must be a text part": 1
+        "Recorded message 1 carries a tool result, which replay sends only with tool definitions or a response schema": 1
       }
     },
     "traces/otel-genai.json": {
@@ -1358,14 +1358,14 @@
       "converted": 60,
       "digest": "33624e432baf98ce91bd7dc229ef45dc45f5461d840d0cbfa6ca83a93e0efcbf",
       "errors": {
-        "Recorded message 2.parts[0] must be a text part": 60
+        "Recorded message 2 carries tool calls, which replay sends only with tool definitions or a response schema": 60
       }
     },
     "reference-cases/lookup-table-app-tools.jsonl": {
       "converted": 210,
       "digest": "2c56f41442ccbbef6b708046d860f686d4997f130be4115b5e579e8d1a7d07b7",
       "errors": {
-        "Recorded message 2 carries tool calls, which replay does not send yet": 42
+        "Recorded message 2 carries tool calls, which replay sends only with tool definitions or a response schema": 42
       }
     }
   }

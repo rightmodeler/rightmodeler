@@ -290,7 +290,7 @@ export function toWireMessages(
     }
     if (Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
       throw new Error(
-        `Recorded message ${index + 1} carries tool calls, which replay does not send yet`,
+        `Recorded message ${index + 1} carries tool calls, which replay sends only with tool definitions or a response schema`,
       );
     }
     const content = (() => {
@@ -302,6 +302,12 @@ export function toWireMessages(
       }
       return message.parts
         .map((part, partIndex) => {
+          const type = jsonObjectOf(part)?.type;
+          if (type === "tool_call" || type === "tool_call_response") {
+            throw new Error(
+              `Recorded message ${index + 1} carries ${type === "tool_call" ? "tool calls" : "a tool result"}, which replay sends only with tool definitions or a response schema`,
+            );
+          }
           if (
             typeof part !== "object" ||
             part === null ||

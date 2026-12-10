@@ -108,7 +108,7 @@ The report adds a `Tool and JSON steps (held-out half)` table for a family with 
 
 A family whose replayed steps follow the model's own earlier tool calls needs sandbox confirmation, as a step that feeds a later model step does: without `--modeb-config` it shows `recommend (unconfirmed)` (see [Mode B](modeb.md)).
 
-A recorded case is left out of the replay sample with a `recorded_messages_not_replayable` warning, which names the first reason, when its conversation has non-text parts, when it holds tool calls but its trace recorded neither tool definitions nor a response schema, or when its tool calls and tool results cannot be paired. The family's other cases replay, and a family left with too few cases abstains under the usual sample-size reasons.
+A recorded case is left out of the replay sample with a `recorded_messages_not_replayable` warning, which names the first reason, when its conversation has non-text parts, when it holds tool calls or tool results with no tool definitions or response schema to send them with, or when its tool calls and tool results cannot be paired. The family's other cases replay, and a family left with too few cases abstains under the usual sample-size reasons.
 
 These steps stay out of replay:
 
@@ -118,7 +118,7 @@ These steps stay out of replay:
 - Every step of a family with a call site that needs tools or structured output when no catalog model other than the current one declares that support (`shortlist_no_capable_candidates`). A swap has to work at every call site of the family, so none of its steps is replayed and the family abstains with `no_capable_candidates` before any spend. A catalog that publishes no supported parameters declares none; pass `--catalog-reference` (see [Catalogs without pricing or capabilities](#catalogs-without-pricing-or-capabilities)).
 - A case from a call site that sets a tool choice, when its traces come from AI SDK 7's default `OpenTelemetry` integration, which records no tool choice (see [AI SDK telemetry](#ai-sdk-telemetry)).
 
-Traces that rightmodeler 0.7.0 or earlier read kept no tool definitions or response schemas. When a run on such stored traces leaves out cases because a call site needs them, it warns `traces_read_by_earlier_version`; run `init` again with `--traces <file>` to read them.
+Traces that rightmodeler 0.7.0 or earlier read kept no tool definitions or response schemas, even when the trace recorded them. On such stored traces, `family_cases_left_out` and `recorded_messages_not_replayable` name that earlier reader instead of the trace, and a run that leaves out cases because a call site needs them warns `traces_read_by_earlier_version`; run `init` again with `--traces <file>` to read them.
 
 ## Estimate replay spend
 

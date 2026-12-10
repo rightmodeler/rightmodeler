@@ -2795,7 +2795,7 @@ function noReplayableCallSites(): ProtocolError {
     message:
       "No replayable call sites were found: every matched call site needs tools or a response schema, and no recorded case carries the tool definitions or the response schema it needs",
     remedy:
-      "Run init again with --traces <file> so the traces' tool definitions and response schemas are read, add reference cases with tools or response_format, or point --repo at a service with plain text completions, then rerun.",
+      "Run init again with --traces <file> so the traces' tool definitions and response schemas are read, add reference cases with tools or response_format, or point --repo at a service whose calls need no tools or response schema, then rerun.",
   });
 }
 
@@ -3716,6 +3716,16 @@ async function executeShortlist(
   const cases: Array<RecordedCase & { family: string }> = [];
   const sampleSizes: Record<string, number> = {};
   let leftOutForMissingFields = false;
+  // Runs an earlier reader kept carry no tool definitions or response schemas
+  // even when the trace recorded them, so no message here may blame the trace.
+  const readByEarlierVersion =
+    planned.some(
+      ({ unsendable, leftOut }) =>
+        unsendable.length > 0 || leftOut.unreplayable > 0,
+    ) && (await loadIngest(context)).reader === undefined;
+  const notRecorded = readByEarlierVersion
+    ? ", which the earlier reader did not keep"
+    : " the traces did not record";
   for (const {
     plan: familyPlan,
     caseSteps,
@@ -3738,15 +3748,15 @@ async function executeShortlist(
         [leftOut.unmatched, "matched no scanned call site"],
         [
           leftOut.unreplayableBy.tools,
-          "came from a call site that needs tools the traces did not record",
+          `came from a call site that needs tools${notRecorded}`,
         ],
         [
           leftOut.unreplayableBy.structuredOutput,
-          "came from a call site that needs a response schema the traces did not record",
+          `came from a call site that needs a response schema${notRecorded}`,
         ],
         [
           leftOut.unreplayableBy.toolChoice,
-          "came from a call site that needs a tool choice the traces did not record",
+          `came from a call site that needs a tool choice${notRecorded}`,
         ],
       ] as const;
       context.reporter.warning(
@@ -3760,7 +3770,11 @@ async function executeShortlist(
     if (unsendable.length > 0) {
       context.reporter.warning(
         "recorded_messages_not_replayable",
-        `Family ${family}: ${unsendable.length} of ${familyPlan.cases} recorded cases carry messages the replay cannot send yet and were left out of the replay sample (first: ${unsendable[0]}). Non-text parts are not replayed, nor are tool calls in a conversation whose trace recorded neither the tool definitions nor a response schema.`,
+        `Family ${family}: ${unsendable.length} of ${familyPlan.cases} recorded cases carry messages the replay cannot send and were left out of the replay sample (first: ${unsendable[0]}). ${
+          readByEarlierVersion
+            ? "Non-text parts are not replayed, nor are tool calls in traces an earlier rightmodeler read, since it kept no tool definitions or response schemas; for those, run init again with --traces <file>."
+            : "Non-text parts are not replayed, nor are tool calls in a conversation whose trace recorded neither the tool definitions nor a response schema."
+        }`,
       );
     }
     if (
@@ -3907,10 +3921,7 @@ async function executeShortlist(
     );
   }
 
-  if (
-    leftOutForMissingFields &&
-    (await loadIngest(context)).reader === undefined
-  ) {
+  if (leftOutForMissingFields && readByEarlierVersion) {
     context.reporter.warning(
       "traces_read_by_earlier_version",
       "These traces were read by an earlier rightmodeler, which kept no tool definitions or response schemas. Run init again with --traces <file> to read them.",
