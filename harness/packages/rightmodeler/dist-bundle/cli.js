@@ -33698,6 +33698,7 @@ function shortlist(stepRecords, catalog, options = {}) {
         droppedByOutputCeiling: 0,
         droppedByReleaseWindow: 0,
         ...resolvedCurrentModelId === void 0 ? {} : { resolvedCurrentModelId },
+        ...fromTraces ? { currentModelSource: "traces" } : {},
         abstention: {
           kind: "no-capable-candidates",
           message: `No model other than the current one supports ${needed}, which this call site needs, among the ${catalog.length} models the provider catalog lists. If the catalog publishes no supported parameters, pass --catalog-reference <url> naming the upstream's public model list.`

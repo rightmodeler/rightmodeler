@@ -134,4 +134,51 @@ describe("resolveStepModel (exhaustive)", () => {
       ).toEqual(["acme/tiny-1"]);
     }
   });
+
+  it("keeps the traced model on a lookup key step whatever it needs and whatever the catalog supports", () => {
+    // Exhaustive over what the step needs (nothing, tools, structured output, both) and
+    // what the catalog's other models support (both, tools only, structured output only,
+    // neither), for a lookup key whose cases ran acme/small-1.
+    const needs = [
+      [false, false],
+      [true, false],
+      [false, true],
+      [true, true],
+    ] as const;
+    const support = [
+      [true, true],
+      [true, false],
+      [false, true],
+      [false, false],
+    ] as const;
+    const kinds = new Set<string | undefined>();
+    for (const [needsTools, needsStructuredOutput] of needs) {
+      for (const [supportsTools, supportsStructuredOutput] of support) {
+        const context = `needs ${needsTools}/${needsStructuredOutput}, others support ${supportsTools}/${supportsStructuredOutput}`;
+        const limited = catalog.map((entry) =>
+          entry.id === "acme/small-1"
+            ? entry
+            : { ...entry, supportsTools, supportsStructuredOutput },
+        );
+        const withNeeds = (currentModel: string, traced?: string) => ({
+          ...step(currentModel, traced),
+          needsTools,
+          needsStructuredOutput,
+        });
+        const [withTraces] = shortlist(
+          [withNeeds("router", "acme/small-1")],
+          limited,
+        );
+        const [asTraced] = shortlist([withNeeds("acme/small-1")], limited);
+        expect(withTraces, context).toEqual({
+          ...asTraced,
+          resolvedCurrentModelId: "acme/small-1",
+          currentModelSource: "traces",
+        });
+        kinds.add(withTraces!.abstention?.kind);
+      }
+    }
+    // Both outcomes are reached: candidates, and no capable candidate.
+    expect([...kinds].sort()).toEqual(["no-capable-candidates", undefined]);
+  });
 });
