@@ -5,7 +5,7 @@ About
 
 Working toward production AI that maintains and optimizes itself, starting with validated model swaps.
 
-rightmodeler is an open-source project from ELM-OS. We think the biggest bottleneck in maintaining software is the human in the loop: not the judgment, the work.
+rightmodeler is an open-source project. We think the biggest bottleneck in maintaining software is the human in the loop: not the judgment, the work.
 
 We are solving it first for production AI systems, where a new model ships every few weeks and each one restarts the same manual job: notice it, pull real traces, build a replay, grade the outputs, write it up so it survives review, migrate, and do it again.
 
@@ -23,7 +23,7 @@ The CLI is on npm today. rightmodeler agent, the maintenance loop on a schedule,
 
 ### What is rightmodeler?
 
-An open-source project from ELM-OS, working toward production AI systems that maintain and optimize themselves. It starts with a validation framework for model swaps: the rightmodeler CLI validates swaps to cheaper or newer models on your production traces and opens each one that clears every release gate, and does not cost more, as a draft pull request that changes only model identifiers, for a person to review and merge.
+An open-source project working toward production AI systems that maintain and optimize themselves. It starts with a validation framework for model swaps: the rightmodeler CLI validates swaps to cheaper or newer models on your production traces and opens each one that clears every release gate, and does not cost more, as a draft pull request that changes only model identifiers, for a person to review and merge.
 
 ### Is it open source?
 
