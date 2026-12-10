@@ -127,7 +127,7 @@ the answer for the repository.
   plan's usage limits, and your recorded prompts go to that vendor under your plan's
   data settings.
 
-The judge must come from a vendor other than the models it grades, so a plan route
+The judge must come from a vendor other than the models it grades, so a plan `--route`
 always names its judge route too, such as `--route codex-login --judge-route
 claude-login`. A candidate on a plan route replays text steps only, because the CLI
 cannot send tool definitions or a response schema; a judge on a plan route grades every
