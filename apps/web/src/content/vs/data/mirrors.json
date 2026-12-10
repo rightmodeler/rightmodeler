@@ -73,7 +73,7 @@
       "paragraphs": [
         "Mirrors works live, inside the conversation, and measures itself against holdout groups on an outcome you choose, such as successful resolution. rightmodeler works after the fact on recorded traces and never sees a live session, by design.",
         "Mirrors works on what a model swap does not touch: a missing instruction, a vague tool description, a loose input schema, a tool result the model misreads. rightmodeler changes which model reads the context and nothing else, so a mistake that comes from what the agent sees is outside its reach.",
-        "rightmodeler replays plain-text steps. A recorded conversation that carries tool definitions or tool calls is left out of the replay sample, and a call site that needs tools or structured output is not replayed. Tool descriptions, schemas, and results, three of the things Mirrors edits, live in exactly those steps, so on a tool-heavy agent the two may work on different steps entirely.",
+        "rightmodeler replays a tool step only when its trace records the tool definitions the call was sent with, and it runs no tool: a case with tool calls or tool results and no tool definitions to send them with is left out of the replay sample, and so is a case whose call needs tools or a schema its trace does not record. Tool descriptions, schemas, and results, three of the things Mirrors edits, live in exactly those steps, so on a tool-heavy agent the two may work on different steps entirely.",
         "rightmodeler's verdicts measure agreement with the output you shipped, not ground-truth correctness, and where the evidence is thin it abstains instead of guessing."
       ]
     },

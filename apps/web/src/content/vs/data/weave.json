@@ -132,7 +132,7 @@
       "terms": [
         {
           "term": "call",
-          "def": "Weave's record of one execution of an op: its inputs, output, timing, and parent, per Weave's docs. A call that recorded a model and plain-text messages under inputs is one step rightmodeler can replay; a call whose conversation carries tool calls, tool definitions, or non-text parts is left out of the replay sample."
+          "def": "Weave's record of one execution of an op: its inputs, output, timing, and parent, per Weave's docs. A call that recorded a model and messages under inputs is one step rightmodeler can replay, with the tools, tool_choice and response_format recorded there; a call with non-text parts, or with tool calls or tool results and no tool definitions to send them with, is left out of the replay sample."
         },
         {
           "term": "trace",

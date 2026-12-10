@@ -92,7 +92,7 @@
         {
           "scenario": "You are building a contract-review agent that uses tools and hands in documents, nothing has shipped yet, and you need to pick a model.",
           "winner": "theirs",
-          "why": "With no production traffic there are no traces to replay, and rightmodeler replays plain-text steps only. Optima can start from a description and a few example contracts: its build agent drafts tasks and rubrics with you, agentic tasks run each model with tools in a sandbox and grade the deliverables, and every result shows cost and time per task."
+          "why": "With no production traffic there are no traces to replay, and rightmodeler replays recorded steps one at a time and runs no tool. Optima can start from a description and a few example contracts: its build agent drafts tasks and rubrics with you, agentic tasks run each model with tools in a sandbox and grade the deliverables, and every result shows cost and time per task."
         },
         {
           "scenario": "Your agent has run in production on a frontier model for months, and you want each step that can hold a cheaper model changed in code, as a diff your team reviews.",
@@ -125,7 +125,7 @@
       "type": "prose",
       "heading": "The honest part",
       "paragraphs": [
-        "Optima grades work rightmodeler does not replay. Its agentic tasks run models with tools in a sandbox and score the files they hand in, and its interaction tasks simulate whole conversations with different kinds of users. rightmodeler resends each recorded conversation as text: a conversation that carries tool definitions or tool calls is left out of the replay sample, and a call site that needs tools or structured output ends with no verdict.",
+        "Optima grades work rightmodeler does not replay. Its agentic tasks run models with tools in a sandbox and score the files they hand in, and its interaction tasks simulate whole conversations with different kinds of users. rightmodeler replays each recorded step on its own and runs no tool: it grades the model's next move at that step, sent with the tool definitions and the response schema the trace recorded, and leaves out a case whose trace does not record what its call needs.",
         "Optima works before you have traffic. Describe the work and attach a few examples, and its build agent drafts the tasks and rubrics with you. rightmodeler needs recorded traces and has nothing to say about a step that has not run.",
         "Optima looks across the field, so it can tell you when a stronger model is worth paying for. rightmodeler only tests models your configured provider lists, by default only ones cheaper than what a step runs today; one that costs more, named with --candidate or admitted with --include-newer, is report only and never becomes a pull request.",
         "Optima's grading handles tasks with no single right answer: a judge panel you calibrate compares two responses head to head. rightmodeler's reference is the output you shipped, so its verdicts measure agreement with that output, not ground-truth correctness."
