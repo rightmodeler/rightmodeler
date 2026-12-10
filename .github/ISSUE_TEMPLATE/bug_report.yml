@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Thanks for the report. If this is a security issue, stop here and follow
-        [SECURITY.md](https://github.com/elm-os/rightmodeler/blob/main/.github/SECURITY.md) instead.
+        [SECURITY.md](https://github.com/rightmodeler/rightmodeler/blob/main/.github/SECURITY.md) instead.
 
   - type: textarea
     id: what-happened
@@ -22,7 +22,7 @@ body:
       label: Steps to reproduce
       description: The commands you ran, in order.
       placeholder: |
-        1. npx skills add elm-os/rightmodeler --skill rightmodeler
+        1. npx skills add rightmodeler/rightmodeler --skill rightmodeler
         2. Invoked rightmodeler in ...
         3. ...
     validations:

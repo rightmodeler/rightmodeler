@@ -7732,7 +7732,7 @@
         "slug": "js-ai-sdk-generate-text",
         "traceKey": "triage-ticket",
         "currentModel": null,
-        "capabilityRequirements": ["tools"]
+        "capabilityRequirements": ["tools", "tool_choice"]
       }
     ],
     "reconcileRecords": [
@@ -10068,7 +10068,7 @@
         "slug": "js-ai-sdk-generate-text",
         "traceKey": "triage-ticket",
         "currentModel": null,
-        "capabilityRequirements": ["tools"]
+        "capabilityRequirements": ["tools", "tool_choice"]
       }
     ],
     "reconcileRecords": [

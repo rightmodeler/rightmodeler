@@ -17,7 +17,7 @@ export const metadata: Metadata = pageMetadata({
 const FAQ: FaqItem[] = [
   {
     q: "What is rightmodeler?",
-    a: "An open-source project from ELM-OS, working toward production AI systems that maintain and optimize themselves. It starts with a validation framework for model swaps: the rightmodeler CLI validates swaps to cheaper or newer models on your production traces and opens each one that clears every release gate, and does not cost more, as a draft pull request that changes only model identifiers, for a person to review and merge.",
+    a: "An open-source project working toward production AI systems that maintain and optimize themselves. It starts with a validation framework for model swaps: the rightmodeler CLI validates swaps to cheaper or newer models on your production traces and opens each one that clears every release gate, and does not cost more, as a draft pull request that changes only model identifiers, for a person to review and merge.",
   },
   {
     q: "Is it open source?",
@@ -46,9 +46,9 @@ export default function AboutPage() {
       <section className="bg-parchment-white">
         <div className="mx-auto max-w-2xl space-y-6 px-6 py-16 sm:px-8 sm:py-20">
           <p className="text-subheading text-driftwood">
-            rightmodeler is an open-source project from ELM-OS. We think the
-            biggest bottleneck in maintaining software is the human in the loop:
-            not the judgment, the work.
+            rightmodeler is an open-source project. We think the biggest
+            bottleneck in maintaining software is the human in the loop: not the
+            judgment, the work.
           </p>
           <p className="text-body text-driftwood">
             We are solving it first for production AI systems, where a new model

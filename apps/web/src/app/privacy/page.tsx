@@ -41,9 +41,9 @@ export default function PrivacyPage() {
 
           <H2>Who we are</H2>
           <P>
-            rightmodeler is an ELM-OS project (referred to here as rightmodeler,
-            we, or us). We operate this website at www.rightmodeler.com.
-            Questions about this policy reach us at{" "}
+            rightmodeler is an open-source project (referred to here as
+            rightmodeler, we, or us). We operate this website at
+            www.rightmodeler.com. Questions about this policy reach us at{" "}
             <A href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</A>.
           </P>
 

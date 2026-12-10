@@ -6,7 +6,7 @@
   "homepage": "https://www.rightmodeler.com",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/elm-os/rightmodeler.git"
+    "url": "git+https://github.com/rightmodeler/rightmodeler.git"
   },
   "keywords": [
     "ai-agents",

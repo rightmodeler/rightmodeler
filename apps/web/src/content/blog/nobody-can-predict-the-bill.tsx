@@ -216,7 +216,10 @@ export function Body() {
 
       <P>
         That is the work rightmodeler takes out of the loop, not the judgment.
-        The <A href="https://github.com/elm-os/rightmodeler">open-source CLI</A>{" "}
+        The{" "}
+        <A href="https://github.com/rightmodeler/rightmodeler">
+          open-source CLI
+        </A>{" "}
         runs on your machine or in CI, never in your request path, and starts
         with npx rightmodeler init. A swap that clears every release gate
         becomes a draft pull request that changes only model identifiers, with
@@ -290,7 +293,7 @@ That is why a swap counts only when the statistical lower bound on agreement, no
 
 The practical version of this paper is smaller than the paper. Stop reading a model's list price as its cost to you, because in agentic work the bill is dominated by re-reading context that no pricing table shows. Stop assigning models to steps by how hard those steps look, because that instinct has now been measured and it is weak. Measure the steps you actually run, on the traces you already have, and let the evidence make the case.
 
-That is the work rightmodeler takes out of the loop, not the judgment. The [open-source CLI](https://github.com/elm-os/rightmodeler) runs on your machine or in CI, never in your request path, and starts with npx rightmodeler init. A swap that clears every release gate becomes a draft pull request that changes only model identifiers, with the evidence attached. Today, the final yes stays yours.
+That is the work rightmodeler takes out of the loop, not the judgment. The [open-source CLI](https://github.com/rightmodeler/rightmodeler) runs on your machine or in CI, never in your request path, and starts with npx rightmodeler init. A swap that clears every release gate becomes a draft pull request that changes only model identifiers, with the evidence attached. Today, the final yes stays yours.
 
 For the downstream version of this problem, an invoice that arrives as a single number with no line items, we wrote about that in [the bill nobody can read](https://www.rightmodeler.com/blog/the-bill-nobody-can-read). For our case that the human work in the loop is the bottleneck in maintaining production AI, read [the job nobody can staff](https://www.rightmodeler.com/blog/the-job-nobody-can-staff). And read the paper. It is careful work, honest about its own limits, and worth the hour.
 `;

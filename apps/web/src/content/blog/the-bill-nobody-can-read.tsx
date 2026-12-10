@@ -118,7 +118,7 @@ export function Body() {
 
       <P>
         That loop does not need Crucible. You can{" "}
-        <A href="https://github.com/elm-os/rightmodeler">
+        <A href="https://github.com/rightmodeler/rightmodeler">
           run it by hand today
         </A>{" "}
         with the rightmodeler CLI, on the traces you already have, and{" "}
@@ -151,8 +151,8 @@ export function Body() {
 
       <P>
         Crucible is open source. Get it{" "}
-        <A href="https://github.com/elm-os/crucible">on GitHub</A>, or read more
-        on <A href="/crucible">the Crucible page</A>.
+        <A href="https://github.com/rightmodeler/crucible">on GitHub</A>, or
+        read more on <A href="/crucible">the Crucible page</A>.
       </P>
     </Prose>
   );
@@ -187,11 +187,11 @@ None of this is exotic. It is the ordinary decency we already extend to database
 
 And what it records does not stop at a chart. Your coding agents can ask Crucible about their own runs over MCP, and rightmodeler feeds Crucible traces into its validation loop: replay the steps behind the bill to validate cheaper or newer models, grade every answer against the output you accepted, and report the evidence, the sample size, and every abstention.
 
-That loop does not need Crucible. You can [run it by hand today](https://github.com/elm-os/rightmodeler) with the rightmodeler CLI, on the traces you already have, and [the self-hosted agent](https://www.rightmodeler.com/agent) already runs the maintenance loop on a schedule: it rechecks the catalog weekly for cheaper new or repriced models and, on your word, replays them. Either way, a swap that clears every gate becomes a draft pull request that changes only model identifiers, for a person to review and merge.
+That loop does not need Crucible. You can [run it by hand today](https://github.com/rightmodeler/rightmodeler) with the rightmodeler CLI, on the traces you already have, and [the self-hosted agent](https://www.rightmodeler.com/agent) already runs the maintenance loop on a schedule: it rechecks the catalog weekly for cheaper new or repriced models and, on your word, replays them. Either way, a swap that clears every gate becomes a draft pull request that changes only model identifiers, for a person to review and merge.
 
 Seeing is the foundation, because you cannot maintain what you cannot see. But seeing is not the bottleneck, and neither is the decision: with the evidence in hand, an engineer makes the call in minutes. What takes days is the work before it: pulling real traces, building a replay, grading the outputs, writing it up so it survives review, migrating, and doing it all again when the next model ships. We think that work is the biggest bottleneck in maintaining software. rightmodeler takes it out of the loop, not the judgment, starting with swaps to cheaper or newer models. Today, the final yes stays yours.
 
 What happens when a brand-new model ships on a Tuesday, and why that should end as a pull request in your repo, is [part two](https://www.rightmodeler.com/blog/the-tuesday-problem). Why the work in the loop belongs to software, and why rightmodeler starts by validating model swaps, is [part three](https://www.rightmodeler.com/blog/the-job-nobody-can-staff).
 
-Crucible is open source. Get it [on GitHub](https://github.com/elm-os/crucible), or read more on [the Crucible page](https://www.rightmodeler.com/crucible).
+Crucible is open source. Get it [on GitHub](https://github.com/rightmodeler/crucible), or read more on [the Crucible page](https://www.rightmodeler.com/crucible).
 `;

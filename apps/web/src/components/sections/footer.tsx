@@ -105,7 +105,7 @@ export function Footer() {
             </a>
           </nav>
           <p className="font-mono text-caption text-fog">
-            rightmodeler · © 2026 rightmodeler · an ELM-OS project
+            rightmodeler · © 2026 rightmodeler
           </p>
         </Reveal>
       </div>

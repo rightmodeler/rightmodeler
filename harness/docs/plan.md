@@ -15,7 +15,7 @@ could not reach each other in production.
 - `skills/rightmodeler/scripts/` (6,777 LOC, retired in Phase E) was what users installed.
 - `apps/pipeline/` (3,167 LOC plus 2,138 LOC of tests, retired in Phase E) owned the evaluator families, scorecards,
   release gates, remediation lifecycle, and corpus versioning.
-- `npx skills add elm-os/rightmodeler` shipped only the first, while `workflow.py` required the
+- `npx skills add rightmodeler/rightmodeler` shipped only the first, while `workflow.py` required the
   second to exist on disk.
 
 Engine 2 is therefore unreachable for every external user. That is a distribution bug, and it

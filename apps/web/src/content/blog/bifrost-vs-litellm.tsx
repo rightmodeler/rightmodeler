@@ -124,7 +124,7 @@ export function Body() {
         lists every configured provider&rsquo;s models as provider/model ids,
         with room in its schema for pricing, context_length and
         supported_parameters. How much is filled depends on the provider. In{" "}
-        <A href="https://github.com/elm-os/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/fixtures/catalogs/bifrost-models.json">
+        <A href="https://github.com/rightmodeler/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/fixtures/catalogs/bifrost-models.json">
           a /v1/models answer we captured from Bifrost v2.2.1
         </A>
         , OpenRouter as a native provider came back priced, with its supported
@@ -349,11 +349,11 @@ export function Body() {
         maximhq/bifrost:v2.2.1 image, a client block that left the flags out had
         the compat plugin drop response_format from a request and still answer
         200, reporting the drop under dropped_compat_plugin_params in{" "}
-        <A href="https://github.com/elm-os/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/fixtures/gateways/bifrost/compat-drop.json">
+        <A href="https://github.com/rightmodeler/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/fixtures/gateways/bifrost/compat-drop.json">
           the response we captured
         </A>
         . Writing every flag as false, as{" "}
-        <A href="https://github.com/elm-os/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/fixtures/gateway-acceptance/bifrost/config.json">
+        <A href="https://github.com/rightmodeler/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/fixtures/gateway-acceptance/bifrost/config.json">
           this replay-safe config.json
         </A>{" "}
         does, settles the question.
@@ -423,7 +423,7 @@ export function Body() {
       <P>
         rightmodeler&rsquo;s Bifrost support is verified on the open-source
         transports/v2.2.1 release:{" "}
-        <A href="https://github.com/elm-os/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/packages/rightmodeler/src/gateway-bifrost.live.test.ts">
+        <A href="https://github.com/rightmodeler/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/packages/rightmodeler/src/gateway-bifrost.live.test.ts">
           a live acceptance test
         </A>{" "}
         pins the image maximhq/bifrost:v2.2.1 at digest{" "}
@@ -440,7 +440,7 @@ export function Body() {
           <span className="whitespace-nowrap">vercel/amazon/nova-micro</span>{" "}
           comes back naming{" "}
           <span className="whitespace-nowrap">amazon/nova-micro</span>, as{" "}
-          <A href="https://github.com/elm-os/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/fixtures/gateways/bifrost/chat.json">
+          <A href="https://github.com/rightmodeler/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/fixtures/gateways/bifrost/chat.json">
             this captured response
           </A>{" "}
           shows. rightmodeler reads a dropped gateway prefix as the requested
@@ -509,7 +509,7 @@ export function Body() {
           strictly cheaper than the current model. Prices come from the catalog,
           or from LiteLLM&rsquo;s GET /model/info on the same host when the
           catalog carries none. Hermetic stub test: in{" "}
-          <A href="https://github.com/elm-os/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/packages/replay/src/index.test.ts#L608-L670">
+          <A href="https://github.com/rightmodeler/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/packages/replay/src/index.test.ts#L608-L670">
             index.test.ts
           </A>
           , a stubbed /model/info response fills an unpriced catalog, and a
@@ -643,7 +643,7 @@ Bifrost starts with zero configuration: npx -y @maximhq/bifrost, or the maximhq/
 
 A gateway's model list is where a cost comparison starts or stalls. For each model you need a per-token price, a context window, and whether it supports what the step sends, such as tools or structured output. The two gateways keep that information in different places.
 
-[Bifrost's GET /v1/models](https://docs.getbifrost.ai/api-reference/models/list-available-models) lists every configured provider's models as provider/model ids, with room in its schema for pricing, context_length and supported_parameters. How much is filled depends on the provider. In [a /v1/models answer we captured from Bifrost v2.2.1](https://github.com/elm-os/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/fixtures/catalogs/bifrost-models.json), OpenRouter as a native provider came back priced, with its supported parameters, while Vercel AI Gateway as an OpenAI-typed custom provider came back with ids, context lengths and owners only, and one created date shared by every model. Bifrost's own cost figures use a pricing sheet downloaded from [Maxim's datasheet](https://docs.getbifrost.ai/architecture/framework/model-catalog) at startup and, with a config store, re-synced every 24 hours.
+[Bifrost's GET /v1/models](https://docs.getbifrost.ai/api-reference/models/list-available-models) lists every configured provider's models as provider/model ids, with room in its schema for pricing, context_length and supported_parameters. How much is filled depends on the provider. In [a /v1/models answer we captured from Bifrost v2.2.1](https://github.com/rightmodeler/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/fixtures/catalogs/bifrost-models.json), OpenRouter as a native provider came back priced, with its supported parameters, while Vercel AI Gateway as an OpenAI-typed custom provider came back with ids, context lengths and owners only, and one created date shared by every model. Bifrost's own cost figures use a pricing sheet downloaded from [Maxim's datasheet](https://docs.getbifrost.ai/architecture/framework/model-catalog) at startup and, with a config store, re-synced every 24 hours.
 
 [LiteLLM's GET /v1/models](https://docs.litellm.ai/docs/proxy/model_discovery) answers in the plain OpenAI shape, id, object, created and owned_by, with no prices or context windows. Those live on [GET /model/info](https://docs.litellm.ai/docs/proxy/model_management), which returns each deployment with its mapped cost and context data. The prices come from LiteLLM's model cost map, which [each process fetches from GitHub at startup](https://docs.litellm.ai/docs/proxy/sync_models_github); GET /model/cost_map/source reports the loaded revision, and a deployment's model_info can override it. Names added with model_group_alias are listed on /v1/models too.
 
@@ -688,7 +688,7 @@ Here both gateways earn their keep in production, and here an evaluation can qui
 - **Caching** is [cache: True under litellm_settings](https://docs.litellm.ai/docs/proxy/caching), Redis by default, exact-match or semantic. A cached response carries an x-litellm-cache-key header.
 - **Unsupported parameters** [raise an error by default](https://docs.litellm.ai/docs/completion/drop_params); drop_params: true drops them instead.
 
-One detail is worth checking by hand on Bifrost. Its [client reference](https://docs.getbifrost.ai/deployment-guides/config-json/client) lists every compat flag as false by default. On the maximhq/bifrost:v2.2.1 image, a client block that left the flags out had the compat plugin drop response_format from a request and still answer 200, reporting the drop under dropped_compat_plugin_params in [the response we captured](https://github.com/elm-os/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/fixtures/gateways/bifrost/compat-drop.json). Writing every flag as false, as [this replay-safe config.json](https://github.com/elm-os/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/fixtures/gateway-acceptance/bifrost/config.json) does, settles the question.
+One detail is worth checking by hand on Bifrost. Its [client reference](https://docs.getbifrost.ai/deployment-guides/config-json/client) lists every compat flag as false by default. On the maximhq/bifrost:v2.2.1 image, a client block that left the flags out had the compat plugin drop response_format from a request and still answer 200, reporting the drop under dropped_compat_plugin_params in [the response we captured](https://github.com/rightmodeler/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/fixtures/gateways/bifrost/compat-drop.json). Writing every flag as false, as [this replay-safe config.json](https://github.com/rightmodeler/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/fixtures/gateway-acceptance/bifrost/config.json) does, settles the question.
 
 ### What to check
 
@@ -707,9 +707,9 @@ It replays through any OpenAI-compatible base URL and checks every response befo
 
 ### Through Bifrost
 
-rightmodeler's Bifrost support is verified on the open-source transports/v2.2.1 release: [a live acceptance test](https://github.com/elm-os/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/packages/rightmodeler/src/gateway-bifrost.live.test.ts) pins the image maximhq/bifrost:v2.2.1 at digest sha256:a8942692af7b4b89196cd8fc33653b7353488dfd58b24078fe793b8574a8084b and runs it end to end, with Bifrost forwarding to Vercel AI Gateway as an OpenAI-typed custom provider. A replay through it returns:
+rightmodeler's Bifrost support is verified on the open-source transports/v2.2.1 release: [a live acceptance test](https://github.com/rightmodeler/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/packages/rightmodeler/src/gateway-bifrost.live.test.ts) pins the image maximhq/bifrost:v2.2.1 at digest sha256:a8942692af7b4b89196cd8fc33653b7353488dfd58b24078fe793b8574a8084b and runs it end to end, with Bifrost forwarding to Vercel AI Gateway as an OpenAI-typed custom provider. A replay through it returns:
 
-- **Served model.** The upstream id, with Bifrost's provider prefix dropped: a call to vercel/amazon/nova-micro comes back naming amazon/nova-micro, as [this captured response](https://github.com/elm-os/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/fixtures/gateways/bifrost/chat.json) shows. rightmodeler reads a dropped gateway prefix as the requested model.
+- **Served model.** The upstream id, with Bifrost's provider prefix dropped: a call to vercel/amazon/nova-micro comes back naming amazon/nova-micro, as [this captured response](https://github.com/rightmodeler/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/fixtures/gateways/bifrost/chat.json) shows. rightmodeler reads a dropped gateway prefix as the requested model.
 - **Cost.** The upstream's billed cost in usage.cost.total_cost, which rightmodeler records as billed rather than estimated.
 - **Request changes.** A response reporting dropped parameters or a converted request is left out, so a candidate is never graded on a request it did not see.
 - **Cache.** The documented replay command passes x-bf-cache-no-store: true with --header, so no replay is written to the cache, and a hit still reported in cache_debug is left out.
@@ -722,7 +722,7 @@ Bifrost is also a trace source. rightmodeler reads its log export, one GET /api/
 
 A LiteLLM proxy is a supported replay route: point --base-url at the proxy's /v1 root and --api-key-env at the variable holding a virtual key, and the replays and the judge run through the gateway you already operate, on your own keys and budgets. The [LiteLLM setup guide](https://www.rightmodeler.com/integrations/litellm) has the commands. The checklist here is about making the proxy's answers mean what they say.
 
-- **Catalog.** rightmodeler shortlists a candidate only when it has a per-token price, a context window at least as large as the step's observed tokens, and support for what the step sends, and, unless --include-newer admits a newer model at any price, is strictly cheaper than the current model. Prices come from the catalog, or from LiteLLM's GET /model/info on the same host when the catalog carries none. Hermetic stub test: in [index.test.ts](https://github.com/elm-os/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/packages/replay/src/index.test.ts#L608-L670), a stubbed /model/info response fills an unpriced catalog, and a failed request leaves it unpriced with a catalog_pricing_unavailable warning. Context windows and capability flags come from the catalog too, and LiteLLM's /v1/models lists ids only, so pass --catalog-reference with the upstream's public model list and name each replay group by its upstream id, such as openai/gpt-4o-mini, so the entries join.
+- **Catalog.** rightmodeler shortlists a candidate only when it has a per-token price, a context window at least as large as the step's observed tokens, and support for what the step sends, and, unless --include-newer admits a newer model at any price, is strictly cheaper than the current model. Prices come from the catalog, or from LiteLLM's GET /model/info on the same host when the catalog carries none. Hermetic stub test: in [index.test.ts](https://github.com/rightmodeler/rightmodeler/blob/27e877e1bed77a6fcf6e8ae8a879ba995dfb0355/harness/packages/replay/src/index.test.ts#L608-L670), a stubbed /model/info response fills an unpriced catalog, and a failed request leaves it unpriced with a catalog_pricing_unavailable warning. Context windows and capability flags come from the catalog too, and LiteLLM's /v1/models lists ids only, so pass --catalog-reference with the upstream's public model list and name each replay group by its upstream id, such as openai/gpt-4o-mini, so the entries join.
 - **Served model.** rightmodeler checks the model a response body names. [LiteLLM's response-header docs](https://docs.litellm.ai/docs/proxy/response_headers) say the body model is often restamped to the name the client called, with the deployment that answered in x-litellm-model-id and fallbacks counted in x-litellm-attempted-fallbacks. Give each replay model a group of its own with a single deployment, no fallbacks and no alias, and the name in the body is the model that answered.
 - **Cost.** LiteLLM reports its calculated cost for each call in the x-litellm-response-cost header. rightmodeler takes a billed cost from the response body when one is there; otherwise it prices the call from catalog prices and token counts and labels the figure an estimate in its ledger.
 - **Request changes and cache.** Leave drop_params and caching off for replay groups, so an unsupported parameter fails loudly instead of disappearing and every answer is a fresh call to the candidate.

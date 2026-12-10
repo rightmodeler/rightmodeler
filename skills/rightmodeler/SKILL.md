@@ -416,11 +416,14 @@ event with its `code` and `message`; on a plan route these include `plan_route_k
 `plan_route_cases_left_out`. Any command can add `skill_outdated` when an installed copy of
 this skill is older than the CLI. Candidate selection can add `release_window_skipped`,
 `shortlist_no_recent_candidates`, `shortlist_candidate_left_out`,
-`shortlist_no_capable_candidates`, `newer_release_date_unknown`, and `report_only_candidate`.
-Planning can add `family_cases_left_out` and `recorded_messages_not_replayable`, which say how
-many cases were left out of the replay sample and why, and `traces_read_by_earlier_version`, which
-means the stored traces were read before rightmodeler kept tool definitions and response schemas:
-offer to run `init` again with the same `--traces`.
+`shortlist_no_capable_candidates`, `newer_release_date_unknown`, `report_only_candidate`, and
+`scanned_model_not_in_catalog` (the model written in the code is not in the catalog, so the model
+the recorded cases ran is used, and `apply` will not edit that call). Planning can add
+`family_cases_left_out` and `recorded_messages_not_replayable`, which say how many cases were left
+out of the replay sample and why; `traces_read_by_earlier_version`, which means the stored traces
+were read before rightmodeler kept tool definitions and response schemas: offer to run `init` again
+with the same `--traces`; and `caller_key_binding` for each call site that takes its functionId
+from the caller and has families replayed on it.
 
 Replay sends each recorded step on its own: the conversation up to that step, with the tool
 definitions and the response schema the trace recorded. The candidate's next move (text, tool calls
@@ -429,7 +432,10 @@ with such steps, relay the report's `Tool and JSON steps (held-out half)` table:
 answers judged equivalent, judged not equivalent, invalid output (failed without a judge call), and
 no answer within the limit. Never say that replay ran the user's tools or validated the whole
 agent; only sandbox confirmation runs the app. A family whose steps follow the model's own earlier
-tool calls shows `recommend (unconfirmed)` until `confirm` runs with `--modeb-config`.
+tool calls shows `recommend (unconfirmed)` until `confirm` runs with `--modeb-config`. When such a
+family is replayed on a call site that takes its functionId from the caller, sandbox confirmation
+cannot target it: the family stays `recommend (unconfirmed)`, and the blocker says to give each
+call its own literal functionId.
 
 A family shown as `recommend (report only)` cleared every release gate with a candidate whose
 list price is above the recorded model's. Present it as validated but not applied: name the
