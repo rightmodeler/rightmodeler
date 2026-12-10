@@ -4,6 +4,7 @@ import {
   jsonValue,
   optionalString,
   optionalUsage,
+  requestFields,
   requiredString,
   sampleRecords,
 } from "./shared.js";
@@ -92,6 +93,11 @@ export const langfuseAdapter = createRowAdapter({
         format,
       ),
       ...(stepUsage === undefined ? {} : { usage: stepUsage }),
+      ...requestFields({
+        tools: [record.tool_definitions, inputObject?.tools],
+        toolChoice: inputObject?.tool_choice,
+        responseFormat: inputObject?.response_format,
+      }),
       trajectoryId:
         optionalString(record.session_id) ??
         requiredString(

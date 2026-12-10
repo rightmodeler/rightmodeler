@@ -28,7 +28,58 @@
       },
       "family": "support",
       "trajectoryId": "trace-support-01",
-      "timestamp": "2026-08-12T12:00:00Z"
+      "timestamp": "2026-08-12T12:00:00Z",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "lookup_order",
+            "description": "Look up an order.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "order_id": {
+                  "type": "string"
+                }
+              },
+              "required": ["order_id"]
+            }
+          }
+        }
+      ],
+      "toolChoice": "auto"
+    },
+    {
+      "stepIndex": 1,
+      "model": "acme/large-1",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Which city does ORD-104 ship to?"
+        }
+      ],
+      "output": {
+        "role": "assistant",
+        "content": "{\"city\":\"Lisbon\"}"
+      },
+      "family": "support",
+      "trajectoryId": "trace-support-01",
+      "responseFormat": {
+        "type": "json_schema",
+        "json_schema": {
+          "name": "shipping_city",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": ["city"]
+          },
+          "strict": true
+        }
+      }
     }
   ]
 }

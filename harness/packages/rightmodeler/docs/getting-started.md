@@ -1,6 +1,6 @@
 # Getting started
 
-rightmodeler validates swaps to cheaper or newer models on recorded model calls. It replays the recorded steps on cheaper or newer candidate models, has a judge from a different vendor, or your own evaluator, grade every answer against the output you accepted, and writes a report with a verdict for each family. Recorded cases whose conversation carries tool calls, tool definitions or non-text parts are left out of the replay sample (see [Run the complete pipeline](#run-the-complete-pipeline)). A swap that clears every release gate and does not cost more can become a draft pull request that changes only model identifiers, as the [GitHub guide](github.md) describes. Published on npm as `rightmodeler`.
+rightmodeler validates swaps to cheaper or newer models on recorded model calls. It replays the recorded steps on cheaper or newer candidate models, has a judge from a different vendor, or your own evaluator, grade every answer against the output you accepted, and writes a report with a verdict for each family. Each recorded step is replayed on its own, with the tool definitions and the response schema its trace recorded, and no tool is run; cases with non-text parts, and cases whose trace does not record what the call needs, are left out of the replay sample (see [Run the complete pipeline](#run-the-complete-pipeline)). A swap that clears every release gate and does not cost more can become a draft pull request that changes only model identifiers, as the [GitHub guide](github.md) describes. Published on npm as `rightmodeler`.
 
 ## Requirements
 
@@ -68,7 +68,14 @@ The AI SDK emits telemetry in two dialects, and rightmodeler reads both:
 
 `registerTelemetry` comes from `ai`; `LegacyOpenTelemetry` and `OpenTelemetry` come from `@ai-sdk/otel`. Register only one of them: an export that holds both dialects is ambiguous. Keep `recordInputs` and `recordOutputs` on, which is the default, because a model call without its prompt or output cannot become a corpus case. If your app turns them off on purpose, write reference cases instead (`npx rightmodeler docs reference-cases`). Set a string-literal `functionId` on every call (`telemetry: { functionId: "summarize" }` in AI SDK 7, `experimental_telemetry: { isEnabled: true, functionId: "summarize" }` before it); it becomes the call's family.
 
-The scanner records that `functionId` on the call site, and a family binds to exactly the call sites whose `functionId` equals its name: its evidence and any swap stay on those call sites, and no other family borrows them. Two call sites that do the same job may share one `functionId`. A family bound to a single call site can still be recommended. The `functionId` must be a quoted string literal in the call for this. A call that takes it from its caller (a variable, a property, the shorthand `{ functionId }`, or a template literal with a substitution) is read another way, described below. A template literal without a substitution, or a telemetry object held in a variable, is not read, and the call site then binds by model id only. Replay cannot run a call site that needs tools or structured output: its cases are left out of the family's replay sample with a `family_cases_left_out` warning, and a family whose traced cases all come from such call sites abstains with `bound_call_sites_not_replayable` before any spend.
+What each dialect records about a call's request decides which steps can be replayed:
+
+- Tool definitions: both dialects record them.
+- Tool choice: the `ai.*` dialect records it. The GenAI dialect records it only when the integration is built with `new OpenTelemetry({ toolChoice: true })`.
+- The schema of a `generateObject` or `streamObject` call: the `ai.*` dialect records it. The GenAI dialect records it only with `new OpenTelemetry({ schema: true })`.
+- The schema of a `generateText` call with `output: Output.object(...)`: neither dialect records it, so such a call site needs reference cases (`npx rightmodeler docs reference-cases`).
+
+The scanner records that `functionId` on the call site, and a family binds to exactly the call sites whose `functionId` equals its name: its evidence and any swap stay on those call sites, and no other family borrows them. Two call sites that do the same job may share one `functionId`. A family bound to a single call site can still be recommended. The `functionId` must be a quoted string literal in the call for this. A call that takes it from its caller (a variable, a property, the shorthand `{ functionId }`, or a template literal with a substitution) is read another way, described below. A template literal without a substitution, or a telemetry object held in a variable, is not read, and the call site then binds by model id only. A call site that offers tools, sets a tool choice or asks for structured output is replayed with what its traces recorded. A case whose trace does not record the tool definitions, the tool choice or the response schema that the call site needs is left out of the family's replay sample with a `family_cases_left_out` warning that names what was missing, and a family whose traced cases are all left out this way abstains with `bound_call_sites_not_replayable` before any spend.
 
 When every model call goes through one helper of yours that passes on the `functionId` from its caller, as in `telemetry: { functionId: options.name }`, that call serves every traced family that no literal `functionId` claims and whose traces reach that call or no call site at all. Each such family gets a step of its own at the call, is replayed there on its own cases and gets its own verdict; a family whose traces matched no call site is given the call too. Planning warns with `caller_key_binding` once per such call, the report lists it under `Call sites that take their functionId from the caller`, and each `estimate` entry for such a step names its `family` and `binding: caller_key`. `apply` never edits the call, because a model change there applies to every family it serves: it refuses with `shared_call_site` when the call writes the model itself as a literal, and with `model_outside_call` otherwise, for example when the model comes from the caller too. A helper around another SDK stays one call site whose families abstain with `ambiguous_call_site_binding`; give each family its own call site. The limits, such as a family that shares the helper with a family of two or more call sites of its own, are listed in `npx rightmodeler docs reference-cases`.
 
@@ -89,7 +96,29 @@ npx rightmodeler init --traces /path/to/traces.json --base-url https://provider.
 `--api-key-env <name>` to use a different exported variable. The CLI does not ask
 for a secret value.
 
-Replay resends each recorded conversation as text. A recorded case whose conversation contains tool calls, non-text parts, or tool definitions is left out of the replay sample with a `recorded_messages_not_replayable` warning; the family's other cases replay, and a family left with too few cases abstains under the usual sample-size reasons.
+Replay sends each recorded step on its own: the conversation up to that step, including earlier tool calls and tool results, with the tool definitions, the tool choice and the response format the trace recorded for that step. No tool is run. A text step is sent as its text conversation, with an output limit of 256 tokens. For a step that offers tools, the candidate model receives the recorded tool definitions and the earlier tool calls and tool results of that conversation. The judge receives the two answers and the tool definitions.
+
+The candidate's next move (text, tool calls or a JSON object) is compared with the one you accepted:
+
+1. An answer that calls a tool the step did not offer, whose tool call arguments do not parse or break the tool's schema, or whose JSON breaks the response schema, fails without a judge call. The check is skipped when the recorded answer fails it too.
+2. Every other answer goes to the judge, in both orders, with the same judge prompt as a text answer. Each tool call is shown as one line, `tool call: <name> <arguments as JSON>`, sorted so that the order of parallel calls does not matter, with any text after it; call ids are never compared. A JSON answer is shown as canonical JSON. An answer identical to the recorded one is judged too.
+3. An answer cut off at the output limit on a tool or JSON step (finish reason `length`) counts as no answer: it counts against availability and is not judged. The output limit of such a step is twice the recorded output tokens plus 64, and at least 256.
+
+The report adds a `Tool and JSON steps (held-out half)` table for a family with such steps: per candidate, how many answers were judged equivalent, judged not equivalent, invalid output, and no answer within the limit.
+
+A family whose replayed steps follow the model's own earlier tool calls needs sandbox confirmation, as a step that feeds a later model step does: without `--modeb-config` it shows `recommend (unconfirmed)` (see [Mode B](modeb.md)).
+
+A recorded case is left out of the replay sample with a `recorded_messages_not_replayable` warning, which names the first reason, when its conversation has non-text parts, when it holds tool calls or tool results with no tool definitions or response schema to send them with, or when its tool calls and tool results cannot be paired. The family's other cases replay, and a family left with too few cases abstains under the usual sample-size reasons.
+
+These steps stay out of replay:
+
+- A case whose conversation has images, files or other non-text parts.
+- A tool or JSON case on a plan route (`--route claude-login` or `codex-login`), which sends text steps only (see `rightmodeler docs model-routes`).
+- A step of a Codex or Claude Code session that carries tool calls or tool results: those sessions record no tool definitions.
+- Every step of a family with a call site that needs tools or structured output when no catalog model other than the current one declares that support (`shortlist_no_capable_candidates`). A swap has to work at every call site of the family, so none of its steps is replayed and the family abstains with `no_capable_candidates` before any spend. A catalog that publishes no supported parameters declares none; pass `--catalog-reference` (see [Catalogs without pricing or capabilities](#catalogs-without-pricing-or-capabilities)).
+- A case from a call site that sets a tool choice, when its traces come from AI SDK 7's default `OpenTelemetry` integration, which records no tool choice (see [AI SDK telemetry](#ai-sdk-telemetry)).
+
+Traces that rightmodeler 0.7.0 or earlier read kept no tool definitions or response schemas, even when the trace recorded them. On such stored traces, `family_cases_left_out` and `recorded_messages_not_replayable` name that earlier reader instead of the trace, and a run that leaves out cases because a call site needs them warns `traces_read_by_earlier_version`; run `init` again with `--traces <file>` to read them.
 
 ## Estimate replay spend
 
@@ -98,7 +127,8 @@ npx rightmodeler estimate --traces /path/to/traces.json --base-url https://provi
 ```
 
 Estimate projects candidate replay spend from recorded token usage and the current
-model catalog before paid model calls begin.
+model catalog before paid model calls begin. Each case is priced at its own output
+limit, and each judge call of a tool step includes the tool definitions the judge receives.
 `--max-cost-usd` caps candidate replays and judge calls together: each call reserves
 its worst case before it is sent, and a call the cap cannot cover is not sent.
 
@@ -155,7 +185,7 @@ When the window leaves no cheaper model (with `--include-newer`, no cheaper or n
 
 A candidate whose list price is above the current model's at any call site of the family that records a price is report only: it is replayed, judged and reported, and the run warns `report_only_candidate` before any spend, with both prices. When it clears every release gate, the family shows `recommend (report only)`, and the result sets `reportOnlyExists`; such a family alone never makes `init` exit `1`. `apply` never opens a pull request for it and refuses with `candidate_costs_more`; to make that change, edit the model identifier by hand. A candidate at the same list price is not report only. The report lists each such candidate under `Candidates that cost more than the recorded model`, with both list prices and the measured cost per case, and a run with `--candidate` or `--include-newer` adds `Candidate screening (shortlist half)`, one row per candidate.
 
-For a candidate that costs more, the report adds the judge's preference. On each replayed case where the candidate's answer was not judged equivalent to the accepted output, the built-in judge, from a vendor other than both models', is shown the recorded request and both answers under the neutral labels `RESPONSE 1` and `RESPONSE 2`, in both orders, and asked which answer it prefers for the request, if either. A preference counts only when both orders agree; a judge that changes its answer with the order is counted apart. The cases where the answers were judged equivalent are not asked, so the readout says nothing about them. It is the judge's opinion, not ground truth, and it never enters a verdict, a release gate or the choice of candidate. These calls send the recorded request (system prompt and messages) and both answers to the judge. Each one reserves its worst case under `--max-cost-usd` like any judge call, and `estimate` prices two of them for every replayed case of such a candidate, as if every answer differed. A preference call that fails is asked again the next time the replay stage runs; a rerun of a finished store does not run replay, so the report counts that case as `unanswered`. Under an external evaluator (`--evaluator`) the preference is not measured; when the evaluator is unreachable and the built-in judge grades instead, it is.
+For a candidate that costs more, the report adds the judge's preference. On each replayed case where the candidate's answer was not judged equivalent to the accepted output, the built-in judge, from a vendor other than both models', is shown the recorded request and both answers under the neutral labels `RESPONSE 1` and `RESPONSE 2`, in both orders, and asked which answer it prefers for the request, if either. A preference counts only when both orders agree; a judge that changes its answer with the order is counted apart. The cases where the answers were judged equivalent are not asked, so the readout says nothing about them. It is the judge's opinion, not ground truth, and it never enters a verdict, a release gate or the choice of candidate. These calls send the recorded request (system prompt and messages) and both answers to the judge. The preference is not asked on a case whose step offers tools or whose conversation holds tool calls, because the preference request shows the conversation as text only; the report says so for such a family. Each one reserves its worst case under `--max-cost-usd` like any judge call, and `estimate` prices two of them for every replayed case of such a candidate, as if every answer differed. A preference call that fails is asked again the next time the replay stage runs; a rerun of a finished store does not run replay, so the report counts that case as `unanswered`. Under an external evaluator (`--evaluator`) the preference is not measured; when the evaluator is unreachable and the built-in judge grades instead, it is.
 
 More candidates cost more than their own replays. Only the cheapest candidate by list price that passes the shortlist half goes on to the held-out half, and its lower bound there is adjusted for every candidate replayed in the family, so it needs more held-out cases: at the default quality floor of 0.85, at least 22 held-out cases, all agreeing, with one candidate, 33 with three and 40 with six.
 
@@ -225,7 +255,8 @@ of a name match within one vendor, in the reference and in your traces, so
 rightmodeler sends `anthropic-version: 2023-06-01` (a
 `--header 'anthropic-version: ...'` value wins), reads every page of the model
 list, and never asks for structured output, which Anthropic's OpenAI-compatible
-endpoint ignores. For OpenAI, rightmodeler caps a reply's length with
+endpoint ignores, so a step that needs a response schema finds no candidate there
+(`shortlist_no_capable_candidates`). For OpenAI, rightmodeler caps a reply's length with
 `max_completion_tokens`, which OpenAI's chat reference names in place of the
 deprecated `max_tokens`; every other host still gets `max_tokens`.
 

@@ -59,9 +59,13 @@ The exported `ABSTAIN_REASONS` values are:
 - `insufficient_review_trials`: a kind has fewer than 10 included assessed executions.
 - `insufficient_distinct_steps`: a kind covers fewer than 2 distinct step IDs, or, for a family
   bound by trace key, fewer than `min(2, bound call sites)`.
-- `bound_call_sites_not_replayable`: every call site bound to the family, by its trace key or by
-  its own traces, needs tools or structured output, which Mode A replay cannot run, so replay is
-  skipped before any spend.
+- `bound_call_sites_not_replayable`: the family has no case left to replay because the call sites
+  bound to it, by its trace key or by its own traces, offer tools, set a tool choice or ask for
+  structured output, and its stored traces lack the tool definitions, tool choice or response
+  schema they need, so replay is skipped before any spend. Traces read by rightmodeler
+  0.7.0 or earlier kept none of these
+  (`traces_read_by_earlier_version`): run `init` again with `--traces`. Otherwise write reference
+  cases with `tools`, `tool_choice` or `response_format` (`rightmodeler docs reference-cases`).
 - `ambiguous_call_site_binding`: none of the family's traced cases can be tied to a call site of
   this family alone, because several scanned call sites use the traced model, or the call site that
   produced them also produced another family's traces. Replay is skipped before any spend. For AI
@@ -109,6 +113,10 @@ The exported `ABSTAIN_REASONS` values are:
   cases at that call site ran more than one model, or one the catalog does not list either. When
   they all ran one listed model, that model is the current model, the run warns
   `scanned_model_not_in_catalog`, and `apply` refuses the call with `model_outside_call`.
+- `no_capable_candidates`: a call site of the family needs tool calls or structured output, and
+  no model in the provider catalog other than the recorded one supports it. A swap has to work at
+  every call site of the family, so replay is skipped for the whole family before any spend. If the catalog publishes no supported parameters, pass
+  `--catalog-reference <url>` naming the upstream's public model list.
 - `confirmation_model_metadata_missing`: confirmation needed model metadata that the recorded
   evidence does not carry.
 - `confirmation_recorded_content_missing`: confirmation needed recorded case content that is
@@ -235,6 +243,21 @@ strict-JSON-only instruction and omit `response_format`. A plan route always get
 twice, and `codex` through `--output-schema`. Before the unchanged exact schema validation,
 extraction may remove one surrounding Markdown code fence and leading prose before the first
 balanced JSON object. Invalid or incomplete JSON still fails.
+
+For a step that offers tools or asks for a response format, replay sends the recorded conversation
+up to that step, earlier tool calls and tool results included, with the recorded tool definitions,
+tool choice and response format, and runs no tool. For a step that offers tools, the candidate model
+receives the recorded tool definitions and the earlier tool calls and tool results of that
+conversation. The judge receives the two answers and the tool definitions. Before any judge call, an
+answer that calls a tool the step did not offer, whose tool call arguments do not parse or break the
+tool's schema, or whose JSON breaks the response schema fails with a deterministic assessment
+(`evaluatorId: "next-move-validity"`, `artifactRef.outcome: "invalid_output"`), unless the
+recorded answer fails the same check; it counts as complete evidence and a failed case. Under an
+external evaluator this check does not run. An answer cut off at the output limit on such a step is
+a failure attributed `silent-failure`, counted against availability and never judged. Every other
+answer goes to the judge unchanged, both answers shown as `tool call: <name> <arguments as JSON>`
+lines, sorted, with any text after them, or as canonical JSON; an answer identical to the recorded
+one is judged too. The judge's preference is not asked on a tool case.
 
 Kernel scores, not the judge's numeric score, bind: `equivalent = 1`, `minor_drift = 0.6`, and
 `divergent = 0`. Only two `equivalent` verdicts pass. A position disagreement becomes

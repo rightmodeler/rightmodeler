@@ -50,13 +50,16 @@ import {
   aggregate,
   diagnoseFailure,
   evaluateGates,
+  hasModelToolHistory,
   MIN_DISTINCT_STEPS,
   minimumTrialsForFloor,
   NoNeutralJudgeError,
   pickJudges,
   PREFERENCE_RUBRIC_VERSION,
+  recordedNextMove,
   ReleaseGatePolicy,
   selectWinner,
+  toolJudgeTask,
   wilson,
   type AggregationFact,
   type AbstainReasonDetails,
@@ -80,6 +83,7 @@ import {
   PlanLoginError,
   PlanRouteUnavailableError,
   planRouteVendors,
+  preferenceAskable,
   ProviderConfigurationError,
   recordedAnswerText,
   releaseDateCount,
@@ -89,6 +93,7 @@ import {
   resolveStepModel,
   roundUsd,
   shortlist,
+  toToolWireMessages,
   toWireMessages,
   type ModelCatalogEntry,
   type ModelPricing,
@@ -164,8 +169,13 @@ import {
 } from "./evaluators/braintrust.js";
 import {
   bindFamily,
+  hasRequestExtras,
+  missingNeed,
+  placeOnApprovedSites,
   traceStepKey,
+  type BindingCase,
   type FamilyBinding,
+  type RequestNeeds,
 } from "./family-binding.js";
 import {
   importCorpus,
@@ -186,6 +196,7 @@ import {
   type ResultSinkConfig,
 } from "./evaluators/result-sinks.js";
 import type {
+  EvaluatorCase,
   EvaluatorCaseResult,
   EvaluatorProvider,
 } from "./evaluators/types.js";
@@ -203,6 +214,7 @@ import {
   isShareableBaseUrl,
 } from "./guidance.js";
 import { ProtocolError, Reporter } from "./protocol.js";
+import { schemaCheck } from "./schema-check.js";
 import {
   formatDeltaPct,
   formatLatencyMs,
@@ -267,9 +279,11 @@ const DEFAULT_QUALITY_FLOOR = 0.85;
 const AVAILABILITY_FLOOR = 0.7;
 const GATE_POLICY_BASE_VERSION = "phase-a-v3";
 const REPLAY_PROMPT_REVISION = "replay-prompt-v1";
+const NEXT_MOVE_REVISION = "next-move-v1";
+const TEXT_OUTPUT_CAP = 256;
 const SCAN_REVISION = "scan-call-sites-v3";
 const TRACE_BINDING_REVISION = "caller-key-v1";
-const TRACE_READER_REVISION = "gateway-exclusions-v1";
+const TRACE_READER_REVISION = "tool-fields-v1";
 const API_KEY_ENV_DEFAULT = "RIGHTMODELER_API_KEY";
 const USAGE_UNAVAILABLE_REMEDY =
   "Publish a corpus version built from traces that include token usage. In reference cases, set usage.prompt_tokens and usage.completion_tokens on every line.";
@@ -310,6 +324,8 @@ const reconcileOutputSchema = z.strictObject({
 });
 const ingestOutputSchema = z.strictObject({
   format: z.enum(traceAdapters.map(({ name }) => name)),
+  // Absent when an earlier rightmodeler read the traces.
+  reader: z.string().min(1).optional(),
   runs: z.array(normalizedRunSchema),
 });
 const scrubOutputSchema = z.strictObject({
@@ -334,6 +350,7 @@ const corpusOutputSchema = z.strictObject({
     }),
   ),
 });
+const requestFieldSchemas = normalizedRunSchema.shape.steps.element.shape;
 const replayPlanCaseSchema = z.strictObject({
   family: z.string().min(1),
   caseId: z.string().min(1),
@@ -345,6 +362,9 @@ const replayPlanCaseSchema = z.strictObject({
   messages: z.array(z.record(z.string(), z.json())),
   contextTokens: z.number().int().nonnegative(),
   maxOutputTokens: z.number().int().positive(),
+  tools: requestFieldSchemas.tools,
+  toolChoice: requestFieldSchemas.toolChoice,
+  responseFormat: requestFieldSchemas.responseFormat,
   referenceOutput: z.json(),
 });
 const replayPlanStepSchema = z.strictObject({
@@ -458,6 +478,7 @@ const replayOutputSchema = z.strictObject({
             "current-model-absent",
             "current-model-ambiguous",
             "no-priced-candidates",
+            "no-capable-candidates",
           ]),
           message: z.string(),
         })
@@ -554,6 +575,9 @@ const preferenceReadoutSchema = z.discriminatedUnion("status", [
     interval: z
       .strictObject({ lower: z.number(), upper: z.number() })
       .optional(),
+    // Differing cases the preference is not asked on: tool cases, and cases
+    // whose conversation is not text. Present only when there are some.
+    toolCasesNotAsked: z.number().int().positive().optional(),
     cases: z.array(
       z.strictObject({
         caseId: z.string().min(1),
@@ -972,7 +996,13 @@ async function planStages(
       stages: result,
       policy: context.release.effective,
       familyPlans: (
-        await planFamilies(context, corpus, reconciled, approved)
+        await planFamilies(
+          context,
+          corpus,
+          reconciled,
+          (await loadScrub(context)).runs,
+          approved,
+        )
       ).map(({ plan }) => plan),
     };
   }
@@ -2432,6 +2462,9 @@ export function evidenceQuestionIdentity(input: {
   readonly stepIds: readonly string[];
   readonly reproofRequestIds: readonly string[];
   readonly candidateRoute?: PlanRouteKind;
+  // Digest of the family's tool and JSON cases; absent for a text-only family,
+  // whose id stays what it was.
+  readonly requestExtras?: string;
 }): string {
   return computeEvidenceQuestionId({
     corpusVersionId: input.corpusVersionId,
@@ -2447,6 +2480,14 @@ export function evidenceQuestionIdentity(input: {
         ...(input.candidateRoute === undefined
           ? {}
           : { candidateRoute: input.candidateRoute }),
+        ...(input.requestExtras === undefined
+          ? {}
+          : {
+              requestShape: {
+                revision: NEXT_MOVE_REVISION,
+                extras: input.requestExtras,
+              },
+            }),
       }),
     ),
     evaluatorPlan: input.evaluatorPlan,
@@ -2751,9 +2792,10 @@ function noReplayableCallSites(): ProtocolError {
   return new ProtocolError({
     exitCode: 2,
     code: "no_replayable_call_sites",
-    message: "No replayable text call sites were found",
+    message:
+      "No replayable call sites were found: every matched call site needs tools or a response schema, and no recorded case carries the tool definitions or the response schema it needs",
     remedy:
-      "Every matched call site needs tools or structured output. Point --repo at a service with plain text completions, or add a matcher for a text call site, then rerun.",
+      "Run init again with --traces <file> so the traces' tool definitions and response schemas are read, add reference cases with tools or response_format, or point --repo at a service whose calls need no tools or response schema, then rerun.",
   });
 }
 
@@ -3071,6 +3113,7 @@ async function executeIngest(
   const key = artifactKey(context, "ingest", inputDigestValue);
   await putImmutableJson(context.store, key, {
     format: adapter.name,
+    reader: TRACE_READER_REVISION,
     runs,
   });
   return key;
@@ -3252,29 +3295,40 @@ async function planFamilies(
   context: PipelineContext,
   corpus: Corpus,
   reconciled: z.infer<typeof reconcileOutputSchema>,
+  runs: readonly z.infer<typeof normalizedRunSchema>[],
   approved: ApprovedSwapSet | undefined,
 ): Promise<
   Array<{
     plan: FamilyPlan;
     caseSteps: ReadonlyMap<string, string>;
+    requests: ReadonlyMap<string, CaseRequest>;
     leftOut: FamilyBinding["leftOut"];
     unsendable: readonly string[];
     multiTurn: number;
+    routeExtras: number;
   }>
 > {
   const { records } = reconciled;
-  const replayable = (record: StepRecord): boolean =>
-    !record.capabilityRequirements.includes("tools") &&
-    !record.capabilityRequirements.includes("structured_output");
-  const replayableSteps = records.filter(replayable);
-  if (replayableSteps.length === 0) {
-    throw noReplayableCallSites();
-  }
+  const extrasByStep = requestExtrasByStep(runs);
+  const usageByCase = replayUsageByCase(runs);
+  const requestOf = (corpusCase: Corpus["cases"][number]): CaseRequest =>
+    caseRequest(corpusCase, extrasByStep, usageByCase);
   const sites = records.map((record) => ({
     stepId: record.stepId,
     ...(record.traceKey === undefined ? {} : { traceKey: record.traceKey }),
-    replayable: replayable(record),
+    needs: siteNeeds(record),
   }));
+  if (
+    sites.every(
+      ({ needs }) => missingNeed(needs, NO_REQUEST_NEEDS) !== undefined,
+    ) &&
+    !corpus.cases.some((corpusCase) => {
+      const has = requestHas(requestOf(corpusCase));
+      return sites.some(({ needs }) => missingNeed(needs, has) === undefined);
+    })
+  ) {
+    throw noReplayableCallSites();
+  }
   const bindings = new Map(
     reconciled.traceStepBindings.map(
       ({ traceId, stepIndex, stepIds }) =>
@@ -3359,36 +3413,58 @@ async function planFamilies(
     const familyCases = corpus.cases.filter(
       ({ content }) => content.family === family,
     );
-    const reasons = familyCases.map(unsendableReason);
+    const requests = familyCases.map(requestOf);
+    const has = requests.map(requestHas);
+    const reasons = familyCases.map((corpusCase, index) =>
+      unsendableReason(corpusCase, requests[index]!),
+    );
+    // A login route sends neither tools nor a response schema, so such cases
+    // stay out before binding and the family's other steps keep their
+    // candidates.
+    const routeExtraCases = familyCases.map(
+      (_, index) =>
+        candidateRoute !== undefined &&
+        reasons[index] === undefined &&
+        hasRequestExtras(has[index]!),
+    );
     const multiTurnCases = familyCases.map(
       ({ content }, index) =>
         candidateRoute !== undefined &&
         reasons[index] === undefined &&
+        !routeExtraCases[index] &&
         !isSingleTurn(toWireMessages(content.messages, content.systemPrompt)),
     );
-    const sendableCases = familyCases.filter(
-      (_, index) => reasons[index] === undefined && !multiTurnCases[index],
+    const bindingCases: BindingCase[] = familyCases.flatMap(
+      (corpusCase, index) =>
+        reasons[index] === undefined &&
+        !multiTurnCases[index] &&
+        !routeExtraCases[index]
+          ? [
+              {
+                caseId: corpusCase.caseId,
+                split: corpusCase.split,
+                traceId: corpusCase.observation?.traceId,
+                stepIndex: corpusCase.content.stepIndex,
+                has: has[index]!,
+              },
+            ]
+          : [],
     );
     const unsendable = reasons.filter((reason) => reason !== undefined);
     const multiTurn = multiTurnCases.filter(Boolean).length;
+    const routeExtras = routeExtraCases.filter(Boolean).length;
     const binding =
       approved === undefined
         ? bindFamily({
             family,
-            cases: sendableCases.map((corpusCase) => ({
-              caseId: corpusCase.caseId,
-              split: corpusCase.split,
-              traceId: corpusCase.observation?.traceId,
-              stepIndex: corpusCase.content.stepIndex,
-            })),
+            cases: bindingCases,
             sites,
             sharedStepIds,
             bindings,
           })
         : undefined;
     const placement =
-      binding ??
-      approvedPlacement(approved!, family, sendableCases, replayableSteps);
+      binding ?? approvedPlacement(approved!, family, bindingCases, records);
     const { leftOut } = placement;
     const bindingLeftOut =
       leftOut.ambiguous + leftOut.unmatched + leftOut.unreplayable;
@@ -3420,8 +3496,16 @@ async function planFamilies(
                 }
               : undefined;
     const stepIds = abstainReason === undefined ? [...placement.stepIds] : [];
-    const leftOutCases = bindingLeftOut + unsendable.length + multiTurn;
+    const leftOutCases =
+      bindingLeftOut + unsendable.length + multiTurn + routeExtras;
     const reproofRequestIds = reproofRequests.get(family) ?? [];
+    const requestExtras = requestExtrasDigest(
+      familyCases.flatMap((corpusCase, index) =>
+        placement.caseSteps.has(corpusCase.caseId)
+          ? [{ caseId: corpusCase.caseId, request: requests[index]! }]
+          : [],
+      ),
+    );
     const evidenceQuestionId = evidenceQuestionIdentity({
       corpusVersionId: corpus.corpusVersionId,
       gatePolicyVersion: context.release.gate.gatePolicyVersion,
@@ -3430,6 +3514,7 @@ async function planFamilies(
       stepIds,
       reproofRequestIds,
       ...(candidateRoute === undefined ? {} : { candidateRoute }),
+      ...(requestExtras === undefined ? {} : { requestExtras }),
     });
     return {
       plan: {
@@ -3448,21 +3533,157 @@ async function planFamilies(
         ...(leftOutCases > 0 ? { leftOutCases } : {}),
       },
       caseSteps: placement.caseSteps,
+      requests: new Map(
+        familyCases.map(
+          (corpusCase, index) => [corpusCase.caseId, requests[index]!] as const,
+        ),
+      ),
       leftOut,
       unsendable,
       multiTurn,
+      routeExtras,
     };
   });
 }
 
+type RequestExtras = Pick<
+  z.infer<typeof normalizedRunSchema>["steps"][number],
+  "tools" | "toolChoice" | "responseFormat"
+>;
+
+type CaseRequest = RequestExtras & { readonly maxOutputTokens: number };
+
+const NO_REQUEST_NEEDS: RequestNeeds = {
+  tools: false,
+  structuredOutput: false,
+  toolChoice: false,
+};
+
+function siteNeeds(record: StepRecord): RequestNeeds {
+  return {
+    tools: record.capabilityRequirements.includes("tools"),
+    structuredOutput:
+      record.capabilityRequirements.includes("structured_output"),
+    toolChoice: record.capabilityRequirements.includes("tool_choice"),
+  };
+}
+
+function requestHas(request: RequestExtras): RequestNeeds {
+  return {
+    tools: request.tools !== undefined,
+    structuredOutput: request.responseFormat !== undefined,
+    toolChoice: request.toolChoice !== undefined,
+  };
+}
+
+// A case's tool definitions, tool choice and response format come from the
+// scrubbed runs, outside the corpus hash, so no case id or corpus version id
+// moves for them.
+function requestExtrasByStep(
+  runs: readonly z.infer<typeof normalizedRunSchema>[],
+): ReadonlyMap<string, RequestExtras> {
+  const extras = new Map<string, RequestExtras>();
+  for (const run of runs) {
+    for (const {
+      trajectoryId,
+      stepIndex,
+      tools,
+      toolChoice,
+      responseFormat,
+    } of run.steps) {
+      const key = `${trajectoryId}\0${stepIndex}`;
+      if (
+        (tools === undefined &&
+          toolChoice === undefined &&
+          responseFormat === undefined) ||
+        extras.has(key)
+      ) {
+        continue;
+      }
+      extras.set(key, {
+        ...(tools === undefined ? {} : { tools }),
+        ...(toolChoice === undefined ? {} : { toolChoice }),
+        ...(responseFormat === undefined ? {} : { responseFormat }),
+      });
+    }
+  }
+  return extras;
+}
+
+// A text answer keeps today's cap. A tool call or a JSON object gets room for
+// twice the recorded answer, so a complete answer is not cut off.
+export function replayOutputCap(
+  extras: boolean,
+  recordedOutputTokens: number,
+): number {
+  return extras
+    ? Math.max(TEXT_OUTPUT_CAP, 2 * recordedOutputTokens + 64)
+    : TEXT_OUTPUT_CAP;
+}
+
+function caseRequest(
+  corpusCase: Corpus["cases"][number],
+  extrasByStep: ReadonlyMap<string, RequestExtras>,
+  usageByCase: ReadonlyMap<string, ReplayUsage>,
+): CaseRequest {
+  const key = `${corpusCase.content.trajectoryId}\0${corpusCase.content.stepIndex}`;
+  const extras = extrasByStep.get(key);
+  if (extras === undefined) {
+    return { maxOutputTokens: replayOutputCap(false, 0) };
+  }
+  return {
+    ...extras,
+    maxOutputTokens: replayOutputCap(
+      true,
+      corpusCase.observation?.usage?.outputTokens ??
+        usageByCase.get(key)?.outputTokens ??
+        0,
+    ),
+  };
+}
+
+// What the family's tool and JSON cases are sent with, in case id order. A
+// family without such cases has none, and its evidence question id stays
+// byte for byte what it was.
+export function requestExtrasDigest(
+  cases: readonly {
+    readonly caseId: string;
+    readonly request: CaseRequest;
+  }[],
+): string | undefined {
+  const withExtras = cases
+    .filter(({ request }) => hasRequestExtras(requestHas(request)))
+    .sort((left, right) => compareText(left.caseId, right.caseId));
+  if (withExtras.length === 0) return undefined;
+  return computeRunSpecDigest(
+    jsonValue(
+      withExtras.map(({ caseId, request }) => ({ caseId, ...request })),
+    ),
+  );
+}
+
 function unsendableReason(
   corpusCase: Corpus["cases"][number],
+  request: CaseRequest,
 ): string | undefined {
   try {
-    toWireMessages(
+    if (!hasRequestExtras(requestHas(request))) {
+      toWireMessages(
+        corpusCase.content.messages,
+        corpusCase.content.systemPrompt,
+      );
+      return undefined;
+    }
+    toToolWireMessages(
       corpusCase.content.messages,
       corpusCase.content.systemPrompt,
     );
+    if (
+      request.tools !== undefined &&
+      recordedNextMove(corpusCase.content.output) === undefined
+    ) {
+      return "The recorded answer has a shape replay does not know";
+    }
     return undefined;
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
@@ -3481,19 +3702,38 @@ async function executeShortlist(
     context.approvedRunSpecDigest === undefined
       ? undefined
       : await approvedSwapSetByDigest(context, context.approvedRunSpecDigest);
-  const planned = await planFamilies(context, corpus, reconciled, approved);
+  const planned = await planFamilies(
+    context,
+    corpus,
+    reconciled,
+    runs,
+    approved,
+  );
   const familyPlans = planned.map(({ plan }) => plan);
   const recordById = new Map(records.map((record) => [record.stepId, record]));
   const usageByCase = replayUsageByCase(runs);
   const steps: Array<Omit<ReplayStep, "corpusSplit"> & { family: string }> = [];
   const cases: Array<RecordedCase & { family: string }> = [];
   const sampleSizes: Record<string, number> = {};
+  let leftOutForMissingFields = false;
+  // Runs an earlier reader kept carry no tool definitions or response schemas
+  // even when the trace recorded them, so no message here may blame the trace.
+  const readByEarlierVersion =
+    planned.some(
+      ({ unsendable, leftOut }) =>
+        unsendable.length > 0 || leftOut.unreplayable > 0,
+    ) && (await loadIngest(context)).reader === undefined;
+  const notRecorded = readByEarlierVersion
+    ? ", which the earlier reader did not keep"
+    : " the traces did not record";
   for (const {
     plan: familyPlan,
     caseSteps,
+    requests,
     leftOut,
     unsendable,
     multiTurn,
+    routeExtras,
   } of planned) {
     const { familyId: family, evidenceQuestionId, stepIds } = familyPlan;
     sampleSizes[family] = familyPlan.cases;
@@ -3507,8 +3747,16 @@ async function executeShortlist(
         ],
         [leftOut.unmatched, "matched no scanned call site"],
         [
-          leftOut.unreplayable,
-          "came from a call site that needs tools or structured output",
+          leftOut.unreplayableBy.tools,
+          `came from a call site that needs tools${notRecorded}`,
+        ],
+        [
+          leftOut.unreplayableBy.structuredOutput,
+          `came from a call site that needs a response schema${notRecorded}`,
+        ],
+        [
+          leftOut.unreplayableBy.toolChoice,
+          `came from a call site that needs a tool choice${notRecorded}`,
         ],
       ] as const;
       context.reporter.warning(
@@ -3522,13 +3770,35 @@ async function executeShortlist(
     if (unsendable.length > 0) {
       context.reporter.warning(
         "recorded_messages_not_replayable",
-        `Family ${family}: ${unsendable.length} of ${familyPlan.cases} recorded cases carry messages the replay cannot send yet and were left out of the replay sample (first: ${unsendable[0]}). Tool calls, non-text parts and tool definitions in a recorded conversation are not replayed.`,
+        `Family ${family}: ${unsendable.length} of ${familyPlan.cases} recorded cases carry messages the replay cannot send and were left out of the replay sample (first: ${unsendable[0]}). ${
+          readByEarlierVersion
+            ? "Non-text parts are not replayed, nor are tool calls in traces an earlier rightmodeler read, since it kept no tool definitions or response schemas; for those, run init again with --traces <file>."
+            : "Non-text parts are not replayed, nor are tool calls in a conversation whose trace recorded neither the tool definitions nor a response schema."
+        }`,
       );
     }
-    if (multiTurn > 0) {
+    if (
+      leftOut.unreplayableBy.tools + leftOut.unreplayableBy.structuredOutput >
+      0
+    ) {
+      leftOutForMissingFields = true;
+    }
+    if (multiTurn > 0 || routeExtras > 0) {
+      const route = planCandidateRoute(context);
       context.reporter.warning(
         "plan_route_cases_left_out",
-        `Family ${family}: ${multiTurn} of ${familyPlan.cases} recorded cases have an earlier assistant or tool turn or more than one user message, and the ${planCandidateRoute(context)} route sends one user turn, so they were left out of the replay sample.`,
+        `Family ${family}: ${[
+          ...(multiTurn > 0
+            ? [
+                `${multiTurn} of ${familyPlan.cases} recorded cases have an earlier assistant or tool turn or more than one user message, and the ${route} route sends one user turn`,
+              ]
+            : []),
+          ...(routeExtras > 0
+            ? [
+                `${routeExtras} of ${familyPlan.cases} recorded cases need tools or a response schema, which the ${route} route cannot send`,
+              ]
+            : []),
+        ].join("; ")}, so they were left out of the replay sample.`,
       );
     }
     if (stepIds.length === 0) continue;
@@ -3540,6 +3810,7 @@ async function executeShortlist(
       stepIds.map((stepId) => [stepId, 0] as const),
     );
     const recordedMaxOutputTokens = new Map<string, number>();
+    const placedNeeds = new Map<string, RequestNeeds>();
     const tracedModels = new Map<string, Set<string>>();
     for (const split of ["shortlist", "holdout"] as const) {
       familyCases
@@ -3559,21 +3830,38 @@ async function executeShortlist(
               contextTokens,
             ),
           );
+          const { tools, toolChoice, responseFormat, maxOutputTokens } =
+            requests.get(corpusCase.caseId)!;
+          const task = `Evaluate the ${family} response for the recorded request.`;
           const replayCase: RecordedCase & { family: string } = {
             family,
             caseId: corpusCase.caseId,
             stepId: step.stepId,
             trajectoryId: corpusCase.content.trajectoryId,
             corpusSplit: split,
-            task: `Evaluate the ${family} response for the recorded request.`,
+            task: tools === undefined ? task : toolJudgeTask(task, tools),
             ...(corpusCase.content.systemPrompt === undefined
               ? {}
               : { system: corpusCase.content.systemPrompt }),
             messages: chatMessages(corpusCase.content.messages),
             contextTokens,
-            maxOutputTokens: 256,
+            maxOutputTokens,
+            ...(tools === undefined ? {} : { tools: jsonValue(tools) }),
+            ...(toolChoice === undefined
+              ? {}
+              : { toolChoice: jsonValue(toolChoice) }),
+            ...(responseFormat === undefined
+              ? {}
+              : { responseFormat: jsonValue(responseFormat) }),
             referenceOutput: corpusCase.content.output,
           };
+          const needs = placedNeeds.get(step.stepId) ?? NO_REQUEST_NEEDS;
+          placedNeeds.set(step.stepId, {
+            tools: needs.tools || tools !== undefined,
+            structuredOutput:
+              needs.structuredOutput || responseFormat !== undefined,
+            toolChoice: needs.toolChoice || toolChoice !== undefined,
+          });
           recordedMaxOutputTokens.set(
             step.stepId,
             Math.max(
@@ -3609,9 +3897,14 @@ async function executeShortlist(
         tracedModel === record.currentModel
           ? {}
           : { tracedModel }),
-        needsTools: record.capabilityRequirements.includes("tools"),
+        // A step needs what its call site needs and what any case placed on
+        // it is sent with.
+        needsTools:
+          record.capabilityRequirements.includes("tools") ||
+          placedNeeds.get(stepId)?.tools === true,
         needsStructuredOutput:
-          record.capabilityRequirements.includes("structured_output"),
+          record.capabilityRequirements.includes("structured_output") ||
+          placedNeeds.get(stepId)?.structuredOutput === true,
         observedContextTokens: observedContextTokens.get(stepId) ?? 0,
         ...(recordedMaxOutputTokens.get(stepId)
           ? {
@@ -3625,6 +3918,13 @@ async function executeShortlist(
     context.reporter.warning(
       "caller_key_binding",
       `${path}:${line} takes its functionId from the caller. ${families.length === 1 ? `Family ${families[0]} is` : `Families ${families.join(", ")} are`} replayed on it by the functionId in their traces, not by a literal in the code. apply will not edit this call.`,
+    );
+  }
+
+  if (leftOutForMissingFields && readByEarlierVersion) {
+    context.reporter.warning(
+      "traces_read_by_earlier_version",
+      "These traces were read by an earlier rightmodeler, which kept no tool definitions or response schemas. Run init again with --traces <file> to read them.",
     );
   }
 
@@ -3715,10 +4015,15 @@ function shiftUtcDate(date: string, days: number): string {
     .slice(0, 10);
 }
 
+interface ReplayUsage {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+}
+
 function replayUsageByCase(
   runs: readonly z.infer<typeof normalizedRunSchema>[],
-): ReadonlyMap<string, { readonly inputTokens: number }> {
-  const usage = new Map<string, { inputTokens: number }>();
+): ReadonlyMap<string, ReplayUsage> {
+  const usage = new Map<string, ReplayUsage>();
   for (const run of runs) {
     for (const step of run.steps) {
       if (step.usage === undefined) continue;
@@ -3728,7 +4033,10 @@ function replayUsageByCase(
         existing === undefined ||
         step.usage.inputTokens > existing.inputTokens
       ) {
-        usage.set(key, { inputTokens: step.usage.inputTokens });
+        usage.set(key, {
+          inputTokens: step.usage.inputTokens,
+          outputTokens: step.usage.outputTokens,
+        });
       }
     }
   }
@@ -3736,7 +4044,7 @@ function replayUsageByCase(
 }
 
 function requireReplayUsage(
-  usage: ReadonlyMap<string, { readonly inputTokens: number }>,
+  usage: ReadonlyMap<string, ReplayUsage>,
   corpusCase: Corpus["cases"][number],
 ): { readonly inputTokens: number } {
   if (corpusCase.observation?.usage !== undefined) {
@@ -3759,34 +4067,28 @@ function requireReplayUsage(
 function approvedPlacement(
   approved: ApprovedSwapSet,
   family: string,
-  familyCases: Corpus["cases"],
+  familyCases: readonly BindingCase[],
   records: readonly StepRecord[],
 ): Omit<FamilyBinding, "kind" | "requiredDistinctSteps"> {
-  const stepIds = approvedRecords(approved, family, records).map(
-    ({ stepId }) => stepId,
-  );
-  if (stepIds.length === 0) {
+  const approvedSites = approvedRecords(approved, family, records);
+  if (approvedSites.length === 0) {
     throw new Error(
       `No distinct replayable call site remains for family ${family}`,
     );
   }
-  const caseSteps = new Map<string, string>();
-  for (const split of ["shortlist", "holdout"] as const) {
-    familyCases
-      .filter((corpusCase) => corpusCase.split === split)
-      .forEach(({ caseId }, index) => {
-        caseSteps.set(caseId, stepIds[index % stepIds.length]!);
-      });
-  }
   return {
-    stepIds,
-    caseSteps,
-    holdoutCases: familyCases.filter(({ split }) => split === "holdout").length,
-    leftOut: { ambiguous: 0, unmatched: 0, unreplayable: 0 },
+    stepIds: approvedSites.map(({ stepId }) => stepId),
+    ...placeOnApprovedSites({
+      cases: familyCases,
+      sites: approvedSites.map((record) => ({
+        stepId: record.stepId,
+        needs: siteNeeds(record),
+      })),
+    }),
   };
 }
 
-function approvedRecords(
+export function approvedRecords(
   approved: ApprovedSwapSet,
   family: string,
   records: readonly StepRecord[],
@@ -3799,14 +4101,28 @@ function approvedRecords(
       (record) =>
         record.stepId === swap.stepId && record.currentModel === swap.toModel,
     );
+    const inFile = (pool: readonly StepRecord[]) =>
+      pool.filter(
+        (record) =>
+          record.callSite.path === swap.path &&
+          record.currentModel === swap.toModel,
+      );
+    // Before 0.8.0 this fallback saw only call sites that need neither tools
+    // nor structured output. It looks there first, so a tools call site in
+    // the same file does not turn a swap 0.7.0 resolved into an ambiguous one.
+    const textInFile = inFile(
+      records.filter(
+        ({ capabilityRequirements }) =>
+          !capabilityRequirements.includes("tools") &&
+          !capabilityRequirements.includes("structured_output"),
+      ),
+    );
     const matching =
       matchingStepId.length > 0
         ? matchingStepId
-        : records.filter(
-            (record) =>
-              record.callSite.path === swap.path &&
-              record.currentModel === swap.toModel,
-          );
+        : textInFile.length > 0
+          ? textInFile
+          : inFile(records);
     if (matching.length !== 1) {
       throw new Error(
         `Approved swap ${approved.runSpecDigest} does not resolve to one installed call site: ${swap.path}; expected ${swap.toModel}, observed ${JSON.stringify(
@@ -3956,11 +4272,24 @@ function replayCandidates(
       )
       .map(({ stepId }) => stepId),
   );
+  // A swap has to work at every call site of its family, so a step that no
+  // model can serve leaves the whole family without a candidate.
+  const incapableFamilies = new Set(
+    shortlisted
+      .filter(({ abstention }) => abstention?.kind === "no-capable-candidates")
+      .map(
+        (assignment) =>
+          plan.steps.find(({ stepId }) => stepId === assignment.stepId)?.family,
+      ),
+  );
   const shortlists = shortlisted.map((assignment) => {
     const family = plan.steps.find(
       ({ stepId }) => stepId === assignment.stepId,
     )?.family;
     if (family === undefined) return assignment;
+    if (incapableFamilies.has(family)) {
+      return { ...assignment, candidates: [] };
+    }
     const familyStepIds = new Set(
       plan.steps
         .filter((step) => step.family === family)
@@ -4060,11 +4389,20 @@ async function reportShortlistAbstentions(
                 ? "shortlist_current_model_absent"
                 : assignment.abstention.kind === "current-model-ambiguous"
                   ? "shortlist_current_model_ambiguous"
-                  : "no_priced_candidates",
-            message: `Family ${step.family}: ${assignment.abstention.message}`,
+                  : assignment.abstention.kind === "no-capable-candidates"
+                    ? "shortlist_no_capable_candidates"
+                    : "no_priced_candidates",
+            message:
+              assignment.abstention.kind === "no-capable-candidates"
+                ? `Family ${step.family}, step ${step.stepId}: ${assignment.abstention.message} A swap has to work at every call site of the family, so nothing is replayed for it.`
+                : `Family ${step.family}: ${assignment.abstention.message}`,
           };
     if (warning === undefined) continue;
-    const warningKey = JSON.stringify([step.family, step.currentModel]);
+    // The family is not replayed at all, so one step is enough to name.
+    const warningKey =
+      assignment.abstention?.kind === "no-capable-candidates"
+        ? JSON.stringify([step.family, "no-capable-candidates"])
+        : JSON.stringify([step.family, step.currentModel]);
     if (warned.has(warningKey)) continue;
     warned.add(warningKey);
     context.reporter.warning(warning.code, warning.message);
@@ -4521,6 +4859,7 @@ async function executeReplay(
         candidates: familyAssignments,
         provider: routes.candidates.provider,
         ...(judge === undefined ? {} : { judge }),
+        validate: schemaCheck,
         store: context.store,
         budget,
         concurrency: context.maxConcurrency ?? 4,
@@ -4890,11 +5229,20 @@ function preferenceReadout(
       .filter((step) => step.family === familyId)
       .map(({ stepId, evidenceQuestionId }) => [stepId, evidenceQuestionId]),
   );
+  const notAskable = new Set(
+    plan.cases
+      .filter((item) => !preferenceAskable(item))
+      .map((item) => JSON.stringify([item.stepId, item.caseId])),
+  );
   const acceptedByCase = new Map(
-    plan.cases.map((item) => [
-      JSON.stringify([item.stepId, item.caseId]),
-      recordedAnswerText(item.referenceOutput),
-    ]),
+    plan.cases
+      .filter(
+        (item) => !notAskable.has(JSON.stringify([item.stepId, item.caseId])),
+      )
+      .map((item) => [
+        JSON.stringify([item.stepId, item.caseId]),
+        recordedAnswerText(item.referenceOutput),
+      ]),
   );
   const differing = new Set(
     ledger.assessments
@@ -4917,17 +5265,23 @@ function preferenceReadout(
       preferences.set(fact.executionId, fact);
     }
   }
-  const cases = ledger.executions
+  const differingRuns = ledger.executions.filter(
+    (execution) =>
+      execution.selectionStage === split &&
+      execution.candidateId === candidateId &&
+      evidenceQuestionByStep.get(execution.stepId) ===
+        execution.evidenceQuestionId &&
+      execution.terminalOutcome === "success" &&
+      execution.attribution === "ok" &&
+      differing.has(execution.executionId),
+  );
+  const toolCasesNotAsked = differingRuns.filter((execution) =>
+    notAskable.has(JSON.stringify([execution.stepId, execution.caseId])),
+  ).length;
+  const cases = differingRuns
     .filter(
       (execution) =>
-        execution.selectionStage === split &&
-        execution.candidateId === candidateId &&
-        evidenceQuestionByStep.get(execution.stepId) ===
-          execution.evidenceQuestionId &&
-        execution.terminalOutcome === "success" &&
-        execution.attribution === "ok" &&
         typeof execution.finalOutput === "string" &&
-        differing.has(execution.executionId) &&
         acceptedByCase.has(
           JSON.stringify([execution.stepId, execution.caseId]),
         ),
@@ -4976,6 +5330,7 @@ function preferenceReadout(
     ...(interval === undefined
       ? {}
       : { interval: { lower: interval.lower, upper: interval.upper } }),
+    ...(toolCasesNotAsked === 0 ? {} : { toolCasesNotAsked }),
     cases: cases.map(({ caseId, outcome }) => ({ caseId, outcome })),
   };
 }
@@ -5024,10 +5379,21 @@ function buildFamilyOutcomes(
             required: 1,
           } as const)
         : undefined;
+    // One step that no model can serve is enough: nothing was replayed.
+    const noCapableCandidates = familyAssignments.some(
+      ({ abstention }) => abstention?.kind === "no-capable-candidates",
+    )
+      ? ({
+          reason: "no_capable_candidates",
+          observed: 0,
+          required: 1,
+        } as const)
+      : undefined;
     const abstainReason =
       planned ??
       replayBlock?.abstainReason ??
       catalogDrift ??
+      noCapableCandidates ??
       selectionGap?.reason;
     if (abstainReason !== undefined) {
       families.push(
@@ -5774,7 +6140,7 @@ async function executeConfirm(
   return key;
 }
 
-function familyNeedsConfirmation(
+export function familyNeedsConfirmation(
   familyId: string,
   plan: z.infer<typeof replayPlanSchema>,
   records: readonly z.infer<typeof stepRecordSchema>[],
@@ -5784,13 +6150,21 @@ function familyNeedsConfirmation(
       .filter((step) => step.family === familyId)
       .map(({ stepId }) => stepId),
   );
-  return records.some(
-    (record) =>
-      ids.has(record.stepId) &&
-      !(
-        record.downstreamStepIds.length === 0 &&
-        record.prefixProvenance === "external"
-      ),
+  return (
+    records.some(
+      (record) =>
+        ids.has(record.stepId) &&
+        !(
+          record.downstreamStepIds.length === 0 &&
+          record.prefixProvenance === "external"
+        ),
+    ) ||
+    // A prompt that holds the model's own earlier tool calls depends on what
+    // the model did before, even when each step sits in its own trajectory
+    // (as in reference cases) and so reads as external.
+    plan.cases.some(
+      (item) => item.family === familyId && hasModelToolHistory(item.messages),
+    )
   );
 }
 
@@ -6037,18 +6411,7 @@ async function assessExternalExecutions(input: {
           `Execution ${execution.executionId} has no recorded evaluator case`,
         );
       }
-      return {
-        caseId: execution.executionId,
-        input: jsonValue({
-          task: recordedCase.task,
-          ...(recordedCase.system === undefined
-            ? {}
-            : { system: recordedCase.system }),
-          messages: recordedCase.messages,
-        }),
-        expected: recordedCase.referenceOutput,
-        output: execution.finalOutput,
-      };
+      return evaluatorCase(execution, recordedCase);
     }),
   });
   const status = await pollEvaluator(input.evaluator, launched.providerRunId);
@@ -6096,6 +6459,37 @@ async function assessExternalExecutions(input: {
       },
     ];
   });
+}
+
+// What an external evaluator grades: the plan case as the candidate saw it,
+// with the tool definitions, tool choice and response format of a tool or
+// JSON step, and the stored answer, which holds the tool calls when there are
+// some.
+export function evaluatorCase(
+  execution: Execution,
+  recordedCase: z.infer<typeof replayPlanSchema>["cases"][number],
+): EvaluatorCase {
+  return {
+    caseId: execution.executionId,
+    input: jsonValue({
+      task: recordedCase.task,
+      ...(recordedCase.system === undefined
+        ? {}
+        : { system: recordedCase.system }),
+      messages: recordedCase.messages,
+      ...(recordedCase.tools === undefined
+        ? {}
+        : { tools: recordedCase.tools }),
+      ...(recordedCase.toolChoice === undefined
+        ? {}
+        : { toolChoice: recordedCase.toolChoice }),
+      ...(recordedCase.responseFormat === undefined
+        ? {}
+        : { responseFormat: recordedCase.responseFormat }),
+    }),
+    expected: recordedCase.referenceOutput,
+    output: execution.finalOutput,
+  };
 }
 
 async function persistEvaluatorMetrics(
@@ -6151,7 +6545,7 @@ async function persistEvaluatorMetrics(
   }
 }
 
-async function materializeAggregationFacts(
+export async function materializeAggregationFacts(
   policy: ReleaseGatePolicy,
   ledger: Ledger,
   plan: z.infer<typeof replayPlanSchema>,
@@ -6238,10 +6632,14 @@ async function materializeAggregationFacts(
     if (selected === undefined) {
       return [];
     }
+    // Invalid output fails without a judge call: it is complete evidence of a
+    // failed case, with no judge model and no order to disagree with.
     const judge =
       assessment === undefined || evaluation.evaluatorKind !== "judge"
         ? undefined
-        : judgeMetadata(assessment);
+        : isDeterministic(assessment)
+          ? { orderConsistent: true }
+          : judgeMetadata(assessment);
     if (
       execution.corpusSplit !== "shortlist" &&
       execution.corpusSplit !== "holdout"
@@ -6865,6 +7263,16 @@ function chatMessages(
   });
 }
 
+function isDeterministic(assessment: Assessment): boolean {
+  const artifact = assessment.artifactRef;
+  return (
+    typeof artifact === "object" &&
+    artifact !== null &&
+    !Array.isArray(artifact) &&
+    artifact.deterministic === true
+  );
+}
+
 function judgeMetadata(assessment: Assessment):
   | {
       judgeModel: string;
@@ -7032,6 +7440,18 @@ interface ReportData {
     passFraction: number;
     costsMore: CostsMoreRow[];
   };
+  // Present only when some family has tool or JSON cases with held-out
+  // answers, so a report without them is unchanged.
+  toolSteps?: ToolStepRow[];
+}
+
+interface ToolStepRow {
+  familyId: string;
+  candidateId: string;
+  judgedEquivalent: number;
+  judgedNotEquivalent: number;
+  invalidOutput: number;
+  noAnswer: number;
 }
 
 interface CostsMoreRow {
@@ -7046,6 +7466,9 @@ interface CostsMoreRow {
   candidateCostPerCaseUsd: number | null;
   recordedCostPerCaseUsd: number | null;
   preference?: PreferenceReadout;
+  // Present only for a family with tool cases, where the preference is not
+  // asked.
+  toolCases?: true;
 }
 
 export function blockedFamilyDiagnosis(
@@ -7495,6 +7918,7 @@ async function buildReport(
     screenedReceipts,
     context.release.gate.passFraction,
   );
+  const toolSteps = toolStepRows(plan, aggregationFacts);
   return {
     verdicts,
     families: decisionOutput.families,
@@ -7559,7 +7983,84 @@ async function buildReport(
     ...(codeContext === undefined ? {} : { codeContext }),
     ...(callerKeyed.length === 0 ? {} : { callerKeySites: callerKeyed }),
     ...(candidates === undefined ? {} : { candidates }),
+    ...(toolSteps.length === 0 ? {} : { toolSteps }),
   };
+}
+
+// How each candidate's held-out answers to a family's tool and JSON cases
+// ended. Text cases are left out, and so is an answer that fits none of the
+// four outcomes (a provider error, a substituted model, an answer with no
+// grade yet).
+export function toolStepRows(
+  plan: z.infer<typeof replayPlanSchema>,
+  facts: readonly Pick<
+    AggregationFact,
+    "execution" | "assessment" | "familyId"
+  >[],
+): ToolStepRow[] {
+  const toolOrJsonCases = new Set(
+    plan.cases
+      .filter(
+        ({ tools, responseFormat }) =>
+          tools !== undefined || responseFormat !== undefined,
+      )
+      .map(({ caseId }) => caseId),
+  );
+  const rows = new Map<string, ToolStepRow>();
+  for (const { execution, assessment, familyId } of facts) {
+    if (
+      execution.corpusSplit !== "holdout" ||
+      !toolOrJsonCases.has(execution.caseId)
+    ) {
+      continue;
+    }
+    const key = JSON.stringify([familyId, execution.candidateId]);
+    const row = rows.get(key) ?? {
+      familyId,
+      candidateId: execution.candidateId,
+      judgedEquivalent: 0,
+      judgedNotEquivalent: 0,
+      invalidOutput: 0,
+      noAnswer: 0,
+    };
+    rows.set(key, row);
+    if (
+      execution.terminalOutcome === "failure" &&
+      execution.attribution === "silent-failure"
+    ) {
+      row.noAnswer += 1;
+    } else if (
+      execution.terminalOutcome === "success" &&
+      assessment !== undefined
+    ) {
+      if (isDeterministic(assessment)) row.invalidOutput += 1;
+      else if (assessment.passed) row.judgedEquivalent += 1;
+      else row.judgedNotEquivalent += 1;
+    }
+  }
+  return [...rows.values()].sort(
+    (left, right) =>
+      compareText(left.familyId, right.familyId) ||
+      compareText(left.candidateId, right.candidateId),
+  );
+}
+
+export function toolStepSection(rows: readonly ToolStepRow[]): string[] {
+  return rows.length === 0
+    ? []
+    : [
+        "## Tool and JSON steps (held-out half)",
+        "",
+        "| Family | Candidate | Judged equivalent | Judged not equivalent | Invalid output | No answer within the limit |",
+        "| --- | --- | --- | --- | --- | --- |",
+        ...rows.map(
+          (row) =>
+            `| ${row.familyId} | ${row.candidateId} | ${row.judgedEquivalent} | ${row.judgedNotEquivalent} | ${row.invalidOutput} | ${row.noAnswer} |`,
+        ),
+        "",
+        "Tool steps are replayed one step at a time on the recorded conversation. No tool is run.",
+        "",
+      ];
 }
 
 function renderReport(report: ReportData): string {
@@ -7653,6 +8154,7 @@ function renderReport(report: ReportData): string {
       return `| ${family.familyId} | ${selection.status} | ${selection.shortlistedCandidateIds.join(", ")} | ${confirmed} | ${estimate} |`;
     }),
     "",
+    ...toolStepSection(report.toolSteps ?? []),
     "## Candidate provider errors",
     "",
     ...(report.candidateErrors.length === 0
@@ -7796,6 +8298,9 @@ function costsMoreRows(
         compareText(left.modelId, right.modelId) ||
         (left.usdPerMillion ?? -1) - (right.usdPerMillion ?? -1),
     );
+    const toolCases = plan.cases.some(
+      (item) => item.family === family.familyId && item.tools !== undefined,
+    );
     const row = (
       candidateId: string,
       decision: string,
@@ -7819,6 +8324,7 @@ function costsMoreRows(
               candidateCostPerCaseUsd: measured?.winnerCostPerCaseUsd ?? null,
               recordedCostPerCaseUsd: measured?.incumbentCostPerCaseUsd ?? null,
               ...(preference === undefined ? {} : { preference }),
+              ...(toolCases ? { toolCases: true as const } : {}),
             },
           ];
     };
@@ -7908,6 +8414,9 @@ export function candidateSections(
               `- ${row.familyId}, ${row.candidateId} (${row.split === "holdout" ? "held-out" : "shortlist"} half): ${preferenceCases(row.preference)}`,
           ),
           "",
+          ...(candidates.costsMore.some(({ toolCases }) => toolCases === true)
+            ? [PREFERENCE_NOT_ON_TOOL_CALLS, ""]
+            : []),
         ]),
   ];
 }
@@ -7923,6 +8432,19 @@ function screeningOutcome(
       : "screened out";
 }
 
+const PREFERENCE_NOT_ON_TOOL_CALLS =
+  "The judge's preference is not asked on tool-call answers.";
+
+// A family whose differing cases are all tool cases has differing cases, but
+// none the preference is asked on.
+function noneAsked(
+  readout: Extract<PreferenceReadout, { status: "measured" }>,
+): string {
+  return readout.toolCasesNotAsked === undefined
+    ? "no differing cases"
+    : PREFERENCE_NOT_ON_TOOL_CALLS;
+}
+
 const PREFERENCE_NOT_MEASURED =
   "not measured: an external evaluator grades this run";
 
@@ -7930,7 +8452,7 @@ const PREFERENCE_NOT_MEASURED =
 // decisive ones; never a bare percentage.
 export function formatPreferenceCell(readout: PreferenceReadout): string {
   if (readout.status === "not_measured") return PREFERENCE_NOT_MEASURED;
-  if (readout.asked === 0) return "no differing cases";
+  if (readout.asked === 0) return noneAsked(readout);
   const decisive = readout.candidate + readout.accepted;
   const interval = readout.interval;
   return [
@@ -7962,7 +8484,7 @@ function preferenceJudges(readout: PreferenceReadout | undefined): string {
 function preferenceCases(readout: PreferenceReadout | undefined): string {
   if (readout === undefined) return "";
   if (readout.status === "not_measured") return PREFERENCE_NOT_MEASURED;
-  if (readout.cases.length === 0) return "no differing cases";
+  if (readout.cases.length === 0) return noneAsked(readout);
   return (
     [
       ["candidate", "prefers candidate"],
@@ -8000,7 +8522,7 @@ function modelRoutesSection(
         `| ${actor === "replay-driver" ? "candidates" : actor} | ${provider === "configured-provider" ? "api" : provider} | ${events} | ${costUsd.toFixed(8)}${isPlanRouteKind(provider) ? " (list-price equivalent)" : ""} |`,
     ),
     "",
-    `Calls through a plan route were measured through a coding CLI, not the API your application calls: the CLI adds its own instructions to each call and cannot set temperature or an output limit, and recorded cases with more than one turn were left out.${routes.some(({ provider }) => provider === "claude-login") ? " Their latency is the API time the CLI reports." : ""} Run \`rightmodeler docs model-routes\` for details.`,
+    `Calls through a plan route were measured through a coding CLI, not the API your application calls: the CLI adds its own instructions to each call and cannot set temperature or an output limit, and recorded cases with more than one turn, or that need tools or a response schema, were left out.${routes.some(({ provider }) => provider === "claude-login") ? " Their latency is the API time the CLI reports." : ""} Run \`rightmodeler docs model-routes\` for details.`,
     "",
     ...(routes.some(({ provider }) => provider === "codex-login")
       ? [

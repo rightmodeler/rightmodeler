@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { FsStore, reportKey } from "@rightmodeler/core";
 import { afterAll, describe, expect, it } from "vitest";
 
 import {
@@ -14,6 +15,7 @@ import {
   runCli,
   secret,
   startStub,
+  storeText,
 } from "./test-utils/e2e.js";
 
 const casesPath = fileURLToPath(
@@ -87,7 +89,7 @@ describe("lookup-table app on reference cases", () => {
       )
       .filter(({ event }) => event === "warning");
     expect(warnings.map(({ code }) => code)).toEqual(["call_sites_collapsed"]);
-    expect(warnings[0]!.message).toContain("src/lib/enrich.ts lines 26 and 30");
+    expect(warnings[0]!.message).toContain("src/lib/enrich.ts lines 34 and 42");
     expect(warnings[0]!.message).toContain("functionId");
 
     const storeRoot = join(repo, ".rightmodeler");
@@ -138,9 +140,15 @@ describe("lookup-table app on reference cases", () => {
           traceKey: "extract-invoice",
           requirements: ["structured_output"],
         },
+        {
+          path: "src/lib/triage.ts",
+          slug: "js-ai-sdk-generate-text",
+          traceKey: "triage-ticket",
+          requirements: ["tools", "tool_choice"],
+        },
       ]),
     );
-    expect(scan.records).toHaveLength(6);
+    expect(scan.records).toHaveLength(7);
     const enrich = scan.records.filter(
       ({ traceKey }) =>
         traceKey === "enrich-summary" || traceKey === "enrich-keywords",
@@ -151,7 +159,7 @@ describe("lookup-table app on reference cases", () => {
         ({ callSite, traceKey }) =>
           callSite.path === "src/lib/enrich.ts" && traceKey === undefined,
       )!.callSite.line,
-    ).toBe(26);
+    ).toBe(34);
     expect(
       scan.records.every(({ currentModel }) => currentModel === null),
     ).toBe(true);
@@ -169,9 +177,12 @@ describe("lookup-table app on reference cases", () => {
     expect(
       reconcile.traceStepBindings.every(({ via }) => via === "trace_key"),
     ).toBe(true);
+    // These cases hold no triage-ticket family, so its call site has no traced model.
     for (const record of reconcile.records) {
       expect(record.currentModel).toBe(
-        record.traceKey === undefined ? null : "acme/large-1",
+        record.traceKey === undefined || record.traceKey === "triage-ticket"
+          ? null
+          : "acme/large-1",
       );
     }
 
@@ -207,6 +218,42 @@ describe("lookup-table app on reference cases", () => {
     }
     const report = await readFile(output.reportPath, "utf8");
     expect(report).toContain("bound_call_sites_not_replayable");
+    // A run with no tool or JSON case keeps the report's sections and keys.
+    expect(report.split("\n").filter((line) => line.startsWith("## "))).toEqual(
+      [
+        "## Family verdicts",
+        "## Blocked families",
+        "## Reference ceilings",
+        "## Gates",
+        "## Selection",
+        "## Candidate provider errors",
+        "## Confirm",
+        "## Judge disagreement",
+        "## Cost and latency receipts",
+        "## Spend",
+        "## Stratum weights (corpus_only)",
+        "## Caps",
+      ],
+    );
+    const reportJson = JSON.parse(
+      await storeText(
+        new FsStore(storeRoot),
+        reportKey("project", "report.json"),
+      ),
+    ) as Record<string, unknown>;
+    expect(Object.keys(reportJson)).toEqual([
+      "verdicts",
+      "families",
+      "referenceCeilings",
+      "judgeDisagreement",
+      "spend",
+      "stratumWeights",
+      "caps",
+      "candidateErrors",
+      "receipts",
+      "blockedFamilies",
+      "apply",
+    ]);
     // Every call here writes its functionId as a literal.
     expect(report).not.toContain("take their functionId from the caller");
     expect(await allFileText(storeRoot)).not.toContain(secret);

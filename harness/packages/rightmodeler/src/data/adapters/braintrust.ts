@@ -3,6 +3,7 @@ import {
   jsonValue,
   optionalString,
   optionalUsage,
+  requestFields,
   requiredString,
   sampleRecords,
 } from "./shared.js";
@@ -39,6 +40,7 @@ export const braintrustAdapter = createRowAdapter({
     );
     const metadata = isRecord(record.metadata) ? record.metadata : {};
     const metrics = isRecord(record.metrics) ? record.metrics : {};
+    const params = isRecord(metadata.params) ? metadata.params : {};
     const model = requiredString(
       metadata.model,
       `Braintrust record ${recordIndex + 1} metadata.model`,
@@ -75,6 +77,11 @@ export const braintrustAdapter = createRowAdapter({
             format,
           ),
           ...(usage === undefined ? {} : { usage }),
+          ...requestFields({
+            tools: [params.tools],
+            toolChoice: params.tool_choice,
+            responseFormat: params.response_format,
+          }),
           trajectoryId: traceId,
           ...(optionalString(attributes.name) === undefined
             ? {}

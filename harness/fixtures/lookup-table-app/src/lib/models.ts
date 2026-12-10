@@ -6,6 +6,7 @@ const MODELS = {
   enricher: "acme/large-1",
   agent: "acme/large-1",
   vision: "acme/large-1",
+  triage: "acme/large-1",
 };
 
 export type Layer = keyof typeof MODELS;
@@ -15,6 +16,7 @@ export const LAYER = {
   enricher: "enricher",
   agent: "agent",
   vision: "vision",
+  triage: "triage",
 } as const satisfies Record<Layer, Layer>;
 
 export function modelFor(layer: Layer) {

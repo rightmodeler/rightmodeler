@@ -39,7 +39,28 @@ const casesPath = fileURLToPath(
     import.meta.url,
   ),
 );
+const toolCasesPath = fileURLToPath(
+  new URL(
+    "../../../fixtures/reference-cases/lookup-table-app-tools.jsonl",
+    import.meta.url,
+  ),
+);
 const textFamilies = ["enrich-keywords", "enrich-summary", "router"];
+// A stub on which acme/small-1 takes tools and a response format and answers each tool or
+// JSON step with the recorded move.
+const toolStub = {
+  nextMoves: { "acme/small-1": "same" },
+  supportedParameters: {
+    "acme/small-1": [
+      "max_tokens",
+      "temperature",
+      "tools",
+      "tool_choice",
+      "response_format",
+      "structured_outputs",
+    ],
+  },
+} satisfies Parameters<typeof startStub>[0];
 const apiKeyEnv = "RIGHTMODELER_HELPER_APPS_API_KEY";
 const tokenEnv = "RIGHTMODELER_HELPER_APPS_GITHUB_TOKEN";
 const githubToken = "github-helper-apps-token";
@@ -73,8 +94,8 @@ interface CaseLine {
   case_id: string;
 }
 
-async function caseLines(): Promise<CaseLine[]> {
-  return (await readFile(casesPath, "utf8"))
+async function caseLines(path = casesPath): Promise<CaseLine[]> {
+  return (await readFile(path, "utf8"))
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line) as CaseLine);
@@ -124,8 +145,12 @@ async function textCases(families = textFamilies): Promise<CaseLine[]> {
 
 // init through report against the stub provider. One named candidate keeps each run
 // short; binding does not depend on it.
-async function initThroughReport(repo: string, traces: string) {
-  const stub = await startStub();
+async function initThroughReport(
+  repo: string,
+  traces: string,
+  stubOptions: Parameters<typeof startStub>[0] = {},
+) {
+  const stub = await startStub(stubOptions);
   let result;
   try {
     result = await runCli(
@@ -179,6 +204,8 @@ async function initThroughReport(repo: string, traces: string) {
       family: string;
       currentModel: string | null;
       tracedModel?: string;
+      needsTools: boolean;
+      needsStructuredOutput: boolean;
     }>;
   };
   return {
@@ -781,6 +808,140 @@ describe("helper apps on reference cases", () => {
         outsideCall("src/lib/router.ts", 15),
       ]);
     });
+  });
+
+  it("one-family: replays tool families on the helper, leaves the one with tool history unconfirmed, and apply refuses the helper", async () => {
+    // triage-ticket's cases are first steps with tools and a forced tool choice. chat-agent's
+    // second steps hold the model's own earlier tool call, so the family needs confirmation,
+    // which cannot target a call that takes its functionId from the caller.
+    const { repo, traces, storeRoot } = await helperApp(
+      "one-family",
+      (await caseLines(toolCasesPath)).filter(({ name }) =>
+        ["chat-agent", "triage-ticket"].includes(name),
+      ),
+    );
+    const run = await initThroughReport(repo, traces, toolStub);
+
+    expect(run.code, run.stderr).toBe(1);
+    expect(run.outcomes).toEqual({
+      "chat-agent": "recommend (unconfirmed)",
+      "triage-ticket": "recommend",
+    });
+    expect(run.blockers["chat-agent"]).toBe(
+      "Sandbox confirmation cannot target a call site that takes its functionId from the caller. Give each call its own literal functionId to confirm this family.",
+    );
+    expect(run.report).not.toContain("--modeb-config");
+    expect(run.callerKeyWarnings).toEqual([
+      "src/lib/llm.ts:12 takes its functionId from the caller. Families chat-agent, triage-ticket are replayed on it by the functionId in their traces, not by a literal in the code. apply will not edit this call.",
+    ]);
+    expectDerivedPerFamily(run, ["chat-agent", "triage-ticket"], 12);
+    // The helper sets no tools, so each step needs tools because of the cases placed on it.
+    expect(
+      run.steps.map(({ family, needsTools, needsStructuredOutput }) => [
+        family,
+        needsTools,
+        needsStructuredOutput,
+      ]),
+    ).toEqual([
+      ["chat-agent", true, false],
+      ["triage-ticket", true, false],
+    ]);
+    expect(run.report).toContain(
+      "Tool steps are replayed one step at a time on the recorded conversation. No tool is run.",
+    );
+
+    expect(await refusedDryRun(repo, "one-family", storeRoot)).toEqual([
+      outsideCall("src/lib/llm.ts", 12),
+    ]);
+  });
+
+  it("literal-key: replays tool and JSON cases against the model a lookup key's cases ran", async () => {
+    // Both case files. The text lines of chat-agent and extract-invoice carry neither tools
+    // nor a schema, so they stay out; the tool and JSON lines are replayed.
+    const families = ["chat-agent", "extract-invoice"];
+    const { repo, traces, storeRoot } = await helperApp(
+      "literal-key",
+      [...(await caseLines()), ...(await caseLines(toolCasesPath))].filter(
+        ({ name }) => families.includes(name),
+      ),
+    );
+    const run = await initThroughReport(repo, traces, toolStub);
+
+    expect(run.code, run.stderr).toBe(1);
+    expect(run.outcomes).toEqual({
+      "chat-agent": "recommend (unconfirmed)",
+      "extract-invoice": "recommend",
+    });
+    // chat-agent's functionId is a literal, so the usual confirmation blocker applies.
+    expect(run.blockers["chat-agent"]).toBe(
+      "Missing --modeb-config for cascade confirmation.",
+    );
+    expect(run.messages("family_cases_left_out")).toEqual([
+      "Family chat-agent: 4 of 88 traced cases were left out of the replay sample: 4 came from a call site that needs tools the traces did not record.",
+      "Family extract-invoice: 4 of 88 traced cases were left out of the replay sample: 4 came from a call site that needs a response schema the traces did not record.",
+    ]);
+    const notInCatalog = (family: string, site: string, key: string) =>
+      `Family ${family}: the model written at ${site} (${key}) is not in the provider catalog. The recorded cases ran acme/large-1, which is used as the current model. apply will not edit this call.`;
+    expect(run.messages("scanned_model_not_in_catalog").sort()).toEqual([
+      notInCatalog("chat-agent", "src/app/api/chat/route.ts:10", "agent"),
+      notInCatalog("extract-invoice", "src/lib/extract.ts:17", "vision"),
+    ]);
+    expect(
+      run.steps.map(
+        ({
+          family,
+          currentModel,
+          tracedModel,
+          needsTools,
+          needsStructuredOutput,
+        }) => ({
+          family,
+          currentModel,
+          tracedModel,
+          needsTools,
+          needsStructuredOutput,
+        }),
+      ),
+    ).toEqual([
+      {
+        family: "chat-agent",
+        currentModel: "agent",
+        tracedModel: "acme/large-1",
+        needsTools: true,
+        needsStructuredOutput: false,
+      },
+      {
+        family: "extract-invoice",
+        currentModel: "vision",
+        tracedModel: "acme/large-1",
+        needsTools: false,
+        needsStructuredOutput: true,
+      },
+    ]);
+    const shortlisted = (
+      (await readStageArtifact(storeRoot, "replay")) as {
+        candidates: Array<{
+          stepId: string;
+          candidates: Array<{ id: string }>;
+          resolvedCurrentModelId?: string;
+          currentModelSource?: string;
+        }>;
+      }
+    ).candidates;
+    for (const { stepId } of run.steps) {
+      expect(
+        shortlisted.find((entry) => entry.stepId === stepId),
+      ).toMatchObject({
+        candidates: [{ id: "acme/small-1" }],
+        resolvedCurrentModelId: "acme/large-1",
+        currentModelSource: "traces",
+      });
+    }
+
+    // The JSON family is recommended, and its lookup key is never rewritten.
+    expect(await refusedDryRun(repo, "literal-key", storeRoot)).toEqual([
+      outsideCall("src/lib/extract.ts", 17),
+    ]);
   });
 
   it("literal-key: keeps a lookup key absent when its cases ran two models", async () => {

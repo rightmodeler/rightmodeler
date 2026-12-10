@@ -69,6 +69,18 @@ const aiSdkAppPath = fileURLToPath(
 const lookupTableAppPath = fileURLToPath(
   new URL("../../../../fixtures/lookup-table-app", import.meta.url),
 );
+const toolLoopAppPath = fileURLToPath(
+  new URL("../../../../fixtures/tool-loop-app", import.meta.url),
+);
+export const toolLoopTracesPath = fileURLToPath(
+  new URL(
+    "../../../../fixtures/traces/ai-sdk-v7-tool-loop.jsonl",
+    import.meta.url,
+  ),
+);
+const referenceCasesDir = fileURLToPath(
+  new URL("../../../../fixtures/reference-cases/", import.meta.url),
+);
 export const aiSdkLegacyTracesPath = fileURLToPath(
   new URL(
     "../../../../fixtures/traces/ai-sdk-v7-legacy.jsonl",
@@ -119,6 +131,11 @@ export interface RecordingStubProvider extends StubProvider {
   getRequests(): Array<Record<string, unknown>>;
 }
 
+// What a model answers to a request that offers tools or asks for JSON
+// (fixtures/stub-provider/server.mjs, nextMoveAnswer).
+export type StubNextMove =
+  "same" | "other_tool" | "unknown_tool" | "break_schema" | "text" | "cut_off";
+
 interface StubProviderModule {
   startStubProvider(options: {
     port: number;
@@ -132,6 +149,8 @@ interface StubProviderModule {
     rateLimitMessageIncludes?: string;
     releasedDaysAgo?: Record<string, number>;
     servedModels?: Record<string, string>;
+    nextMoves?: Record<string, StubNextMove>;
+    supportedParameters?: Record<string, string[]>;
   }): Promise<RecordingStubProvider>;
 }
 
@@ -350,6 +369,44 @@ export async function lookupTableFixtureCopy(
   await cp(lookupTableAppPath, repo, { recursive: true });
   await initializeFixtureRepository(repo);
   return { root, repo };
+}
+
+export async function toolLoopFixtureCopy(
+  label: string,
+): Promise<{ root: string; repo: string }> {
+  const root = await mkdtemp(join(tmpdir(), `rightmodeler-${label}-`));
+  temporaryDirectories.push(root);
+  const repo = join(root, "tool-loop-app");
+  await cp(toolLoopAppPath, repo, { recursive: true });
+  await initializeFixtureRepository(repo);
+  return { root, repo };
+}
+
+// A trace directory holding both reference case files of the lookup-table app, keeping
+// only the lines of the named families when names are given.
+export async function lookupTableCases(
+  root: string,
+  names?: readonly string[],
+): Promise<string> {
+  const dir = join(root, "reference-cases");
+  await mkdir(dir, { recursive: true });
+  for (const file of [
+    "lookup-table-app.jsonl",
+    "lookup-table-app-tools.jsonl",
+  ]) {
+    const lines = (await readFile(join(referenceCasesDir, file), "utf8"))
+      .split("\n")
+      .filter(
+        (line) =>
+          line !== "" &&
+          (names === undefined ||
+            names.includes((JSON.parse(line) as { name: string }).name)),
+      );
+    if (lines.length > 0) {
+      await writeFile(join(dir, file), `${lines.join("\n")}\n`);
+    }
+  }
+  return dir;
 }
 
 export async function fixtureHome(root: string): Promise<string> {
@@ -700,6 +757,8 @@ export async function startStub(
     rateLimitMessageIncludes?: string;
     releasedDaysAgo?: Record<string, number>;
     servedModels?: Record<string, string>;
+    nextMoves?: Record<string, StubNextMove>;
+    supportedParameters?: Record<string, string[]>;
   } = {},
 ): Promise<RecordingStubProvider> {
   const module = (await import(stubModuleUrl)) as StubProviderModule;

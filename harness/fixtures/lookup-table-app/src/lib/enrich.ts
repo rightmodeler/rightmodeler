@@ -8,13 +8,21 @@ export async function enrichDocument(doc: string) {
       model: modelFor(LAYER.enricher),
       system: "Summarize the document in one sentence.",
       prompt: doc,
-      telemetry: { functionId: "enrich-summary" },
+      telemetry: {
+        functionId: "enrich-summary",
+        recordInputs: false,
+        recordOutputs: false,
+      },
     }),
     generateText({
       model: modelFor(LAYER.enricher),
       system: "List three keywords for the document, separated by commas.",
       prompt: doc,
-      telemetry: { functionId: "enrich-keywords" },
+      telemetry: {
+        functionId: "enrich-keywords",
+        recordInputs: false,
+        recordOutputs: false,
+      },
     }),
   ]);
   return { summary: summary.text, keywords: keywords.text };
@@ -23,11 +31,19 @@ export async function enrichDocument(doc: string) {
 export async function enrichWithRetry(doc: string): Promise<string> {
   try {
     return (
-      await generateText({ model: modelFor(LAYER.enricher), prompt: doc })
+      await generateText({
+        model: modelFor(LAYER.enricher),
+        prompt: doc,
+        telemetry: { recordInputs: false, recordOutputs: false },
+      })
     ).text;
   } catch {
     return (
-      await generateText({ model: modelFor(LAYER.enricher), prompt: doc })
+      await generateText({
+        model: modelFor(LAYER.enricher),
+        prompt: doc,
+        telemetry: { recordInputs: false, recordOutputs: false },
+      })
     ).text;
   }
 }

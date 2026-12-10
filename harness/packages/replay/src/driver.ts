@@ -17,12 +17,20 @@ import {
   type Store,
 } from "@rightmodeler/core";
 import {
+  candidateNextMove,
   judgeExecution,
   judgePreference,
   PREFERENCE_RUBRIC_VERSION,
+  recordedNextMove,
+  renderJsonAnswer,
+  renderNextMove,
+  validateNextMove,
   type CorpusSplit,
   type JudgeChat,
   type JudgeChatResult,
+  type NextMove,
+  type ResponseFormat,
+  type ToolDefinition,
 } from "@rightmodeler/kernel";
 
 import {
@@ -36,6 +44,7 @@ import {
   estimateInputTokens,
   isUsageLimit,
   type ChatMessage,
+  type ChatResponse,
   type ModelCatalogEntry,
   type ModelPricing,
   ProviderConfigurationError,
@@ -43,6 +52,7 @@ import {
   ProviderResponseError,
   type ProviderAttempt,
   type ProviderClient,
+  type TextChatMessage,
 } from "./provider.js";
 import type { SubstitutedResponse } from "./provenance.js";
 import type { ReplayStep, StepShortlist } from "./shortlist.js";
@@ -85,10 +95,15 @@ export interface ReplayModeAInput {
     warning?: (code: string, message: string) => void;
     providerId?: string;
   };
+  // The JSON Schema check for the validity of a tool or JSON case's answer.
+  // Required when such cases are judged.
+  validate?: SchemaCheck;
   store: Store;
   budget: Budget;
   concurrency: number;
 }
+
+type SchemaCheck = Parameters<typeof validateNextMove>[0]["validate"];
 
 interface BlockedCellBase {
   stepId: string;
@@ -117,7 +132,7 @@ interface ReplayCell {
 interface JudgeCell {
   readonly cell: ReplayCell;
   readonly executionId: string;
-  readonly candidateOutput: string;
+  readonly candidateOutput: JsonValue;
   readonly recordAttempt: (
     attempt: ProviderAttempt,
     logicalCallId?: ReturnType<typeof randomUUID>,
@@ -156,7 +171,7 @@ async function replayFactState(
   readonly unusableJudges: Set<string>;
   readonly unassessed: Map<
     string,
-    { executionId: string; candidateOutput: string }
+    { executionId: string; candidateOutput: JsonValue }
   >;
 }> {
   const ledger = await readLedger(store, projectId);
@@ -193,13 +208,14 @@ async function replayFactState(
   }
   const unassessed = new Map<
     string,
-    { executionId: string; candidateOutput: string }
+    { executionId: string; candidateOutput: JsonValue }
   >();
   for (const execution of executions) {
     if (
       execution.attribution === "ok" &&
       execution.terminalOutcome === "success" &&
-      typeof execution.finalOutput === "string" &&
+      (typeof execution.finalOutput === "string" ||
+        storedToolMove(execution.finalOutput) !== undefined) &&
       !assessed.has(execution.executionId)
     ) {
       unassessed.set(
@@ -253,8 +269,8 @@ function cellsFor(input: ReplayModeAInput): ReplayCell[] {
 export function toWireMessages(
   messages: readonly JsonValue[],
   system?: string,
-): ChatMessage[] {
-  const wire = messages.map((message, index): ChatMessage => {
+): TextChatMessage[] {
+  const wire = messages.map((message, index): TextChatMessage => {
     if (
       typeof message !== "object" ||
       message === null ||
@@ -274,7 +290,7 @@ export function toWireMessages(
     }
     if (Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
       throw new Error(
-        `Recorded message ${index + 1} carries tool calls, which replay does not send yet`,
+        `Recorded message ${index + 1} carries tool calls, which replay sends only with tool definitions or a response schema`,
       );
     }
     const content = (() => {
@@ -286,6 +302,12 @@ export function toWireMessages(
       }
       return message.parts
         .map((part, partIndex) => {
+          const type = jsonObjectOf(part)?.type;
+          if (type === "tool_call" || type === "tool_call_response") {
+            throw new Error(
+              `Recorded message ${index + 1} carries ${type === "tool_call" ? "tool calls" : "a tool result"}, which replay sends only with tool definitions or a response schema`,
+            );
+          }
           if (
             typeof part !== "object" ||
             part === null ||
@@ -309,6 +331,267 @@ export function toWireMessages(
     }
     return { role, content, tool_call_id: message.tool_call_id };
   });
+  return system === undefined
+    ? wire
+    : [{ role: "system", content: system }, ...wire];
+}
+
+interface RecordedToolMessage {
+  readonly number: number;
+  readonly role: "system" | "developer" | "user" | "assistant" | "tool";
+  readonly text: string;
+  readonly hasText: boolean;
+  readonly calls: readonly {
+    id: string | undefined;
+    name: string;
+    arguments: string;
+  }[];
+  readonly results: readonly { id: string | undefined; content: string }[];
+}
+
+function jsonObjectOf(value: JsonValue | undefined) {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value
+    : undefined;
+}
+
+function recordedCallId(value: JsonValue | undefined): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+// Arguments go out as the JSON text the provider expects. Text that does not parse as an
+// object (a redacted trace can hold such text) cannot be sent.
+function recordedArguments(value: JsonValue | undefined, number: number) {
+  if (jsonObjectOf(value) !== undefined) return JSON.stringify(value);
+  if (typeof value === "string") {
+    try {
+      if (jsonObjectOf(JSON.parse(value) as JsonValue) !== undefined) {
+        return value;
+      }
+    } catch {
+      // Not JSON: refused below.
+    }
+  }
+  throw new Error(
+    `Recorded message ${number}: tool call arguments are not valid JSON`,
+  );
+}
+
+function readToolMessage(
+  message: JsonValue,
+  number: number,
+): RecordedToolMessage | undefined {
+  const entry = jsonObjectOf(message);
+  if (entry === undefined) {
+    throw new Error(`Recorded message ${number} must be an object`);
+  }
+  // Some readers keep the offered tool definitions as an entry with no role.
+  if (
+    entry.role === undefined &&
+    (entry.tools !== undefined || entry.tool_definitions !== undefined)
+  ) {
+    return undefined;
+  }
+  const role = entry.role;
+  if (
+    role !== "system" &&
+    role !== "developer" &&
+    role !== "user" &&
+    role !== "assistant" &&
+    role !== "tool"
+  ) {
+    throw new Error(`Recorded message ${number}.role is unsupported`);
+  }
+  const unknownShape = (what: string) =>
+    new Error(
+      `Recorded message ${number} has a shape replay does not know (${what})`,
+    );
+  if (entry.function_call !== undefined && entry.function_call !== null) {
+    throw unknownShape("function_call");
+  }
+  if (Object.keys(entry).some((key) => key.startsWith("tool_calls."))) {
+    throw unknownShape("flattened tool call keys");
+  }
+  const calls: RecordedToolMessage["calls"][number][] = [];
+  const results: RecordedToolMessage["results"][number][] = [];
+  if (entry.tool_calls !== undefined && entry.tool_calls !== null) {
+    if (!Array.isArray(entry.tool_calls)) throw unknownShape("tool_calls");
+    for (const call of entry.tool_calls) {
+      const fn = jsonObjectOf(jsonObjectOf(call)?.function);
+      if (typeof fn?.name !== "string" || fn.name.length === 0) {
+        throw unknownShape("tool_calls");
+      }
+      calls.push({
+        id: recordedCallId(jsonObjectOf(call)!.id),
+        name: fn.name,
+        arguments: recordedArguments(fn.arguments, number),
+      });
+    }
+  }
+  const texts: string[] = [];
+  if (typeof entry.content === "string") {
+    texts.push(entry.content);
+  } else if (entry.content !== undefined && entry.content !== null) {
+    throw unknownShape("content");
+  } else if (Array.isArray(entry.parts)) {
+    for (const [partIndex, value] of entry.parts.entries()) {
+      const part = jsonObjectOf(value);
+      if (part?.type === "text" && typeof part.content === "string") {
+        texts.push(part.content);
+      } else if (part?.type === "reasoning") {
+        // The model's reasoning is not part of the conversation it is sent.
+      } else if (part?.type === "tool_call") {
+        if (typeof part.name !== "string" || part.name.length === 0) {
+          throw unknownShape("tool_call part");
+        }
+        calls.push({
+          id: recordedCallId(part.id),
+          name: part.name,
+          arguments: recordedArguments(part.arguments, number),
+        });
+      } else if (part?.type === "tool_call_response") {
+        const response =
+          part.response !== undefined ? part.response : part.result;
+        if (response === undefined) {
+          throw unknownShape("tool result without a response");
+        }
+        results.push({
+          id: recordedCallId(part.id),
+          content:
+            typeof response === "string" ? response : JSON.stringify(response),
+        });
+      } else {
+        throw new Error(
+          `Recorded message ${number}.parts[${partIndex}] is neither text, reasoning nor a tool part`,
+        );
+      }
+    }
+  } else if (calls.length === 0) {
+    throw new Error(
+      `Recorded message ${number} must have string content or text parts`,
+    );
+  }
+  if (calls.length > 0 && role !== "assistant") {
+    throw unknownShape("tool call outside an assistant message");
+  }
+  if (results.length > 0 && role !== "tool") {
+    throw unknownShape("tool result outside a tool message");
+  }
+  if (role === "tool" && results.length > 0 && texts.length > 0) {
+    throw unknownShape("text beside tool results");
+  }
+  if (role === "tool" && results.length === 0) {
+    if (typeof entry.tool_call_id !== "string") {
+      throw new Error(
+        `Recorded message ${number}.tool_call_id must be a string`,
+      );
+    }
+    results.push({
+      id: recordedCallId(entry.tool_call_id),
+      content: texts.join("\n"),
+    });
+  }
+  return {
+    number,
+    role,
+    text: texts.join("\n"),
+    hasText: texts.length > 0,
+    calls,
+    results,
+  };
+}
+
+// Tool and JSON cases send the conversation up to the step with its earlier tool calls and
+// tool results, in the OpenAI Chat Completions shape. Such a provider refuses a tool message
+// that does not answer the assistant message right before it, and an assistant tool call left
+// without a result, so those conversations are refused here instead.
+export function toToolWireMessages(
+  messages: readonly JsonValue[],
+  system?: string,
+): ChatMessage[] {
+  const recorded = messages.flatMap((message, index) => {
+    const read = readToolMessage(message, index + 1);
+    return read === undefined ? [] : [read];
+  });
+  const recordedIds = new Set(
+    recorded.flatMap(({ calls, results }) =>
+      [...calls, ...results].flatMap(({ id }) =>
+        id === undefined ? [] : [id],
+      ),
+    ),
+  );
+  const earlierCallIds = new Set<string>();
+  let open:
+    | {
+        number: number;
+        calls: { id: string; recorded: boolean; answered: boolean }[];
+      }
+    | undefined;
+  const closeOpenCalls = () => {
+    if (open?.calls.some(({ answered }) => !answered)) {
+      throw new Error(
+        `Recorded message ${open.number} has a tool call with no result after it`,
+      );
+    }
+    open = undefined;
+  };
+  const wire: ChatMessage[] = [];
+  for (const message of recorded) {
+    if (message.role === "tool") {
+      for (const result of message.results) {
+        const matching = (open?.calls ?? []).filter(
+          (call) =>
+            result.id === undefined || (call.recorded && call.id === result.id),
+        );
+        const call = matching.find(({ answered }) => !answered);
+        if (call === undefined) {
+          throw new Error(
+            matching.length > 0
+              ? `Recorded message ${message.number} has a second result for a tool call`
+              : result.id !== undefined && earlierCallIds.has(result.id)
+                ? `Recorded message ${message.number} has a tool result that does not directly follow its call`
+                : `Recorded message ${message.number} has a tool result whose call is not in an earlier assistant message`,
+          );
+        }
+        call.answered = true;
+        wire.push({
+          role: "tool",
+          content: result.content,
+          tool_call_id: call.id,
+        });
+      }
+      continue;
+    }
+    closeOpenCalls();
+    if (message.calls.length === 0) {
+      wire.push({ role: message.role, content: message.text });
+      continue;
+    }
+    const calls = message.calls.map((call, callIndex) => {
+      let id = call.id ?? `call_${message.number}_${callIndex + 1}`;
+      while (call.id === undefined && recordedIds.has(id)) id += "_";
+      if (call.id !== undefined) earlierCallIds.add(call.id);
+      return { ...call, id, recorded: call.id !== undefined };
+    });
+    open = {
+      number: message.number,
+      calls: calls.map(({ id, recorded }) => ({
+        id,
+        recorded,
+        answered: false,
+      })),
+    };
+    wire.push({
+      role: "assistant",
+      content: message.hasText ? message.text : null,
+      tool_calls: calls.map(({ id, name, arguments: args }) => ({
+        id,
+        type: "function",
+        function: { name, arguments: args },
+      })),
+    });
+  }
+  closeOpenCalls();
   return system === undefined
     ? wire
     : [{ role: "system", content: system }, ...wire];
@@ -349,6 +632,130 @@ export function recordedAnswerText(output: JsonValue): string {
   return JSON.stringify(output);
 }
 
+// The preference request shows the conversation as text only, so it is never
+// asked on a tool case, nor on a case whose conversation is not text.
+export function preferenceAskable(
+  recordedCase: Pick<RecordedCase, "tools" | "messages" | "system">,
+): boolean {
+  if (recordedCase.tools !== undefined) return false;
+  try {
+    toWireMessages(recordedCase.messages, recordedCase.system);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// A tool case (the step recorded tool definitions) or a JSON case (it recorded
+// a response format). Every other case takes the text path unchanged.
+function hasRequestExtras(recordedCase: RecordedCase): boolean {
+  return (
+    recordedCase.tools !== undefined ||
+    recordedCase.responseFormat !== undefined
+  );
+}
+
+// An answer with tool calls is stored with its text and its calls; any other
+// answer is stored as its text, as a text case's always is.
+function storedAnswer(response: ChatResponse): JsonValue {
+  if (response.toolCalls === undefined) return response.content;
+  const move = candidateNextMove(response);
+  return {
+    text: move.text,
+    toolCalls: move.toolCalls.map((call) => ({
+      name: call.name,
+      arguments: call.arguments,
+    })),
+  };
+}
+
+// The stored answer with tool calls, read back exactly as storedAnswer writes it.
+function storedToolMove(value: JsonValue): NextMove | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const { text, toolCalls } = value;
+  if (
+    Object.keys(value).length !== 2 ||
+    (typeof text !== "string" && text !== null) ||
+    !Array.isArray(toolCalls)
+  ) {
+    return undefined;
+  }
+  const calls = toolCalls.map((call) =>
+    typeof call === "object" &&
+    call !== null &&
+    !Array.isArray(call) &&
+    typeof call.name === "string" &&
+    call.arguments !== undefined
+      ? { name: call.name, arguments: call.arguments }
+      : undefined,
+  );
+  return calls.every((call) => call !== undefined)
+    ? { text: text ?? null, toolCalls: calls }
+    : undefined;
+}
+
+function storedMove(value: JsonValue): NextMove {
+  return typeof value === "string"
+    ? candidateNextMove({ content: value })
+    : storedToolMove(value)!;
+}
+
+// What the judge compares. A text case passes exactly what it always has, and
+// so does a tool case whose two answers are both text. A move with tool calls
+// is rendered without call ids, and a JSON case's text answer as canonical JSON.
+function judgedAnswers(
+  recordedCase: RecordedCase,
+  candidateOutput: JsonValue,
+): { readonly reference: string; readonly candidate: string } {
+  const recordedText = recordedAnswerText(recordedCase.referenceOutput);
+  if (!hasRequestExtras(recordedCase)) {
+    return { reference: recordedText, candidate: candidateOutput as string };
+  }
+  const shown = (move: NextMove | undefined, text: string) =>
+    move !== undefined && move.toolCalls.length > 0
+      ? renderNextMove(move)
+      : recordedCase.responseFormat === undefined
+        ? text
+        : renderJsonAnswer(text);
+  return {
+    reference: shown(
+      recordedNextMove(recordedCase.referenceOutput),
+      recordedText,
+    ),
+    candidate:
+      typeof candidateOutput === "string"
+        ? shown(undefined, candidateOutput)
+        : renderNextMove(storedMove(candidateOutput)),
+  };
+}
+
+// Output that cannot be valid for the step: a tool it was not offered,
+// arguments that break the tool's schema, or JSON that breaks the response
+// schema. The check is skipped when the recorded answer fails it too, or
+// cannot be read, so a schema the recorded model did not meet fails no one.
+function invalidOutput(
+  recordedCase: RecordedCase,
+  candidateOutput: JsonValue,
+  validate: SchemaCheck,
+): { readonly reason: string; readonly detail: string } | undefined {
+  if (!hasRequestExtras(recordedCase)) return undefined;
+  const check = (move: NextMove) =>
+    validateNextMove({
+      move,
+      tools: recordedCase.tools as unknown as
+        readonly ToolDefinition[] | undefined,
+      responseFormat: recordedCase.responseFormat as unknown as
+        ResponseFormat | undefined,
+      validate,
+    });
+  const recorded = recordedNextMove(recordedCase.referenceOutput);
+  if (recorded === undefined || !check(recorded).valid) return undefined;
+  const result = check(storedMove(candidateOutput));
+  return result.valid ? undefined : result;
+}
+
 export async function replayModeA(
   input: ReplayModeAInput,
 ): Promise<ReplayModeAResult> {
@@ -377,6 +784,13 @@ export async function replayModeA(
   const judges = input.judge?.rankedModels.slice(0, 4) ?? [];
   if (input.judge !== undefined && judges.length === 0) {
     throw new Error("At least one ranked judge model is required");
+  }
+  if (
+    input.judge !== undefined &&
+    input.validate === undefined &&
+    input.cases.some(hasRequestExtras)
+  ) {
+    throw new Error("Judging tool or JSON cases requires a schema check");
   }
   const judgeProviderId = input.judge?.providerId ?? input.provider.providerId;
   const unusableJudges = replayState.unusableJudges;
@@ -425,6 +839,51 @@ export async function replayModeA(
         },
       }),
     );
+  }
+
+  // Invalid output fails without a judge call, so it writes no judge spend.
+  async function completeAsInvalid(
+    job: JudgeCell,
+    invalid: { readonly reason: string; readonly detail: string },
+  ): Promise<void> {
+    const assessmentId = mintAssessmentId();
+    await writeReplayFact(
+      input.store,
+      input.budget.projectId,
+      assessmentId,
+      assessmentSchema.parse({
+        assessmentId,
+        executionId: job.executionId,
+        evaluatorId: "next-move-validity",
+        metricName: "replacement-quality",
+        score: 0,
+        passed: false,
+        rubricVersion: "next-move-v1",
+        artifactRef: {
+          deterministic: true,
+          outcome: "invalid_output",
+          reason: invalid.reason,
+          detail: invalid.detail,
+        },
+      }),
+    );
+  }
+
+  // The validity check comes first; everything it does not fail goes to the
+  // judge. It runs here rather than in the judge queue so that it never
+  // depends on a usable judge.
+  async function settle(job: JudgeCell): Promise<void> {
+    const invalid = invalidOutput(
+      job.cell.recordedCase,
+      job.candidateOutput,
+      input.validate!,
+    );
+    if (invalid !== undefined) {
+      await completeAsInvalid(job, invalid);
+      return;
+    }
+    judgeQueue.push(job);
+    pumpJudges();
   }
 
   async function recordJudgeFailure(
@@ -576,8 +1035,7 @@ export async function replayModeA(
         judgeModel: judge.judgeModel,
         supportsStructuredOutput: judge.supportsStructuredOutput,
         task: job.cell.recordedCase.task,
-        reference: recordedAnswerText(job.cell.recordedCase.referenceOutput),
-        candidate: job.candidateOutput,
+        ...judgedAnswers(job.cell.recordedCase, job.candidateOutput),
       });
       return { status: "success", assessment };
     } catch (error) {
@@ -808,14 +1266,13 @@ export async function replayModeA(
       result.skipped += 1;
       const pending = replayState.unassessed.get(key);
       if (pending !== undefined && input.judge !== undefined) {
-        judgeQueue.push({
+        await settle({
           cell,
           executionId: pending.executionId,
           candidateOutput: pending.candidateOutput,
           recordAttempt: attemptRecorder(cell, pending.executionId)
             .recordAttempt,
         });
-        pumpJudges();
       }
       return;
     }
@@ -867,12 +1324,13 @@ export async function replayModeA(
 
     const executionId = mintExecutionId();
     const recorder = attemptRecorder(cell, executionId);
+    const extras = hasRequestExtras(cell.recordedCase);
     try {
       let response;
       try {
         response = await input.provider.chat({
           model: cell.candidate.id,
-          messages: toWireMessages(
+          messages: (extras ? toToolWireMessages : toWireMessages)(
             cell.recordedCase.messages,
             cell.recordedCase.system,
           ),
@@ -943,7 +1401,7 @@ export async function replayModeA(
             corpusSplit: cell.recordedCase.corpusSplit,
             selectionStage: cell.step.selectionStage ?? cell.step.corpusSplit,
             terminalOutcome: "abstain",
-            finalOutput: response.content,
+            finalOutput: extras ? storedAnswer(response) : response.content,
             attribution: "substituted",
           }),
         );
@@ -954,9 +1412,14 @@ export async function replayModeA(
         result.completed += 1;
         return;
       }
+      // A tool or JSON answer cut off at the output limit is no answer: its
+      // arguments or object are incomplete, so it is not judged.
       const silentFailure =
-        response.content.trim().length === 0 &&
-        response.usage.outputTokens === 0;
+        (extras && response.finishReason === "length") ||
+        (response.content.trim().length === 0 &&
+          response.toolCalls === undefined &&
+          response.usage.outputTokens === 0);
+      const finalOutput = extras ? storedAnswer(response) : response.content;
       const execution = executionSchema.parse({
         executionId,
         evidenceQuestionId: cell.step.evidenceQuestionId,
@@ -967,7 +1430,7 @@ export async function replayModeA(
         corpusSplit: cell.recordedCase.corpusSplit,
         selectionStage: cell.step.selectionStage ?? cell.step.corpusSplit,
         terminalOutcome: silentFailure ? "failure" : "success",
-        finalOutput: response.content,
+        finalOutput,
         attribution: silentFailure ? "silent-failure" : "ok",
       });
       await writeReplayFact(
@@ -978,13 +1441,12 @@ export async function replayModeA(
       );
       result.completed += 1;
       if (silentFailure || input.judge === undefined) return;
-      judgeQueue.push({
+      await settle({
         cell,
         executionId,
-        candidateOutput: response.content,
+        candidateOutput: finalOutput,
         recordAttempt: recorder.recordAttempt,
       });
-      pumpJudges();
     } finally {
       try {
         clearInterval(heartbeatTimer);
@@ -1121,7 +1583,8 @@ export async function replayPreferences(
         typeof execution.finalOutput !== "string" ||
         gate?.passed !== false ||
         asked.has(execution.executionId) ||
-        recordedCase === undefined
+        recordedCase === undefined ||
+        !preferenceAskable(recordedCase)
       ) {
         return [];
       }

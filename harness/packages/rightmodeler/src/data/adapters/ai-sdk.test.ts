@@ -390,9 +390,22 @@ describe("otel-genai on the AI SDK GenAI dialect", () => {
     );
 
     expect(genai.runs).toHaveLength(144);
-    expect(withoutTimestamps(genai.runs)).toEqual(
-      withoutTimestamps(legacy.runs),
+    // The default GenAI integration records no tool choice and no object schema; only the legacy
+    // dialect does. Tool definitions are in both and stay compared.
+    const withoutLegacyOnlyFields = (runs: readonly NormalizedRun[]) =>
+      withoutTimestamps(runs).map(({ traceId, steps }) => ({
+        traceId,
+        steps: steps.map(
+          ({ toolChoice: _toolChoice, responseFormat: _format, ...step }) =>
+            step,
+        ),
+      }));
+    expect(withoutLegacyOnlyFields(genai.runs)).toEqual(
+      withoutLegacyOnlyFields(legacy.runs),
     );
+    expect(
+      genai.runs.flatMap(({ steps }) => steps).some((step) => step.tools),
+    ).toBe(true);
   });
 
   it("still counts an invoke_agent span with no inference child", () => {

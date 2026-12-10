@@ -1,7 +1,8 @@
-// Writes lookup-table-app.jsonl, the reference cases for ../lookup-table-app, and prints how
-// the corpus split divides them. Run from the repository root after building the harness:
+// Writes lookup-table-app.jsonl and lookup-table-app-tools.jsonl, the reference cases for
+// ../lookup-table-app, and prints how the corpus split divides them. It refuses to change
+// the first file. Run from the repository root after building the harness:
 //   node harness/fixtures/reference-cases/generate.mjs
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { minimumTrialsForFloor } from "../../packages/kernel/dist/index.js";
@@ -9,6 +10,7 @@ import {
   buildCorpus,
   openAiJsonlAdapter,
 } from "../../packages/rightmodeler/dist/data/index.js";
+import { stubArguments } from "../stub-provider/server.mjs";
 
 const MODEL = "acme/large-1";
 // The stub catalog lists two models cheaper than acme/large-1 (acme/small-1, acme/lite-1).
@@ -174,23 +176,224 @@ const records = [
   ),
 ];
 
+// The tool and JSON cases live in a second file, so the first stays byte for byte as it
+// was and its corpus split does not move. The tests that replay these cases give both
+// cheaper stub models tool and response format support.
+const objectSchema = (properties) => ({
+  type: "object",
+  properties,
+  required: Object.keys(properties),
+  additionalProperties: false,
+});
+const fn = (name, description, properties) => ({
+  type: "function",
+  function: { name, description, parameters: objectSchema(properties) },
+});
+// The tools of src/lib/tools.ts, in the order the app offers them.
+const agentTools = [
+  fn("lookupOrder", "Look up the status of an order by its number.", {
+    orderId: { type: "string" },
+  }),
+  fn("refundOrder", "Start a refund for an order.", {
+    orderId: { type: "string" },
+    reason: { type: "string" },
+  }),
+  fn("searchHelp", "Search the help center.", { query: { type: "string" } }),
+];
+const triageTools = [
+  fn("routeTicket", "Send the ticket to a support queue.", {
+    queue: {
+      type: "string",
+      enum: ["billing", "shipping", "account", "other"],
+    },
+  }),
+];
+const invoiceFormat = {
+  type: "json_schema",
+  json_schema: {
+    name: "invoice",
+    strict: true,
+    schema: objectSchema({
+      vendor: { type: "string" },
+      total: { type: "number" },
+      currency: { type: "string" },
+    }),
+  },
+};
+const TOOL_CASES = 84;
+const AGENT_SYSTEM =
+  "You are the support agent. Use the tools to look up orders.";
+
+function toolLine(name, index, messages, message, extras) {
+  const answered = message.tool_calls ?? message.content;
+  return {
+    name,
+    case_id: `${name}-${String(101 + index)}`,
+    model: MODEL,
+    messages,
+    ...extras,
+    response: {
+      choices: [
+        {
+          index: 0,
+          message: { role: "assistant", ...message },
+          finish_reason:
+            message.tool_calls === undefined ? "stop" : "tool_calls",
+        },
+      ],
+    },
+    usage: {
+      prompt_tokens:
+        tokens(JSON.stringify(messages)) + tokens(JSON.stringify(extras)) + 8,
+      completion_tokens: tokens(
+        typeof answered === "string" ? answered : JSON.stringify(answered),
+      ),
+    },
+  };
+}
+
+// The recorded call is the one the stub's "same" move makes from the same text.
+const toolCall = (index, tool, text) => ({
+  id: `call_${String(101 + index)}`,
+  type: "function",
+  function: {
+    name: tool.function.name,
+    arguments: JSON.stringify(stubArguments(tool.function.parameters, text)),
+  },
+});
+
+const toolRecords = [
+  // Even cases are the first step of the loop, answered with a tool call; odd cases are
+  // the second step, whose conversation holds that call and its result.
+  ...range(TOOL_CASES).map((index) => {
+    const orderId = `ORD-${401 + index}`;
+    // The reason lets a refundOrder call fit its schema too, for a test that has a
+    // candidate call another offered tool.
+    const question = `Where is my order? (orderId: ${orderId}, reason: late)`;
+    const messages = [
+      { role: "system", content: AGENT_SYSTEM },
+      { role: "user", content: question },
+    ];
+    const call = toolCall(index, agentTools[0], question);
+    const extras = { tools: agentTools, tool_choice: "auto" };
+    return index % 2 === 0
+      ? toolLine(
+          "chat-agent",
+          index,
+          messages,
+          {
+            content: null,
+            tool_calls: [call],
+          },
+          extras,
+        )
+      : toolLine(
+          "chat-agent",
+          index,
+          [
+            ...messages,
+            { role: "assistant", content: null, tool_calls: [call] },
+            {
+              role: "tool",
+              tool_call_id: call.id,
+              content: JSON.stringify({ orderId, status: "shipped" }),
+            },
+          ],
+          { content: `Order ${orderId} has shipped.` },
+          extras,
+        );
+  }),
+  ...range(TOOL_CASES).map((index) => {
+    const [message, route] = routes[index % routes.length];
+    const ticket = `Ticket ${index + 1}: ${message} (queue: ${route})`;
+    return toolLine(
+      "triage-ticket",
+      index,
+      [
+        {
+          role: "system",
+          content: "Send the ticket to the right support queue.",
+        },
+        { role: "user", content: ticket },
+      ],
+      { content: null, tool_calls: [toolCall(index, triageTools[0], ticket)] },
+      { tools: triageTools, tool_choice: "required" },
+    );
+  }),
+  ...range(TOOL_CASES).map((index) => {
+    const currency = ["EUR", "USD", "GBP"][index % 3];
+    const invoice = `Invoice ${index + 1}: vendor: Vendor ${index + 1} Supplies, total: ${100 + index * 3.5}, currency: ${currency}`;
+    return toolLine(
+      "extract-invoice",
+      index,
+      [
+        {
+          role: "system",
+          content: "Read the vendor, total and currency from this invoice.",
+        },
+        { role: "user", content: invoice },
+      ],
+      {
+        content: JSON.stringify(
+          stubArguments(invoiceFormat.json_schema.schema, invoice),
+        ),
+      },
+      { response_format: invoiceFormat },
+    );
+  }),
+];
+
+const jsonl = (lines) =>
+  `${lines.map((record) => JSON.stringify(record)).join("\n")}\n`;
+const textPath = fileURLToPath(
+  new URL("./lookup-table-app.jsonl", import.meta.url),
+);
+if (existsSync(textPath) && readFileSync(textPath, "utf8") !== jsonl(records)) {
+  throw new Error(
+    "lookup-table-app.jsonl would change; its cases and corpus split are pinned.",
+  );
+}
+writeFileSync(textPath, jsonl(records));
 writeFileSync(
-  fileURLToPath(new URL("./lookup-table-app.jsonl", import.meta.url)),
-  `${records.map((record) => JSON.stringify(record)).join("\n")}\n`,
+  fileURLToPath(new URL("./lookup-table-app-tools.jsonl", import.meta.url)),
+  jsonl(toolRecords),
 );
 
-const corpus = buildCorpus(openAiJsonlAdapter.adapt(records), {
-  seed: CORPUS_SEED,
-});
+// Prints the split of each file alone, then of both files read together as the tests read
+// them: a trace directory is read in name order, which puts the tools file first, and the
+// split depends on that order.
 const required = minimumTrialsForFloor(0.85, CANDIDATES) + MARGIN;
-const textFamilies = new Set(["router", "enrich-summary", "enrich-keywords"]);
-for (const family of new Set(records.map(({ name }) => name))) {
-  const cases = corpus.cases.filter(({ content }) => content.family === family);
-  const heldOut = cases.filter(({ split }) => split === "holdout").length;
-  console.log(`${family}: ${cases.length} cases, ${heldOut} held out`);
-  if (textFamilies.has(family) && heldOut < required) {
-    throw new Error(
-      `${family} has ${heldOut} held-out cases; it needs at least ${required}.`,
+function checkSplit(lines, families, toolCasesOnly) {
+  const corpus = buildCorpus(openAiJsonlAdapter.adapt(lines), {
+    seed: CORPUS_SEED,
+  });
+  const toolCaseIds = new Set(toolRecords.map(({ case_id }) => case_id));
+  for (const family of new Set(lines.map(({ name }) => name))) {
+    const cases = corpus.cases.filter(
+      ({ content }) =>
+        content.family === family &&
+        (!toolCasesOnly ||
+          !families.has(family) ||
+          toolCaseIds.has(content.trajectoryId)),
     );
+    const heldOut = cases.filter(({ split }) => split === "holdout").length;
+    console.log(`${family}: ${cases.length} cases, ${heldOut} held out`);
+    if (families.has(family) && heldOut < required) {
+      throw new Error(
+        `${family} has ${heldOut} held-out cases; it needs at least ${required}.`,
+      );
+    }
   }
 }
+console.log("lookup-table-app.jsonl:");
+checkSplit(
+  records,
+  new Set(["router", "enrich-summary", "enrich-keywords"]),
+  false,
+);
+console.log("lookup-table-app.jsonl with lookup-table-app-tools.jsonl:");
+checkSplit(
+  [...toolRecords, ...records],
+  new Set(["chat-agent", "triage-ticket", "extract-invoice"]),
+  true,
+);

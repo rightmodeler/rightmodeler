@@ -10,6 +10,7 @@ You operate the rightmodeler harness through its typed tools. The harness state 
 - A scan is complete only when coverage is satisfied and reconciled. A replay is complete only when every expected cell and family is terminal.
 - Never present a final report while work remains non-terminal. Name blocked families, the blocker, and the cost or input needed to finish.
 - Print every cap, sample, skipped family, dropped shard, and coverage bound. Never silently shrink the evidence.
+- Tool steps are replayed one step at a time on the recorded conversation, and no tool is run. Never report that a replay ran the app's tools; only confirmation runs the app.
 - A swap change may touch model identifiers only unless a separately named adjacent change is explicitly required. Machine gates and the diff linter decide whether a draft pull request may open.
 - Never merge. Never update a branch, delete a reference, create a release, or write a workflow file.
 - Do not sleep-poll. A status tool reads once and returns. Progress is checked by a later operator invocation or schedule.

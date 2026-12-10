@@ -47,9 +47,11 @@ For application Mode B, replace every callable in the request's `tools` dispatch
 of recorded tool results by tool name, canonical arguments, and occurrence. Return the result as
 the matching tool message with the original tool-call ID.
 
-Fail on an unknown tool, argument mismatch, reused result, or missing record. Phase A's JSONL
-adapter does not build executable tool fixtures, so route tool calls and downstream coupling to
-Mode B instead of claiming they were replayed.
+Fail on an unknown tool, argument mismatch, reused result, or missing record. Mode A replays a
+step that offers tools one step at a time: it sends the recorded `tools`, `tool_choice` and
+`response_format` with the recorded conversation, and compares the candidate's next move with the
+recorded one. It runs no tool and builds no executable tool fixtures, so route tool loops and
+downstream coupling to Mode B instead of claiming the loop was replayed.
 
 ## Entry point
 

@@ -5,6 +5,38 @@ const normalizedUsageSchema = z.strictObject({
   outputTokens: z.number().int().nonnegative(),
 });
 
+// What a step was sent with besides its messages, in the OpenAI Chat Completions request shape. A
+// reader keeps each one only when the trace records it in full.
+const jsonSchemaObject = z.record(z.string(), z.json());
+const toolDefinitionSchema = z.strictObject({
+  type: z.literal("function"),
+  function: z.strictObject({
+    name: z.string().min(1),
+    description: z.string().optional(),
+    parameters: jsonSchemaObject,
+    strict: z.boolean().optional(),
+  }),
+});
+const toolChoiceSchema = z.union([
+  z.enum(["auto", "none", "required"]),
+  z.strictObject({
+    type: z.literal("function"),
+    function: z.strictObject({ name: z.string().min(1) }),
+  }),
+]);
+const responseFormatSchema = z.union([
+  z.strictObject({
+    type: z.literal("json_schema"),
+    json_schema: z.strictObject({
+      name: z.string().min(1),
+      schema: jsonSchemaObject,
+      strict: z.boolean().optional(),
+      description: z.string().optional(),
+    }),
+  }),
+  z.strictObject({ type: z.literal("json_object") }),
+]);
+
 const normalizedStepSchema = z.strictObject({
   stepIndex: z.number().int().nonnegative(),
   model: z.string().min(1),
@@ -20,6 +52,9 @@ const normalizedStepSchema = z.strictObject({
   evaluator: z.json().optional(),
   evaluatorVersion: z.json().optional(),
   retryCount: z.number().int().nonnegative().optional(),
+  tools: z.array(toolDefinitionSchema).min(1).optional(),
+  toolChoice: toolChoiceSchema.optional(),
+  responseFormat: responseFormatSchema.optional(),
 });
 
 export const normalizedRunSchema = z.strictObject({

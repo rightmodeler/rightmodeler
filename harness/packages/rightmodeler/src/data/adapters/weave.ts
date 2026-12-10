@@ -3,6 +3,7 @@ import {
   jsonValue,
   optionalString,
   optionalUsage,
+  requestFields,
   requiredString,
   sampleRecords,
 } from "./shared.js";
@@ -81,6 +82,11 @@ export const weaveAdapter = createRowAdapter({
             format,
           ),
           ...(stepUsage === undefined ? {} : { usage: stepUsage }),
+          ...requestFields({
+            tools: [inputs.tools],
+            toolChoice: inputs.tool_choice,
+            responseFormat: inputs.response_format,
+          }),
           trajectoryId: traceId,
           ...(family === undefined ? {} : { family }),
           ...(timestamp === undefined ? {} : { timestamp }),

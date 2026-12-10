@@ -75,7 +75,7 @@ A plan route measures the model inside a coding CLI, not the API request your ap
 
 - Claude Code adds its own instructions to every call, even when rightmodeler replaces the system prompt: 380 to 539 input tokens in testing, including the signed-in account's email address and today's date.
 - The CLI cannot set temperature or an output limit, so the recorded values are not applied, and an answer can be longer than on the API route.
-- It sends one user turn. Recorded cases with an earlier assistant or tool turn, or more than one user message, are left out of the replay sample with the warning `plan_route_cases_left_out`.
+- It sends one user turn. Recorded cases with an earlier assistant or tool turn, or more than one user message, are left out of the replay sample with the warning `plan_route_cases_left_out`. So are cases whose step offers tools or asks for a response format, because the CLI cannot send tool definitions or a response schema: a plan route replays text steps only. Families whose cases are all text keep their call sites and candidates.
 - With `claude`, latency is the API time the CLI reports, without its start-up time.
 - With `claude`, rightmodeler checks which model answered on every call, and records a substitution when `claude` answers with another model, takes more than one turn or calls a tool. A judge call is expected to use the StructuredOutput tool and to report up to four turns for the first answer and two corrections, so it counts as a substitution only when `claude` calls another tool or takes more than four turns.
 

@@ -4,6 +4,7 @@ import {
   optionalNonnegativeNumber,
   optionalString,
   optionalUsage,
+  requestFields,
   requiredString,
   sampleRecords,
   tokenCount,
@@ -92,6 +93,7 @@ export const bifrostAdapter = createRowAdapter({
     );
     const timestamp = optionalString(record.timestamp);
     const family = optionalString(metadata["rightmodeler-family"]);
+    const params = isRecord(record.params) ? record.params : {};
     return [
       {
         traceId,
@@ -105,6 +107,11 @@ export const bifrostAdapter = createRowAdapter({
           output: jsonValue(record.output_message, `${label} output`, format),
           ...(usage === undefined ? {} : { usage }),
           ...(costUsd === undefined ? {} : { costUsd }),
+          ...requestFields({
+            tools: [params.tools, record.tools],
+            toolChoice: params.tool_choice,
+            responseFormat: params.response_format,
+          }),
           ...(durationMs === undefined ? {} : { durationMs }),
           ...(record.number_of_retries === undefined
             ? {}

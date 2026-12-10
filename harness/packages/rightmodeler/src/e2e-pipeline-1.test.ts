@@ -251,9 +251,12 @@ describe("built CLI pipeline", () => {
     const directoryRuns = (
       await readStageArtifact(join(directoryRepo, ".rightmodeler"), "ingest")
     ).runs;
-    const singleRuns = (
-      await readStageArtifact(join(singleRepo, ".rightmodeler"), "ingest")
-    ).runs;
+    const singleIngest = await readStageArtifact(
+      join(singleRepo, ".rightmodeler"),
+      "ingest",
+    );
+    expect(singleIngest.reader).toBe("tool-fields-v1");
+    const singleRuns = singleIngest.runs;
     expect(directoryRuns).toEqual(singleRuns);
     expect(directoryRuns).toBeInstanceOf(Array);
     expect((directoryRuns as unknown[]).length).toBeGreaterThan(1);
@@ -268,7 +271,7 @@ describe("built CLI pipeline", () => {
         traceSha256: createHash("sha256")
           .update(await readFile(tracesPath))
           .digest("hex"),
-        reader: "gateway-exclusions-v1",
+        reader: "tool-fields-v1",
       }),
     );
   });

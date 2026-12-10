@@ -89,6 +89,163 @@ function preferenceAnswer(messages, digest) {
   };
 }
 
+// Arguments of the "same" next move, shared with the reference case generator so the
+// recorded answer and the stub's answer agree by construction: each property of the
+// schema takes the value written as "<property>: <value>" in the text, and is left out
+// when the text has none.
+export function stubArguments(schema, text) {
+  const values = {};
+  for (const [key, property] of Object.entries(schema?.properties ?? {})) {
+    const match = new RegExp(`\\b${key}: ([^,;?)\\n]+)`, "u").exec(text);
+    if (match === null) continue;
+    const value = match[1].trim().replace(/\.$/u, "");
+    values[key] =
+      property?.type === "number" || property?.type === "integer"
+        ? Number(value)
+        : property?.type === "boolean"
+          ? value === "true"
+          : value;
+  }
+  return values;
+}
+
+// Breaks the schema in a way that names itself, so a test can check that no judge
+// request ever carried the answer: the first required property becomes an object.
+function schemaBreaking(schema, values) {
+  const key =
+    schema?.required?.[0] ??
+    Object.keys(schema?.properties ?? {})[0] ??
+    "value";
+  return { ...values, [key]: { stub: "STUB_SCHEMA_BREAK" } };
+}
+
+const NEXT_MOVES = new Set([
+  "same",
+  "other_tool",
+  "unknown_tool",
+  "break_schema",
+  "text",
+  "cut_off",
+]);
+
+// The next move a model gives to a request that offers tools or asks for JSON, chosen
+// by the test per model. "same" and "other_tool" answer text after a tool result, as
+// the last step of a tool loop does; the other moves ignore where the loop stands.
+function nextMoveAnswer(body, behaviour, digest) {
+  const tools = Array.isArray(body.tools) ? body.tools : [];
+  const last = body.messages.at(-1);
+  const userText =
+    body.messages.findLast(({ role }) => role === "user")?.content ?? "";
+  const named = body.tool_choice?.function?.name;
+  const target =
+    tools.find(({ function: fn }) => fn?.name === named) ?? tools[0];
+  const schema =
+    target?.function?.parameters ?? body.response_format?.json_schema?.schema;
+  const reply = `Deterministic reply ${digest}`;
+  const call = (name, args) => ({
+    content: null,
+    toolCalls: [
+      {
+        id: `call_${digest}`,
+        type: "function",
+        function: { name, arguments: JSON.stringify(args) },
+      },
+    ],
+  });
+  const same = stubArguments(schema, userText);
+  if (behaviour === "text") return { content: reply };
+  if (behaviour === "unknown_tool") return call("unlisted_tool", {});
+  if (behaviour === "cut_off") {
+    const partial = tools.length > 0 ? "" : JSON.stringify(same);
+    return {
+      content: partial.slice(0, Math.floor(partial.length / 2)),
+      finishReason: "length",
+    };
+  }
+  if (behaviour === "break_schema") {
+    const broken = schemaBreaking(schema, same);
+    return tools.length > 0
+      ? call(target.function.name, broken)
+      : { content: JSON.stringify(broken) };
+  }
+  if (last?.role === "tool") return { content: reply };
+  if (tools.length === 0) {
+    return behaviour === "other_tool"
+      ? call("unlisted_tool", {})
+      : { content: JSON.stringify(same) };
+  }
+  if (behaviour === "other_tool") {
+    const other = tools.find(
+      ({ function: fn }) => fn?.name !== target.function.name,
+    );
+    return other === undefined
+      ? { content: reply }
+      : call(
+          other.function.name,
+          stubArguments(other.function.parameters, userText),
+        );
+  }
+  return call(target.function.name, same);
+}
+
+// With next moves on, an assistant message with tool calls and a tool result are wire
+// messages too. Returns false for any other message, undefined for a valid one, and
+// what is wrong otherwise.
+function toolHistoryError(messages, index) {
+  const message = messages[index];
+  if (message.role === "assistant" && Object.hasOwn(message, "tool_calls")) {
+    const valid =
+      Array.isArray(message.tool_calls) &&
+      message.tool_calls.length > 0 &&
+      message.tool_calls.every(
+        (call) =>
+          typeof call?.id === "string" &&
+          call.type === "function" &&
+          typeof call.function?.name === "string" &&
+          typeof call.function.arguments === "string",
+      );
+    if (!valid) return ".tool_calls must be a list of function calls.";
+    return message.content === null || typeof message.content === "string"
+      ? undefined
+      : ".content must be a string or null.";
+  }
+  if (message.role !== "tool") return false;
+  if (typeof message.content !== "string") {
+    return ".content must be a string.";
+  }
+  const called = messages
+    .slice(0, index)
+    .some(
+      (earlier) =>
+        earlier.role === "assistant" &&
+        Array.isArray(earlier.tool_calls) &&
+        earlier.tool_calls.some(({ id }) => id === message.tool_call_id),
+    );
+  return called ? undefined : ".tool_call_id must name an earlier tool call.";
+}
+
+// A judge block holds rendered tool calls as "tool call: <name> <arguments>" lines.
+function judgeBlock(text, label) {
+  const start = `<<<UNTRUSTED ${label}>>>\n`;
+  const from = text.indexOf(start);
+  const to = text.indexOf(`\n<<<END UNTRUSTED ${label}>>>`);
+  return from === -1 || to === -1
+    ? undefined
+    : text.slice(from + start.length, to);
+}
+
+// With next moves on, a gate judgement whose reference or candidate holds a tool call
+// is equivalent exactly when the two answers render the same; other answers keep the
+// marker rules.
+function toolCallsDiffer(messages) {
+  const user = messages.find(({ role }) => role === "user")?.content ?? "";
+  const reference = judgeBlock(user, "REFERENCE");
+  const candidate = judgeBlock(user, "CANDIDATE");
+  const hasCall = (block) =>
+    block?.split("\n").some((line) => line.startsWith("tool call: ")) ?? false;
+  return (hasCall(reference) || hasCall(candidate)) && reference !== candidate;
+}
+
 function json(response, status, body, headers = {}) {
   response.writeHead(status, {
     "content-type": "application/json",
@@ -118,7 +275,17 @@ export async function startStubProvider({
   releasedDaysAgo: releasedDaysAgoOverrides = {},
   servedModels = {},
   responseHeaders: chatResponseHeaders = {},
+  // Opt in to tool and JSON replay: the model ids listed answer requests that offer tools
+  // or ask for JSON with the move named (see nextMoveAnswer), and the stub accepts tool
+  // history in the messages. Without it every request is answered as before.
+  nextMoves,
+  supportedParameters = {},
 }) {
+  for (const behaviour of Object.values(nextMoves ?? {})) {
+    if (!NEXT_MOVES.has(behaviour)) {
+      throw new Error(`Unknown next move ${behaviour}.`);
+    }
+  }
   const errorBodyKeys = new Set();
   const rateLimitedKeys = new Set();
   const failingModels = new Set(errorModels);
@@ -135,6 +302,9 @@ export async function startStubProvider({
       ...(contextLengths[model.id] === undefined
         ? {}
         : { context_length: contextLengths[model.id] }),
+      ...(supportedParameters[model.id] === undefined
+        ? {}
+        : { supported_parameters: supportedParameters[model.id] }),
     }))
     .map((model) =>
       bareModelIds && model.id.startsWith("acme/")
@@ -246,6 +416,20 @@ export async function startStubProvider({
             hitHeaders,
           );
           return;
+        }
+        const toolHistory =
+          nextMoves !== undefined && toolHistoryError(body.messages, index);
+        if (toolHistory !== false) {
+          if (toolHistory !== undefined) {
+            json(
+              response,
+              400,
+              { error: { message: `messages[${index}]${toolHistory}` } },
+              hitHeaders,
+            );
+            return;
+          }
+          continue;
         }
         if (typeof message.content !== "string") {
           json(
@@ -402,9 +586,19 @@ export async function startStubProvider({
       const judgeVerdict =
         messageText.includes("STUB_JUDGE_DIVERGENT") ||
         (messageText.includes("STUB_JUDGE_DISAGREEMENT") &&
-          Number.parseInt(digest[0], 16) % 2 === 0)
+          Number.parseInt(digest[0], 16) % 2 === 0) ||
+        (nextMoves !== undefined && toolCallsDiffer(body.messages))
           ? "divergent"
           : "equivalent";
+      const behaviour = nextMoves?.[body.model];
+      const move =
+        !judgeModel &&
+        behaviour !== undefined &&
+        ((Array.isArray(body.tools) && body.tools.length > 0) ||
+          body.response_format?.type === "json_schema" ||
+          body.response_format?.type === "json_object")
+          ? nextMoveAnswer(body, behaviour, digest)
+          : undefined;
       const content = judgeModel
         ? malformedJudges.has(body.model)
           ? '{"verdict":'
@@ -513,11 +707,21 @@ export async function startStubProvider({
         choices: [
           {
             index: 0,
-            message: {
-              role: "assistant",
-              content: empty ? "" : content,
-            },
-            finish_reason: "stop",
+            message:
+              move === undefined
+                ? { role: "assistant", content: empty ? "" : content }
+                : {
+                    role: "assistant",
+                    content: move.content,
+                    ...(move.toolCalls === undefined
+                      ? {}
+                      : { tool_calls: move.toolCalls }),
+                  },
+            finish_reason:
+              move === undefined
+                ? "stop"
+                : (move.finishReason ??
+                  (move.toolCalls === undefined ? "stop" : "tool_calls")),
           },
         ],
         usage,
@@ -680,6 +884,127 @@ async function selftest() {
       }
     } finally {
       await substitutingStub.close();
+    }
+
+    const toolStub = await startStubProvider({
+      port: 0,
+      nextMoves: {
+        "acme/small-1": "same",
+        "acme/lite-1": "break_schema",
+        "acme/max-1": "text",
+      },
+      supportedParameters: { "acme/small-1": ["tools", "response_format"] },
+    });
+    try {
+      const chat = (body) =>
+        fetch(`http://127.0.0.1:${toolStub.port}/v1/chat/completions`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model: "acme/small-1", ...body }),
+        }).then((response) => response.json());
+      const toolCatalog = await fetch(
+        `http://127.0.0.1:${toolStub.port}/v1/models`,
+      ).then((response) => response.json());
+      if (
+        !toolCatalog.data
+          .find(({ id }) => id === "acme/small-1")
+          .supported_parameters.includes("tools")
+      ) {
+        throw new Error("Expected the configured supported parameters.");
+      }
+      const lookup = {
+        type: "function",
+        function: {
+          name: "lookupOrder",
+          parameters: {
+            type: "object",
+            properties: { orderId: { type: "string" } },
+            required: ["orderId"],
+          },
+        },
+      };
+      const question = { role: "user", content: "Where? (orderId: ORD-7)" };
+      const first = await chat({ messages: [question], tools: [lookup] });
+      const call = first.choices[0].message.tool_calls?.[0];
+      if (
+        first.choices[0].finish_reason !== "tool_calls" ||
+        call?.function.arguments !== '{"orderId":"ORD-7"}'
+      ) {
+        throw new Error("Expected the same tool call.");
+      }
+      const second = await chat({
+        messages: [
+          question,
+          first.choices[0].message,
+          { role: "tool", tool_call_id: call.id, content: "shipped" },
+        ],
+        tools: [lookup],
+      });
+      if (!second.choices?.[0]?.message.content.startsWith("Deterministic")) {
+        throw new Error("Expected text after a tool result.");
+      }
+      const broken = await chat({
+        model: "acme/lite-1",
+        messages: [question],
+        tools: [lookup],
+      });
+      if (
+        !broken.choices[0].message.tool_calls[0].function.arguments.includes(
+          "STUB_SCHEMA_BREAK",
+        )
+      ) {
+        throw new Error("Expected arguments that break the schema.");
+      }
+      const text = await chat({
+        model: "acme/max-1",
+        messages: [question],
+        tools: [lookup],
+      });
+      if (
+        text.choices[0].message.tool_calls !== undefined ||
+        !text.choices[0].message.content.startsWith("Deterministic reply")
+      ) {
+        throw new Error("Expected text in place of a call.");
+      }
+      const invoice = await chat({
+        messages: [{ role: "user", content: "total: 12.5, currency: EUR" }],
+        response_format: {
+          type: "json_schema",
+          json_schema: {
+            name: "invoice",
+            schema: {
+              type: "object",
+              properties: {
+                total: { type: "number" },
+                currency: { type: "string" },
+              },
+            },
+          },
+        },
+      });
+      if (
+        invoice.choices[0].message.content !== '{"total":12.5,"currency":"EUR"}'
+      ) {
+        throw new Error("Expected a JSON answer from the schema.");
+      }
+      const judged = await chat({
+        model: "zeta/judge-1",
+        response_format: { type: "json_schema" },
+        messages: [
+          {
+            role: "user",
+            content:
+              "<<<UNTRUSTED REFERENCE>>>\ntool call: a {}\n<<<END UNTRUSTED REFERENCE>>>\n\n<<<UNTRUSTED CANDIDATE>>>\ntool call: b {}\n<<<END UNTRUSTED CANDIDATE>>>",
+          },
+        ],
+      });
+      if (
+        JSON.parse(judged.choices[0].message.content).verdict !== "divergent"
+      ) {
+        throw new Error("Expected different tool calls to be divergent.");
+      }
+    } finally {
+      await toolStub.close();
     }
     console.log("ok");
   } finally {

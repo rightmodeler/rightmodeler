@@ -1,4 +1,13 @@
-import type { ModelCatalogEntry, StepShortlist } from "@rightmodeler/replay";
+import {
+  judgeExecution,
+  toolJudgeTask,
+  type JudgeChatRequest,
+} from "@rightmodeler/kernel";
+import {
+  estimateInputTokens,
+  type ModelCatalogEntry,
+  type StepShortlist,
+} from "@rightmodeler/replay";
 import { describe, expect, it } from "vitest";
 
 import { estimateReplayCost } from "./estimate.js";
@@ -228,6 +237,109 @@ describe("estimateReplayCost", () => {
       expect(
         estimate.shortlist.map((step) => step.costsMoreCandidateIds),
       ).toEqual([["provider/second"], ["provider/second"]]);
+    });
+  });
+
+  describe("tool cases", () => {
+    // A tool whose definition is large: about 9,000 bytes of schema.
+    const tools = [
+      {
+        type: "function" as const,
+        function: {
+          name: "file_ticket",
+          description: "File a support ticket.",
+          parameters: {
+            type: "object",
+            properties: Object.fromEntries(
+              Array.from({ length: 120 }, (_, index) => [
+                `field_${index}`,
+                {
+                  type: "string",
+                  description: `Ticket field number ${index}.`,
+                },
+              ]),
+            ),
+          },
+        },
+      },
+    ];
+    const task = toolJudgeTask(
+      "Evaluate the support response for the recorded request.",
+      tools,
+    );
+    const steps = [{ family: "family", stepId: "step-1" }];
+    const single = [{ ...candidates[0]!, candidates: [first] }];
+    const unitJudge = {
+      modelId: "provider/judge",
+      pricing: { input: 1, output: 0 },
+      maxOutputTokens: 100,
+    };
+
+    it("reserves each case's own output cap for the candidate", () => {
+      const estimate = estimateReplayCost({
+        steps,
+        cases: [
+          replayCase("shortlist", "step-1", 100, 256),
+          { ...replayCase("shortlist", "step-1", 100, 600), task, tools },
+        ],
+        candidates: single,
+        judge: undefined,
+        pricier: new Map(),
+      });
+      expect(estimate.shortlistCostUsd).toBeCloseTo(
+        100 * 0.001 + 256 * 0.002 + 100 * 0.001 + 600 * 0.002,
+      );
+    });
+
+    it("prices a tool case's judge calls for the definitions in the judge task, at least what the driver reserves", async () => {
+      // The recorded input tokens include the definitions the request sent.
+      const contextTokens = estimateInputTokens(tools) + 40;
+      const judgeInput = (withTools: boolean) =>
+        estimateReplayCost({
+          steps,
+          cases: [
+            {
+              ...replayCase("shortlist", "step-1", contextTokens, 300),
+              ...(withTools ? { task, tools } : {}),
+            },
+          ],
+          candidates: single,
+          judge: () => unitJudge,
+          pricier: new Map(),
+        }).judgeCostUsd / 2;
+
+      // The driver reserves the estimated tokens of each real judge request.
+      const requests: JudgeChatRequest[] = [];
+      await judgeExecution({
+        chat: async (request) => {
+          requests.push(request);
+          return {
+            content: JSON.stringify({
+              verdict: "equivalent",
+              score: 1,
+              justification: "Same move.",
+            }),
+            costUsd: 0,
+            costIsEstimate: true,
+            usage: { inputTokens: 1, outputTokens: 1 },
+          };
+        },
+        judgeModel: "provider/judge",
+        supportsStructuredOutput: true,
+        task,
+        reference: 'tool call: file_ticket {"field_0":"refund"}',
+        candidate: 'tool call: file_ticket {"field_0":"refund"}',
+      });
+      expect(requests).toHaveLength(2);
+      const reserved = Math.max(
+        ...requests.map(({ messages }) => estimateInputTokens(messages)),
+      );
+
+      expect(judgeInput(true)).toBeGreaterThanOrEqual(reserved);
+      expect(judgeInput(true)).toBe(contextTokens + estimateInputTokens(task));
+      // Today's text figure alone would fall short of the reservation.
+      expect(judgeInput(false)).toBe(contextTokens);
+      expect(judgeInput(false)).toBeLessThan(reserved);
     });
   });
 });

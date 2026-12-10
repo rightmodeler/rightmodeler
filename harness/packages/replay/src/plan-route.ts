@@ -29,6 +29,7 @@ import {
   type CreateProviderOptions,
   type ModelCatalogEntry,
   type ProviderClient,
+  type TextChatMessage,
 } from "./provider.js";
 
 export const planRouteVendors = {
@@ -150,7 +151,10 @@ export function stopPlanChildren(): void {
   for (const child of running) child.kill("SIGKILL");
 }
 
-export function isSingleTurn(messages: readonly ChatMessage[]): boolean {
+// One user turn after system or developer turns holds no tool call.
+export function isSingleTurn(
+  messages: readonly ChatMessage[],
+): messages is readonly TextChatMessage[] {
   const last = messages.length - 1;
   return (
     last >= 0 &&

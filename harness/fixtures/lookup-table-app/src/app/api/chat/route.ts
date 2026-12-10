@@ -12,6 +12,10 @@ export async function POST(request: Request) {
     system: "You are the support agent. Use the tools to look up orders.",
     messages,
     tools,
-    telemetry: { functionId: "chat-agent" },
+    telemetry: {
+      functionId: "chat-agent",
+      recordInputs: false,
+      recordOutputs: false,
+    },
   }).toUIMessageStreamResponse();
 }

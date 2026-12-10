@@ -57,6 +57,7 @@ describe("aggregate", () => {
         "selection_missing_shortlist_verdicts",
         "replay_operational_block",
         "provider_catalog_drift",
+        "no_capable_candidates",
         "confirmation_model_metadata_missing",
         "confirmation_recorded_content_missing",
       ]),

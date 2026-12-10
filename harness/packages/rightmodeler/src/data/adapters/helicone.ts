@@ -4,6 +4,7 @@ import {
   jsonValue,
   optionalString,
   optionalUsage,
+  requestFields,
   requiredString,
   sampleRecords,
 } from "./shared.js";
@@ -99,6 +100,12 @@ export const heliconeAdapter = createRowAdapter({
             format,
           ),
           ...(usage === undefined ? {} : { usage }),
+          ...requestFields({
+            tools: [request.tools, schemaRequest.tools],
+            toolChoice: request.tool_choice ?? schemaRequest.tool_choice,
+            responseFormat:
+              request.response_format ?? schemaRequest.response_format,
+          }),
           trajectoryId,
           ...(timestamp === undefined ? {} : { timestamp }),
         },

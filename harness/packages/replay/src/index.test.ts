@@ -1766,6 +1766,174 @@ describe("AI Gateway chat", () => {
     expect(response.costUsd).toBeCloseTo(0.0000021);
   });
 
+  async function chatWithMessage(
+    message: Record<string, unknown>,
+    usage?: Record<string, unknown>,
+  ) {
+    const fixture = JSON.parse(
+      await readFile(aiGatewayChatFixtureUrl, "utf8"),
+    ) as {
+      choices: { message: Record<string, unknown> }[];
+      usage?: Record<string, unknown>;
+    };
+    fixture.choices[0]!.message = message;
+    if (usage === undefined) delete fixture.usage;
+    else fixture.usage = usage;
+    return chatFromFixture(JSON.stringify(fixture));
+  }
+
+  const lookupCall = {
+    id: "call_1",
+    type: "function",
+    function: { name: "lookup", arguments: '{"order":"A-1"}' },
+  };
+
+  it("reads tool calls back from an answer with null content", async () => {
+    const response = await chatWithMessage(
+      { role: "assistant", content: null, tool_calls: [lookupCall] },
+      { prompt_tokens: 10, completion_tokens: 7 },
+    );
+
+    expect(response).toMatchObject({
+      content: "",
+      toolCalls: [{ name: "lookup", arguments: '{"order":"A-1"}' }],
+      usage: { inputTokens: 10, outputTokens: 7 },
+    });
+    expect(response.usage.status).toBeUndefined();
+  });
+
+  it("reads text and tool calls from one answer, keeping arguments as written", async () => {
+    const response = await chatWithMessage(
+      {
+        role: "assistant",
+        content: "Checking.",
+        tool_calls: [
+          lookupCall,
+          {
+            id: "call_2",
+            type: "function",
+            function: { name: "search", arguments: "{not json" },
+          },
+        ],
+      },
+      { prompt_tokens: 10, completion_tokens: 9 },
+    );
+
+    expect(response.content).toBe("Checking.");
+    expect(response.toolCalls).toEqual([
+      { name: "lookup", arguments: '{"order":"A-1"}' },
+      { name: "search", arguments: "{not json" },
+    ]);
+  });
+
+  it.each([null, []])(
+    "gives no toolCalls for %j tool_calls",
+    async (toolCalls) => {
+      const response = await chatWithMessage(
+        { role: "assistant", content: "Ok!", tool_calls: toolCalls },
+        { prompt_tokens: 10, completion_tokens: 3 },
+      );
+
+      expect(response).not.toHaveProperty("toolCalls");
+      expect(response.content).toBe("Ok!");
+    },
+  );
+
+  it.each([
+    [{ id: "call_1" }, /tool_calls must be an array/u],
+    [["not an object"], /tool_calls\[0\] must be an object/u],
+    [[{ id: "call_1", type: "function" }], /tool_calls\[0\]\.function must/u],
+    [
+      [{ id: "call_1", type: "function", function: { name: "lookup" } }],
+      /string name and string arguments/u,
+    ],
+    [
+      [
+        {
+          id: "call_1",
+          type: "function",
+          function: { name: "lookup", arguments: { order: "A-1" } },
+        },
+      ],
+      /string name and string arguments/u,
+    ],
+  ])("refuses malformed tool_calls %j", async (toolCalls, error) => {
+    await expect(
+      chatWithMessage(
+        { role: "assistant", content: null, tool_calls: toolCalls },
+        { prompt_tokens: 10, completion_tokens: 7 },
+      ),
+    ).rejects.toMatchObject({
+      name: "ProviderResponseError",
+      message: expect.stringMatching(error),
+    });
+  });
+
+  it("estimates output tokens from the tool calls when usage is missing", async () => {
+    const response = await chatWithMessage({
+      role: "assistant",
+      content: null,
+      tool_calls: [lookupCall],
+    });
+    const callsText = JSON.stringify([
+      { name: "lookup", arguments: '{"order":"A-1"}' },
+    ]);
+
+    expect(response).toMatchObject({
+      content: "",
+      usage: {
+        inputTokens: 10,
+        outputTokens: Math.ceil(Buffer.byteLength(callsText) / 4),
+        status: "usage_unreported",
+      },
+      costIsEstimate: true,
+    });
+    expect(response.costUsd).toBeGreaterThan(0);
+  });
+
+  it("estimates output tokens from the text and the tool calls when usage is missing", async () => {
+    const response = await chatWithMessage({
+      role: "assistant",
+      content: "Checking the order now.",
+      tool_calls: [lookupCall],
+    });
+    const callsText = JSON.stringify([
+      { name: "lookup", arguments: '{"order":"A-1"}' },
+    ]);
+
+    expect(response.usage).toEqual({
+      inputTokens: 10,
+      outputTokens: Math.ceil(
+        (Buffer.byteLength("Checking the order now.") +
+          Buffer.byteLength(callsText)) /
+          4,
+      ),
+      status: "usage_unreported",
+    });
+  });
+
+  it("counts an assistant tool call message in the input estimate", () => {
+    const toolTurn = {
+      role: "assistant" as const,
+      content: null,
+      tool_calls: [
+        {
+          id: "call_1",
+          type: "function" as const,
+          function: { name: "lookup", arguments: '{"order":"A-1"}' },
+        },
+      ],
+    };
+    const messages = [{ role: "user" as const, content: "Where?" }, toolTurn];
+
+    expect(estimateInputTokens(messages)).toBe(
+      Math.ceil(Buffer.byteLength(JSON.stringify(messages)) / 4),
+    );
+    expect(estimateInputTokens(messages)).toBeGreaterThan(
+      estimateInputTokens(messages.slice(0, 1)),
+    );
+  });
+
   it("clamps max_tokens to the gateway minimum", async () => {
     const fixtureBody = await readFile(aiGatewayChatFixtureUrl, "utf8");
 
@@ -2587,6 +2755,98 @@ describe("shortlist", () => {
       candidates: [],
       abstention: { kind: "current-model-absent" },
     });
+  });
+
+  it("abstains by name when no other model supports what a step needs, and leaves a text step its candidates", () => {
+    const noCapability = catalog.map((model) => ({
+      ...model,
+      supportsTools: model.id === "vendor/current",
+      supportsStructuredOutput: model.id === "vendor/current",
+    }));
+    const result = shortlist(
+      [
+        step({ stepId: "text", currentModel: "vendor/current" }),
+        step({
+          stepId: "agent",
+          currentModel: "vendor/current",
+          needsTools: true,
+        }),
+        step({
+          stepId: "extract",
+          currentModel: "vendor/current",
+          needsTools: true,
+          needsStructuredOutput: true,
+        }),
+      ],
+      noCapability,
+    );
+
+    expect(result[0]).toMatchObject({ stepId: "text" });
+    expect(result[0]!.abstention).toBeUndefined();
+    expect(result[0]!.candidates.length).toBeGreaterThan(0);
+    expect(result[1]).toEqual({
+      stepId: "agent",
+      candidates: [],
+      droppedByTop: 0,
+      droppedFreeModels: 0,
+      droppedByOutputCeiling: 0,
+      droppedByReleaseWindow: 0,
+      abstention: {
+        kind: "no-capable-candidates",
+        message:
+          "No model other than the current one supports tool calls, which this call site needs, among the 6 models the provider catalog lists. If the catalog publishes no supported parameters, pass --catalog-reference <url> naming the upstream's public model list.",
+      },
+    });
+    expect(result[2]!.abstention?.message).toMatch(
+      /^No model other than the current one supports tool calls and structured output, which/u,
+    );
+  });
+
+  it("abstains as unpriced before it abstains on capability, so an unpriced catalog still stops the run", () => {
+    const result = shortlist(
+      [
+        step({ stepId: "text", currentModel: "vendor/current" }),
+        step({
+          stepId: "agent",
+          currentModel: "vendor/current",
+          needsTools: true,
+        }),
+      ],
+      catalog.map((model) => ({
+        ...model,
+        pricing: null,
+        supportsTools: false,
+        supportsStructuredOutput: false,
+      })),
+    );
+
+    expect(result.map(({ abstention }) => abstention?.kind)).toEqual([
+      "no-priced-candidates",
+      "no-priced-candidates",
+    ]);
+  });
+
+  it("does not abstain on capability when another model supports it, even one that is not cheaper", () => {
+    const result = shortlist(
+      [
+        step({
+          currentModel: "vendor/current",
+          needsTools: true,
+          needsStructuredOutput: true,
+        }),
+      ],
+      catalog.map((model) =>
+        model.id === "vendor/not-cheaper"
+          ? model
+          : {
+              ...model,
+              supportsStructuredOutput: model.id === "vendor/current",
+            },
+      ),
+    );
+
+    expect(result[0]).toMatchObject({ candidates: [] });
+    expect(result[0]!.abstention).toBeUndefined();
   });
 
   it("resolves a bare recorded model id to one gateway slug", () => {
@@ -3489,6 +3749,36 @@ describe("toWireMessages", () => {
     expect(
       toWireMessages([{ role: "assistant", content: "", tool_calls: [] }]),
     ).toEqual([{ role: "assistant", content: "" }]);
+  });
+
+  it("names a tool part as a tool call or result, and any other non-text part as not text", () => {
+    const refusal = (part: JsonValue) => {
+      try {
+        toWireMessages([
+          { role: "user", content: "hi" },
+          { role: "assistant", parts: [part] },
+        ]);
+        return undefined;
+      } catch (error) {
+        return (error as Error).message;
+      }
+    };
+    expect(
+      refusal({ type: "tool_call", id: "c1", name: "lookup", arguments: {} }),
+    ).toBe(
+      "Recorded message 2 carries tool calls, which replay sends only with tool definitions or a response schema",
+    );
+    expect(
+      refusal({ type: "tool_call_response", id: "c1", response: "ok" }),
+    ).toBe(
+      "Recorded message 2 carries a tool result, which replay sends only with tool definitions or a response schema",
+    );
+    for (const type of ["image", "file", "reasoning"]) {
+      expect(refusal({ type, content: "x" }), type).toBe(
+        "Recorded message 2.parts[0] must be a text part",
+      );
+    }
+    expect(refusal({ type: "text", content: "x" })).toBeUndefined();
   });
 });
 

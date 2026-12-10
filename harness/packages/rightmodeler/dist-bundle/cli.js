@@ -10502,8 +10502,8 @@ var require_json_schema_2020_12 = __commonJS({
         with$data(this, validation)
       ].forEach((sch) => this.addMetaSchema(sch, void 0, false));
       return this;
-      function with$data(ajv2, sch) {
-        return $data ? ajv2.$dataMetaSchema(sch, META_SUPPORT_DATA) : sch;
+      function with$data(ajv3, sch) {
+        return $data ? ajv3.$dataMetaSchema(sch, META_SUPPORT_DATA) : sch;
       }
     }
     exports.default = addMetaSchema2020;
@@ -10521,7 +10521,7 @@ var require__ = __commonJS({
     var discriminator_1 = require_discriminator();
     var json_schema_2020_12_1 = require_json_schema_2020_12();
     var META_SCHEMA_ID = "https://json-schema.org/draft/2020-12/schema";
-    var Ajv20202 = class extends core_1.default {
+    var Ajv20203 = class extends core_1.default {
       constructor(opts = {}) {
         super({
           ...opts,
@@ -10548,11 +10548,11 @@ var require__ = __commonJS({
         return this.opts.defaultMeta = super.defaultMeta() || (this.getSchema(META_SCHEMA_ID) ? META_SCHEMA_ID : void 0);
       }
     };
-    exports.Ajv2020 = Ajv20202;
-    module.exports = exports = Ajv20202;
-    module.exports.Ajv2020 = Ajv20202;
+    exports.Ajv2020 = Ajv20203;
+    module.exports = exports = Ajv20203;
+    module.exports.Ajv2020 = Ajv20203;
     Object.defineProperty(exports, "__esModule", { value: true });
-    exports.default = Ajv20202;
+    exports.default = Ajv20203;
     var validate_1 = require_validate();
     Object.defineProperty(exports, "KeywordCxt", { enumerable: true, get: function() {
       return validate_1.KeywordCxt;
@@ -27051,12 +27051,24 @@ function createProvider(options) {
         throw new Error("chat response message content must be a string or null");
       }
       const content = message2.content ?? "";
+      if (message2.tool_calls !== void 0 && message2.tool_calls !== null && !Array.isArray(message2.tool_calls)) {
+        throw new Error("chat response message tool_calls must be an array");
+      }
+      const recordedCalls2 = Array.isArray(message2.tool_calls) ? message2.tool_calls : [];
+      const toolCalls2 = recordedCalls2.map((call, index) => {
+        const label2 = `chat response message tool_calls[${index}]`;
+        const fn = objectValue(objectValue(call, label2).function, `${label2}.function`);
+        if (typeof fn.name !== "string" || typeof fn.arguments !== "string") {
+          throw new Error(`${label2}.function must have a string name and string arguments`);
+        }
+        return { name: fn.name, arguments: fn.arguments };
+      });
       const reportedUsage = normalizeUsage(envelope.usage);
       const usageObject = envelope.usage === void 0 || envelope.usage === null ? {} : objectValue(envelope.usage, "chat response usage");
-      const usageUnreported = content.trim().length > 0 && (reportedUsage === null || reportedUsage.outputTokens === 0);
+      const usageUnreported = (content.trim().length > 0 || toolCalls2.length > 0) && (reportedUsage === null || reportedUsage.outputTokens === 0);
       const usage2 = usageUnreported ? {
         inputTokens: reportedUsage?.inputTokens || request.estimatedInputTokens || estimateInputTokens(request.messages),
-        outputTokens: Math.max(1, Math.ceil(Buffer.byteLength(content) / 4)),
+        outputTokens: Math.max(1, Math.ceil((Buffer.byteLength(content) + (toolCalls2.length === 0 ? 0 : Buffer.byteLength(JSON.stringify(toolCalls2)))) / 4)),
         status: "usage_unreported"
       } : reportedUsage ?? {
         inputTokens: 0,
@@ -27091,6 +27103,7 @@ function createProvider(options) {
       });
       normalized = {
         content,
+        ...toolCalls2.length === 0 ? {} : { toolCalls: toolCalls2 },
         usage: usage2,
         costUsd,
         costIsEstimate,
@@ -29444,6 +29457,192 @@ function compareSignals(left, right) {
   return left.id > right.id ? 1 : -1;
 }
 
+// ../kernel/dist/next-move.js
+function objectOf2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
+}
+function parsedJson(text) {
+  try {
+    const value = JSON.parse(text);
+    canonicalJson(value);
+    return value;
+  } catch {
+    return void 0;
+  }
+}
+function recordedCall(value) {
+  const entry = objectOf2(value);
+  const call = objectOf2(entry?.function) ?? entry;
+  if (typeof call?.name !== "string" || call.name.length === 0) {
+    return void 0;
+  }
+  const args = typeof call.arguments === "string" ? parsedJson(call.arguments) : call.arguments;
+  return args === void 0 ? void 0 : { name: call.name, arguments: args };
+}
+function recordedCalls(value) {
+  if (value === void 0 || value === null)
+    return [];
+  if (!Array.isArray(value))
+    return void 0;
+  const calls = value.map(recordedCall);
+  return calls.every((call) => call !== void 0) ? calls : void 0;
+}
+function moveOf(texts, toolCalls2) {
+  const text = texts.join("\n");
+  return { text: text.length === 0 ? null : text, toolCalls: toolCalls2 };
+}
+function assistantMove(value) {
+  const message2 = objectOf2(value);
+  if (message2?.role !== "assistant" || message2.function_call !== void 0 && message2.function_call !== null || Object.keys(message2).some((key) => key.startsWith("tool_calls."))) {
+    return void 0;
+  }
+  const calls = recordedCalls(message2.tool_calls);
+  if (calls === void 0)
+    return void 0;
+  if (typeof message2.content === "string") {
+    return moveOf([message2.content], calls);
+  }
+  if (message2.content !== void 0 && message2.content !== null) {
+    return void 0;
+  }
+  if (!Array.isArray(message2.parts)) {
+    return calls.length > 0 ? moveOf([], calls) : void 0;
+  }
+  const texts = [];
+  for (const value2 of message2.parts) {
+    const part = objectOf2(value2);
+    if (part?.type === "text" && typeof part.content === "string") {
+      texts.push(part.content);
+    } else if (part?.type === "reasoning") {
+    } else if (part?.type === "tool_call") {
+      const call = recordedCall(part);
+      if (call === void 0)
+        return void 0;
+      calls.push(call);
+    } else {
+      return void 0;
+    }
+  }
+  return moveOf(texts, calls);
+}
+function recordedNextMove(output) {
+  if (typeof output === "string")
+    return moveOf([output], []);
+  if (Array.isArray(output)) {
+    return output.length === 1 ? recordedNextMove(output[0]) : void 0;
+  }
+  const wrapper = objectOf2(output);
+  if (wrapper === void 0)
+    return void 0;
+  if (wrapper.role !== void 0)
+    return assistantMove(wrapper);
+  if (Array.isArray(wrapper.choices)) {
+    return wrapper.choices.length === 1 ? assistantMove(objectOf2(wrapper.choices[0])?.message) : void 0;
+  }
+  if (Array.isArray(wrapper.generations)) {
+    const generations = wrapper.generations;
+    const first = generations.length === 1 ? generations[0] : void 0;
+    return Array.isArray(first) && first.length === 1 ? assistantMove(objectOf2(first[0])?.message) : void 0;
+  }
+  if (Array.isArray(wrapper.toolCalls) && "value" in wrapper) {
+    const calls = recordedCalls(wrapper.toolCalls);
+    const value = wrapper.value;
+    const base = value === null ? moveOf([], []) : recordedNextMove(value);
+    if (calls === void 0 || base === void 0)
+      return void 0;
+    if (base.toolCalls.length > 0 && calls.length > 0)
+      return void 0;
+    return moveOf(base.text === null ? [] : [base.text], [
+      ...base.toolCalls,
+      ...calls
+    ]);
+  }
+  return void 0;
+}
+function candidateNextMove(response) {
+  const toolCalls2 = (response.toolCalls ?? []).map(({ name, arguments: text }) => ({
+    name,
+    arguments: parsedJson(text) ?? text
+  }));
+  return moveOf([response.content], toolCalls2);
+}
+function renderNextMove(move) {
+  const calls = move.toolCalls.map((call) => `tool call: ${call.name} ${canonicalJson(call.arguments)}`).sort(compareText);
+  if (calls.length === 0)
+    return move.text ?? "";
+  return move.text === null ? calls.join("\n") : [...calls, move.text].join("\n");
+}
+function renderJsonAnswer(text) {
+  const value = parsedJson(text);
+  return value === void 0 ? text : canonicalJson(value);
+}
+function validateNextMove(input) {
+  const offered = new Map((input.tools ?? []).map((tool) => [tool.function.name, tool.function]));
+  for (const call of input.move.toolCalls) {
+    const tool = offered.get(call.name);
+    if (tool === void 0) {
+      return {
+        valid: false,
+        reason: "unknown_tool",
+        detail: `${call.name} was not offered`
+      };
+    }
+    if (objectOf2(call.arguments) === void 0) {
+      return {
+        valid: false,
+        reason: "arguments_not_object",
+        detail: `${call.name} arguments are not a JSON object`
+      };
+    }
+    const problem = input.validate(tool.parameters, call.arguments);
+    if (problem !== void 0 && problem !== "skip") {
+      return {
+        valid: false,
+        reason: "arguments_schema",
+        detail: `${call.name}: ${problem}`
+      };
+    }
+  }
+  const format12 = input.responseFormat;
+  if (format12 === void 0 || input.move.toolCalls.length > 0) {
+    return { valid: true };
+  }
+  const value = input.move.text === null ? void 0 : parsedJson(input.move.text);
+  if (value === void 0) {
+    return {
+      valid: false,
+      reason: "not_json",
+      detail: "the answer is not JSON"
+    };
+  }
+  if (format12.type === "json_schema") {
+    const problem = input.validate(format12.json_schema.schema, value);
+    if (problem !== void 0 && problem !== "skip") {
+      return { valid: false, reason: "schema", detail: problem };
+    }
+  }
+  return { valid: true };
+}
+function toolJudgeTask(task, tools) {
+  const definitions = tools.map(({ function: tool }) => canonicalJson({
+    name: tool.name,
+    ...tool.description === void 0 ? {} : { description: tool.description },
+    parameters: tool.parameters
+  }));
+  return [task, "", "Tools offered at this step:", ...definitions].join("\n");
+}
+function hasModelToolHistory(messages) {
+  return messages.some((value) => {
+    const message2 = objectOf2(value);
+    if (message2?.role !== "assistant")
+      return false;
+    if (Array.isArray(message2.tool_calls) && message2.tool_calls.length > 0) {
+      return true;
+    }
+    return Array.isArray(message2.parts) && message2.parts.some((part) => objectOf2(part)?.type === "tool_call");
+  });
+}
+
 // ../kernel/dist/preference.js
 var PREFERENCE_RUBRIC_VERSION = "preference-swap-v1";
 var PREFERENCE_SYSTEM_PROMPT = [
@@ -30557,7 +30756,7 @@ async function replayFactState(store, projectId3, runId) {
   }
   const unassessed = /* @__PURE__ */ new Map();
   for (const execution of executions) {
-    if (execution.attribution === "ok" && execution.terminalOutcome === "success" && typeof execution.finalOutput === "string" && !assessed.has(execution.executionId)) {
+    if (execution.attribution === "ok" && execution.terminalOutcome === "success" && (typeof execution.finalOutput === "string" || storedToolMove(execution.finalOutput) !== void 0) && !assessed.has(execution.executionId)) {
       unassessed.set(replayCorrelationKey(execution.evidenceQuestionId, execution.caseId, execution.candidateId), {
         executionId: execution.executionId,
         candidateOutput: execution.finalOutput
@@ -30602,7 +30801,7 @@ function toWireMessages(messages, system) {
       throw new Error(`Recorded message ${index + 1}.role is unsupported`);
     }
     if (Array.isArray(message2.tool_calls) && message2.tool_calls.length > 0) {
-      throw new Error(`Recorded message ${index + 1} carries tool calls, which replay does not send yet`);
+      throw new Error(`Recorded message ${index + 1} carries tool calls, which replay sends only with tool definitions or a response schema`);
     }
     const content = (() => {
       if (typeof message2.content === "string")
@@ -30611,6 +30810,10 @@ function toWireMessages(messages, system) {
         throw new Error(`Recorded message ${index + 1} must have string content or text parts`);
       }
       return message2.parts.map((part, partIndex) => {
+        const type = jsonObjectOf(part)?.type;
+        if (type === "tool_call" || type === "tool_call_response") {
+          throw new Error(`Recorded message ${index + 1} carries ${type === "tool_call" ? "tool calls" : "a tool result"}, which replay sends only with tool definitions or a response schema`);
+        }
         if (typeof part !== "object" || part === null || Array.isArray(part) || part.type !== "text" || typeof part.content !== "string") {
           throw new Error(`Recorded message ${index + 1}.parts[${partIndex}] must be a text part`);
         }
@@ -30626,13 +30829,197 @@ function toWireMessages(messages, system) {
   });
   return system === void 0 ? wire : [{ role: "system", content: system }, ...wire];
 }
+function jsonObjectOf(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
+}
+function recordedCallId(value) {
+  return typeof value === "string" && value.length > 0 ? value : void 0;
+}
+function recordedArguments(value, number4) {
+  if (jsonObjectOf(value) !== void 0)
+    return JSON.stringify(value);
+  if (typeof value === "string") {
+    try {
+      if (jsonObjectOf(JSON.parse(value)) !== void 0) {
+        return value;
+      }
+    } catch {
+    }
+  }
+  throw new Error(`Recorded message ${number4}: tool call arguments are not valid JSON`);
+}
+function readToolMessage(message2, number4) {
+  const entry = jsonObjectOf(message2);
+  if (entry === void 0) {
+    throw new Error(`Recorded message ${number4} must be an object`);
+  }
+  if (entry.role === void 0 && (entry.tools !== void 0 || entry.tool_definitions !== void 0)) {
+    return void 0;
+  }
+  const role = entry.role;
+  if (role !== "system" && role !== "developer" && role !== "user" && role !== "assistant" && role !== "tool") {
+    throw new Error(`Recorded message ${number4}.role is unsupported`);
+  }
+  const unknownShape = (what) => new Error(`Recorded message ${number4} has a shape replay does not know (${what})`);
+  if (entry.function_call !== void 0 && entry.function_call !== null) {
+    throw unknownShape("function_call");
+  }
+  if (Object.keys(entry).some((key) => key.startsWith("tool_calls."))) {
+    throw unknownShape("flattened tool call keys");
+  }
+  const calls = [];
+  const results = [];
+  if (entry.tool_calls !== void 0 && entry.tool_calls !== null) {
+    if (!Array.isArray(entry.tool_calls))
+      throw unknownShape("tool_calls");
+    for (const call of entry.tool_calls) {
+      const fn = jsonObjectOf(jsonObjectOf(call)?.function);
+      if (typeof fn?.name !== "string" || fn.name.length === 0) {
+        throw unknownShape("tool_calls");
+      }
+      calls.push({
+        id: recordedCallId(jsonObjectOf(call).id),
+        name: fn.name,
+        arguments: recordedArguments(fn.arguments, number4)
+      });
+    }
+  }
+  const texts = [];
+  if (typeof entry.content === "string") {
+    texts.push(entry.content);
+  } else if (entry.content !== void 0 && entry.content !== null) {
+    throw unknownShape("content");
+  } else if (Array.isArray(entry.parts)) {
+    for (const [partIndex, value] of entry.parts.entries()) {
+      const part = jsonObjectOf(value);
+      if (part?.type === "text" && typeof part.content === "string") {
+        texts.push(part.content);
+      } else if (part?.type === "reasoning") {
+      } else if (part?.type === "tool_call") {
+        if (typeof part.name !== "string" || part.name.length === 0) {
+          throw unknownShape("tool_call part");
+        }
+        calls.push({
+          id: recordedCallId(part.id),
+          name: part.name,
+          arguments: recordedArguments(part.arguments, number4)
+        });
+      } else if (part?.type === "tool_call_response") {
+        const response = part.response !== void 0 ? part.response : part.result;
+        if (response === void 0) {
+          throw unknownShape("tool result without a response");
+        }
+        results.push({
+          id: recordedCallId(part.id),
+          content: typeof response === "string" ? response : JSON.stringify(response)
+        });
+      } else {
+        throw new Error(`Recorded message ${number4}.parts[${partIndex}] is neither text, reasoning nor a tool part`);
+      }
+    }
+  } else if (calls.length === 0) {
+    throw new Error(`Recorded message ${number4} must have string content or text parts`);
+  }
+  if (calls.length > 0 && role !== "assistant") {
+    throw unknownShape("tool call outside an assistant message");
+  }
+  if (results.length > 0 && role !== "tool") {
+    throw unknownShape("tool result outside a tool message");
+  }
+  if (role === "tool" && results.length > 0 && texts.length > 0) {
+    throw unknownShape("text beside tool results");
+  }
+  if (role === "tool" && results.length === 0) {
+    if (typeof entry.tool_call_id !== "string") {
+      throw new Error(`Recorded message ${number4}.tool_call_id must be a string`);
+    }
+    results.push({
+      id: recordedCallId(entry.tool_call_id),
+      content: texts.join("\n")
+    });
+  }
+  return {
+    number: number4,
+    role,
+    text: texts.join("\n"),
+    hasText: texts.length > 0,
+    calls,
+    results
+  };
+}
+function toToolWireMessages(messages, system) {
+  const recorded = messages.flatMap((message2, index) => {
+    const read = readToolMessage(message2, index + 1);
+    return read === void 0 ? [] : [read];
+  });
+  const recordedIds = new Set(recorded.flatMap(({ calls, results }) => [...calls, ...results].flatMap(({ id }) => id === void 0 ? [] : [id])));
+  const earlierCallIds = /* @__PURE__ */ new Set();
+  let open2;
+  const closeOpenCalls = () => {
+    if (open2?.calls.some(({ answered }) => !answered)) {
+      throw new Error(`Recorded message ${open2.number} has a tool call with no result after it`);
+    }
+    open2 = void 0;
+  };
+  const wire = [];
+  for (const message2 of recorded) {
+    if (message2.role === "tool") {
+      for (const result2 of message2.results) {
+        const matching = (open2?.calls ?? []).filter((call2) => result2.id === void 0 || call2.recorded && call2.id === result2.id);
+        const call = matching.find(({ answered }) => !answered);
+        if (call === void 0) {
+          throw new Error(matching.length > 0 ? `Recorded message ${message2.number} has a second result for a tool call` : result2.id !== void 0 && earlierCallIds.has(result2.id) ? `Recorded message ${message2.number} has a tool result that does not directly follow its call` : `Recorded message ${message2.number} has a tool result whose call is not in an earlier assistant message`);
+        }
+        call.answered = true;
+        wire.push({
+          role: "tool",
+          content: result2.content,
+          tool_call_id: call.id
+        });
+      }
+      continue;
+    }
+    closeOpenCalls();
+    if (message2.calls.length === 0) {
+      wire.push({ role: message2.role, content: message2.text });
+      continue;
+    }
+    const calls = message2.calls.map((call, callIndex) => {
+      let id = call.id ?? `call_${message2.number}_${callIndex + 1}`;
+      while (call.id === void 0 && recordedIds.has(id))
+        id += "_";
+      if (call.id !== void 0)
+        earlierCallIds.add(call.id);
+      return { ...call, id, recorded: call.id !== void 0 };
+    });
+    open2 = {
+      number: message2.number,
+      calls: calls.map(({ id, recorded: recorded2 }) => ({
+        id,
+        recorded: recorded2,
+        answered: false
+      }))
+    };
+    wire.push({
+      role: "assistant",
+      content: message2.hasText ? message2.text : null,
+      tool_calls: calls.map(({ id, name, arguments: args }) => ({
+        id,
+        type: "function",
+        function: { name, arguments: args }
+      }))
+    });
+  }
+  closeOpenCalls();
+  return system === void 0 ? wire : [{ role: "system", content: system }, ...wire];
+}
 function recordedAnswerText(output) {
   if (typeof output === "string")
     return output;
-  const objectOf2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
-  const choices = objectOf2(output)?.choices;
-  const answer = Array.isArray(choices) ? choices.length === 1 ? objectOf2(choices[0])?.message : void 0 : output;
-  const message2 = objectOf2(Array.isArray(answer) && answer.length === 1 ? answer[0] : answer);
+  const objectOf3 = (value) => typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
+  const choices = objectOf3(output)?.choices;
+  const answer = Array.isArray(choices) ? choices.length === 1 ? objectOf3(choices[0])?.message : void 0 : output;
+  const message2 = objectOf3(Array.isArray(answer) && answer.length === 1 ? answer[0] : answer);
   if (message2?.role === "assistant" && !Object.entries(message2).some(([key, value]) => key === "function_call" && value !== null || key.startsWith("tool_calls."))) {
     try {
       return toWireMessages([message2])[0].content;
@@ -30640,6 +31027,71 @@ function recordedAnswerText(output) {
     }
   }
   return JSON.stringify(output);
+}
+function preferenceAskable(recordedCase) {
+  if (recordedCase.tools !== void 0)
+    return false;
+  try {
+    toWireMessages(recordedCase.messages, recordedCase.system);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function hasRequestExtras(recordedCase) {
+  return recordedCase.tools !== void 0 || recordedCase.responseFormat !== void 0;
+}
+function storedAnswer(response) {
+  if (response.toolCalls === void 0)
+    return response.content;
+  const move = candidateNextMove(response);
+  return {
+    text: move.text,
+    toolCalls: move.toolCalls.map((call) => ({
+      name: call.name,
+      arguments: call.arguments
+    }))
+  };
+}
+function storedToolMove(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return void 0;
+  }
+  const { text, toolCalls: toolCalls2 } = value;
+  if (Object.keys(value).length !== 2 || typeof text !== "string" && text !== null || !Array.isArray(toolCalls2)) {
+    return void 0;
+  }
+  const calls = toolCalls2.map((call) => typeof call === "object" && call !== null && !Array.isArray(call) && typeof call.name === "string" && call.arguments !== void 0 ? { name: call.name, arguments: call.arguments } : void 0);
+  return calls.every((call) => call !== void 0) ? { text: text ?? null, toolCalls: calls } : void 0;
+}
+function storedMove(value) {
+  return typeof value === "string" ? candidateNextMove({ content: value }) : storedToolMove(value);
+}
+function judgedAnswers(recordedCase, candidateOutput) {
+  const recordedText = recordedAnswerText(recordedCase.referenceOutput);
+  if (!hasRequestExtras(recordedCase)) {
+    return { reference: recordedText, candidate: candidateOutput };
+  }
+  const shown = (move, text) => move !== void 0 && move.toolCalls.length > 0 ? renderNextMove(move) : recordedCase.responseFormat === void 0 ? text : renderJsonAnswer(text);
+  return {
+    reference: shown(recordedNextMove(recordedCase.referenceOutput), recordedText),
+    candidate: typeof candidateOutput === "string" ? shown(void 0, candidateOutput) : renderNextMove(storedMove(candidateOutput))
+  };
+}
+function invalidOutput(recordedCase, candidateOutput, validate) {
+  if (!hasRequestExtras(recordedCase))
+    return void 0;
+  const check2 = (move) => validateNextMove({
+    move,
+    tools: recordedCase.tools,
+    responseFormat: recordedCase.responseFormat,
+    validate
+  });
+  const recorded = recordedNextMove(recordedCase.referenceOutput);
+  if (recorded === void 0 || !check2(recorded).valid)
+    return void 0;
+  const result2 = check2(storedMove(candidateOutput));
+  return result2.valid ? void 0 : result2;
 }
 async function replayModeA(input) {
   if (!Number.isSafeInteger(input.concurrency) || input.concurrency < 1) {
@@ -30663,6 +31115,9 @@ async function replayModeA(input) {
   const judges = input.judge?.rankedModels.slice(0, 4) ?? [];
   if (input.judge !== void 0 && judges.length === 0) {
     throw new Error("At least one ranked judge model is required");
+  }
+  if (input.judge !== void 0 && input.validate === void 0 && input.cases.some(hasRequestExtras)) {
+    throw new Error("Judging tool or JSON cases requires a schema check");
   }
   const judgeProviderId = input.judge?.providerId ?? input.provider.providerId;
   const unusableJudges = replayState.unusableJudges;
@@ -30694,6 +31149,33 @@ async function replayModeA(input) {
         orderConsistent: judged.orderConsistent
       }
     }));
+  }
+  async function completeAsInvalid(job, invalid) {
+    const assessmentId = mintAssessmentId();
+    await writeReplayFact(input.store, input.budget.projectId, assessmentId, assessmentSchema.parse({
+      assessmentId,
+      executionId: job.executionId,
+      evaluatorId: "next-move-validity",
+      metricName: "replacement-quality",
+      score: 0,
+      passed: false,
+      rubricVersion: "next-move-v1",
+      artifactRef: {
+        deterministic: true,
+        outcome: "invalid_output",
+        reason: invalid.reason,
+        detail: invalid.detail
+      }
+    }));
+  }
+  async function settle(job) {
+    const invalid = invalidOutput(job.cell.recordedCase, job.candidateOutput, input.validate);
+    if (invalid !== void 0) {
+      await completeAsInvalid(job, invalid);
+      return;
+    }
+    judgeQueue.push(job);
+    pumpJudges();
   }
   async function recordJudgeFailure(job, judgeModel, judgeFailureKind, error51) {
     const failureId = randomUUID7();
@@ -30803,8 +31285,7 @@ async function replayModeA(input) {
         judgeModel: judge.judgeModel,
         supportsStructuredOutput: judge.supportsStructuredOutput,
         task: job.cell.recordedCase.task,
-        reference: recordedAnswerText(job.cell.recordedCase.referenceOutput),
-        candidate: job.candidateOutput
+        ...judgedAnswers(job.cell.recordedCase, job.candidateOutput)
       });
       return { status: "success", assessment };
     } catch (error51) {
@@ -30960,13 +31441,12 @@ async function replayModeA(input) {
       result2.skipped += 1;
       const pending = replayState.unassessed.get(key);
       if (pending !== void 0 && input.judge !== void 0) {
-        judgeQueue.push({
+        await settle({
           cell,
           executionId: pending.executionId,
           candidateOutput: pending.candidateOutput,
           recordAttempt: attemptRecorder(cell, pending.executionId).recordAttempt
         });
-        pumpJudges();
       }
       return;
     }
@@ -31007,12 +31487,13 @@ async function replayModeA(input) {
     }, BUDGET_HEARTBEAT_INTERVAL_MS);
     const executionId = mintExecutionId();
     const recorder = attemptRecorder(cell, executionId);
+    const extras = hasRequestExtras(cell.recordedCase);
     try {
       let response;
       try {
         response = await input.provider.chat({
           model: cell.candidate.id,
-          messages: toWireMessages(cell.recordedCase.messages, cell.recordedCase.system),
+          messages: (extras ? toToolWireMessages : toWireMessages)(cell.recordedCase.messages, cell.recordedCase.system),
           temperature: cell.recordedCase.temperature,
           maxOutputTokens: cell.recordedCase.maxOutputTokens,
           estimatedInputTokens: cell.recordedCase.contextTokens,
@@ -31072,7 +31553,7 @@ async function replayModeA(input) {
           corpusSplit: cell.recordedCase.corpusSplit,
           selectionStage: cell.step.selectionStage ?? cell.step.corpusSplit,
           terminalOutcome: "abstain",
-          finalOutput: response.content,
+          finalOutput: extras ? storedAnswer(response) : response.content,
           attribution: "substituted"
         }));
         result2.substituted.push({
@@ -31082,7 +31563,8 @@ async function replayModeA(input) {
         result2.completed += 1;
         return;
       }
-      const silentFailure = response.content.trim().length === 0 && response.usage.outputTokens === 0;
+      const silentFailure = extras && response.finishReason === "length" || response.content.trim().length === 0 && response.toolCalls === void 0 && response.usage.outputTokens === 0;
+      const finalOutput = extras ? storedAnswer(response) : response.content;
       const execution = executionSchema.parse({
         executionId,
         evidenceQuestionId: cell.step.evidenceQuestionId,
@@ -31093,20 +31575,19 @@ async function replayModeA(input) {
         corpusSplit: cell.recordedCase.corpusSplit,
         selectionStage: cell.step.selectionStage ?? cell.step.corpusSplit,
         terminalOutcome: silentFailure ? "failure" : "success",
-        finalOutput: response.content,
+        finalOutput,
         attribution: silentFailure ? "silent-failure" : "ok"
       });
       await writeReplayFact(input.store, input.budget.projectId, executionId, execution);
       result2.completed += 1;
       if (silentFailure || input.judge === void 0)
         return;
-      judgeQueue.push({
+      await settle({
         cell,
         executionId,
-        candidateOutput: response.content,
+        candidateOutput: finalOutput,
         recordAttempt: recorder.recordAttempt
       });
-      pumpJudges();
     } finally {
       try {
         clearInterval(heartbeatTimer);
@@ -31170,7 +31651,7 @@ async function replayPreferences(input) {
   const targets = ledger.executions.flatMap((execution) => {
     const gate = gateByExecution.get(execution.executionId);
     const recordedCase = casesByKey.get(JSON.stringify([execution.stepId, execution.caseId]));
-    if (execution.selectionStage !== "shortlist" && execution.selectionStage !== "holdout" || evidenceQuestionByStep.get(execution.stepId) !== execution.evidenceQuestionId || pricierByStep.get(execution.stepId)?.has(execution.candidateId) !== true || execution.terminalOutcome !== "success" || execution.attribution !== "ok" || typeof execution.finalOutput !== "string" || gate?.passed !== false || asked.has(execution.executionId) || recordedCase === void 0) {
+    if (execution.selectionStage !== "shortlist" && execution.selectionStage !== "holdout" || evidenceQuestionByStep.get(execution.stepId) !== execution.evidenceQuestionId || pricierByStep.get(execution.stepId)?.has(execution.candidateId) !== true || execution.terminalOutcome !== "success" || execution.attribution !== "ok" || typeof execution.finalOutput !== "string" || gate?.passed !== false || asked.has(execution.executionId) || recordedCase === void 0 || !preferenceAskable(recordedCase)) {
       return [];
     }
     const artifact = gate.artifactRef;
@@ -33208,6 +33689,26 @@ function shortlist(stepRecords, catalog, options = {}) {
         }
       };
     }
+    if ((step.needsTools || step.needsStructuredOutput) && !rankable.some((candidate) => candidate.id !== current.id && (!step.needsTools || candidate.supportsTools) && (!step.needsStructuredOutput || candidate.supportsStructuredOutput))) {
+      const needed = [
+        ...step.needsTools ? ["tool calls"] : [],
+        ...step.needsStructuredOutput ? ["structured output"] : []
+      ].join(" and ");
+      return {
+        stepId: step.stepId,
+        candidates: [],
+        droppedByTop: 0,
+        droppedFreeModels: 0,
+        droppedByOutputCeiling: 0,
+        droppedByReleaseWindow: 0,
+        ...resolvedCurrentModelId === void 0 ? {} : { resolvedCurrentModelId },
+        ...fromTraces ? { currentModelSource: "traces" } : {},
+        abstention: {
+          kind: "no-capable-candidates",
+          message: `No model other than the current one supports ${needed}, which this call site needs, among the ${catalog.length} models the provider catalog lists. If the catalog publishes no supported parameters, pass --catalog-reference <url> naming the upstream's public model list.`
+        }
+      };
+    }
     const insideWindow = (models) => window === void 0 ? models : models.filter(({ releasedAt }) => typeof releasedAt === "number" && releasedAt >= window.since && (window.before === void 0 || releasedAt < window.before));
     const inWindow = insideWindow(qualified);
     const newerInWindow = insideWindow(newer);
@@ -33720,7 +34221,7 @@ var declarativeMatcherSpecSchema = external_exports.strictObject({
       issue2(context2, "GLOB_BREADTH", ["filePatterns", index], "file pattern matches every file");
     }
   }
-  const compiled = [];
+  const compiled2 = [];
   for (const [index, pattern] of spec.patterns.entries()) {
     const { source, flags } = parsedRegex(pattern.regex);
     if (!["", "i", "m", "im"].includes(flags)) {
@@ -33746,10 +34247,10 @@ var declarativeMatcherSpecSchema = external_exports.strictObject({
       issue2(context2, "MATCH_EXPLOSION", ["patterns", index, "regex"], "regular expression produces more than 25 candidates per KB");
       continue;
     }
-    compiled.push(regex);
+    compiled2.push(regex);
   }
   for (const [index, example] of spec.examples.entries()) {
-    if (!compiled.some((regex) => regex.test(example))) {
+    if (!compiled2.some((regex) => regex.test(example))) {
       issue2(context2, "EXAMPLE_UNMATCHED", ["examples", index], "example is not matched by a declared pattern");
     }
   }
@@ -35106,6 +35607,35 @@ var normalizedUsageSchema = external_exports.strictObject({
   inputTokens: external_exports.number().int().nonnegative(),
   outputTokens: external_exports.number().int().nonnegative()
 });
+var jsonSchemaObject = external_exports.record(external_exports.string(), external_exports.json());
+var toolDefinitionSchema = external_exports.strictObject({
+  type: external_exports.literal("function"),
+  function: external_exports.strictObject({
+    name: external_exports.string().min(1),
+    description: external_exports.string().optional(),
+    parameters: jsonSchemaObject,
+    strict: external_exports.boolean().optional()
+  })
+});
+var toolChoiceSchema = external_exports.union([
+  external_exports.enum(["auto", "none", "required"]),
+  external_exports.strictObject({
+    type: external_exports.literal("function"),
+    function: external_exports.strictObject({ name: external_exports.string().min(1) })
+  })
+]);
+var responseFormatSchema = external_exports.union([
+  external_exports.strictObject({
+    type: external_exports.literal("json_schema"),
+    json_schema: external_exports.strictObject({
+      name: external_exports.string().min(1),
+      schema: jsonSchemaObject,
+      strict: external_exports.boolean().optional(),
+      description: external_exports.string().optional()
+    })
+  }),
+  external_exports.strictObject({ type: external_exports.literal("json_object") })
+]);
 var normalizedStepSchema = external_exports.strictObject({
   stepIndex: external_exports.number().int().nonnegative(),
   model: external_exports.string().min(1),
@@ -35120,7 +35650,10 @@ var normalizedStepSchema = external_exports.strictObject({
   durationMs: external_exports.number().nonnegative().optional(),
   evaluator: external_exports.json().optional(),
   evaluatorVersion: external_exports.json().optional(),
-  retryCount: external_exports.number().int().nonnegative().optional()
+  retryCount: external_exports.number().int().nonnegative().optional(),
+  tools: external_exports.array(toolDefinitionSchema).min(1).optional(),
+  toolChoice: toolChoiceSchema.optional(),
+  responseFormat: responseFormatSchema.optional()
 });
 var normalizedRunSchema = external_exports.strictObject({
   version: external_exports.literal("2"),
@@ -35411,6 +35944,85 @@ function jsonEncodedValue(value) {
   const parsed2 = parseJsonCandidate(value);
   return parsed2 === void 0 ? value : parsed2;
 }
+function toolDefinition(value, keyedName) {
+  if (!isRecord(value)) return void 0;
+  const source = keyedName !== void 0 ? { ...value, name: keyedName } : value.type !== "function" ? void 0 : isRecord(value.function) ? value.function : value;
+  if (source === void 0) return void 0;
+  const { name, description, strict } = source;
+  const parameters = normalizedJsonValue(
+    source.parameters ?? source.inputSchema
+  );
+  if (typeof name !== "string" || name === "" || !isRecord(parameters)) {
+    return void 0;
+  }
+  return {
+    type: "function",
+    function: {
+      name,
+      ...typeof description === "string" ? { description } : {},
+      parameters,
+      ...typeof strict === "boolean" ? { strict } : {}
+    }
+  };
+}
+function decodeTools(value) {
+  const decoded = jsonEncodedValue(value);
+  const definitions = Array.isArray(decoded) ? decoded.map((item) => toolDefinition(jsonEncodedValue(item))) : isRecord(decoded) ? Object.entries(decoded).map(
+    ([name, item]) => toolDefinition(jsonEncodedValue(item), name)
+  ) : [];
+  if (definitions.length === 0 || definitions.some((definition) => definition === void 0)) {
+    return void 0;
+  }
+  return definitions;
+}
+function decodeToolChoice(value) {
+  const decoded = jsonEncodedValue(value);
+  const type = isRecord(decoded) ? decoded.type : decoded;
+  if (type === "auto" || type === "none" || type === "required") return type;
+  if (!isRecord(decoded)) return void 0;
+  const name = decoded.type === "tool" ? decoded.toolName : decoded.type === "function" && isRecord(decoded.function) ? decoded.function.name : void 0;
+  return typeof name === "string" && name !== "" ? { type: "function", function: { name } } : void 0;
+}
+function jsonSchemaFormat(source) {
+  const { name, strict, description } = source;
+  const schema = normalizedJsonValue(jsonEncodedValue(source.schema));
+  if (typeof name !== "string" || name === "" || !isRecord(schema)) {
+    return void 0;
+  }
+  return {
+    type: "json_schema",
+    json_schema: {
+      name,
+      schema,
+      ...typeof strict === "boolean" ? { strict } : {},
+      ...typeof description === "string" ? { description } : {}
+    }
+  };
+}
+function decodeResponseFormat(value) {
+  const decoded = jsonEncodedValue(value);
+  if (!isRecord(decoded)) return void 0;
+  if (decoded.type === "json_object") return { type: "json_object" };
+  if (decoded.type === "json_schema" && isRecord(decoded.json_schema)) {
+    return jsonSchemaFormat(decoded.json_schema);
+  }
+  if (decoded.type !== "json") return void 0;
+  if (decoded.schema === void 0) return { type: "json_object" };
+  return jsonSchemaFormat({
+    ...decoded,
+    name: decoded.name ?? "response"
+  });
+}
+function requestFields(source) {
+  const tools = source.tools.map(decodeTools).find((decoded) => decoded !== void 0);
+  const toolChoice = tools === void 0 ? void 0 : decodeToolChoice(source.toolChoice);
+  const responseFormat = decodeResponseFormat(source.responseFormat);
+  return {
+    ...tools === void 0 ? {} : { tools },
+    ...toolChoice === void 0 ? {} : { toolChoice },
+    ...responseFormat === void 0 ? {} : { responseFormat }
+  };
+}
 function textParts(value) {
   if (typeof value === "string") return value;
   if (!Array.isArray(value)) return void 0;
@@ -35700,7 +36312,7 @@ function outputParts(attributes, label2) {
   }
   return parts;
 }
-function aiSdkStep(span) {
+function aiSdkStep(span, tree) {
   const { attributes } = span;
   const operation = attributes["ai.operationId"];
   if (typeof operation !== "string" || !stepOperations.has(operation)) {
@@ -35761,6 +36373,7 @@ function aiSdkStep(span) {
     format
   );
   const family = optionalString(attributes["rightmodeler.family"]) ?? optionalString(attributes["ai.telemetry.functionId"]);
+  const parent = objectOutput ? tree.parentOf(span)?.attributes : void 0;
   return {
     kind: "step",
     step: {
@@ -35781,7 +36394,16 @@ function aiSdkStep(span) {
       ),
       ...usage2 === void 0 ? {} : { usage: usage2 },
       ...system.length === 0 ? {} : { systemPrompt: system.join("\n") },
-      ...family === void 0 ? {} : { family }
+      ...family === void 0 ? {} : { family },
+      ...requestFields({
+        tools: [attributes["ai.prompt.tools"]],
+        toolChoice: attributes["ai.prompt.toolChoice"],
+        responseFormat: parent?.["ai.schema"] === void 0 ? void 0 : {
+          type: "json",
+          schema: parent["ai.schema"],
+          name: parent["ai.schema.name"]
+        }
+      })
     }
   };
 }
@@ -35961,6 +36583,7 @@ var bifrostAdapter = createRowAdapter({
     );
     const timestamp3 = optionalString(record2.timestamp);
     const family = optionalString(metadata["rightmodeler-family"]);
+    const params = isRecord(record2.params) ? record2.params : {};
     return [
       {
         traceId,
@@ -35974,6 +36597,11 @@ var bifrostAdapter = createRowAdapter({
           output: jsonValue(record2.output_message, `${label2} output`, format2),
           ...usage2 === void 0 ? {} : { usage: usage2 },
           ...costUsd === void 0 ? {} : { costUsd },
+          ...requestFields({
+            tools: [params.tools, record2.tools],
+            toolChoice: params.tool_choice,
+            responseFormat: params.response_format
+          }),
           ...durationMs === void 0 ? {} : { durationMs },
           ...record2.number_of_retries === void 0 ? {} : {
             retryCount: tokenCount2(
@@ -36015,6 +36643,7 @@ var braintrustAdapter = createRowAdapter({
     );
     const metadata = isRecord(record2.metadata) ? record2.metadata : {};
     const metrics = isRecord(record2.metrics) ? record2.metrics : {};
+    const params = isRecord(metadata.params) ? metadata.params : {};
     const model = requiredString(
       metadata.model,
       `Braintrust record ${recordIndex + 1} metadata.model`,
@@ -36048,6 +36677,11 @@ var braintrustAdapter = createRowAdapter({
             format3
           ),
           ...usage2 === void 0 ? {} : { usage: usage2 },
+          ...requestFields({
+            tools: [params.tools],
+            toolChoice: params.tool_choice,
+            responseFormat: params.response_format
+          }),
           trajectoryId: traceId,
           ...optionalString(attributes.name) === void 0 ? {} : { family: optionalString(attributes.name) },
           ...timestamp3 === void 0 ? {} : { timestamp: timestamp3 }
@@ -36652,6 +37286,7 @@ var crucibleAdapter = createRowAdapter({
           output: jsonValue(output, `${label2} output`, format6),
           ...systemPrompt === void 0 ? {} : { systemPrompt },
           ...stepUsage === void 0 ? {} : { usage: stepUsage },
+          ...requestFields({ tools: [tools] }),
           ...costUsd === void 0 ? {} : { costUsd },
           ...durationUs === void 0 ? {} : { durationMs: durationUs / 1e3 },
           trajectoryId: optionalString(span.session_id) ?? traceId,
@@ -36729,6 +37364,11 @@ var heliconeAdapter = createRowAdapter({
             format7
           ),
           ...usage2 === void 0 ? {} : { usage: usage2 },
+          ...requestFields({
+            tools: [request.tools, schemaRequest.tools],
+            toolChoice: request.tool_choice ?? schemaRequest.tool_choice,
+            responseFormat: request.response_format ?? schemaRequest.response_format
+          }),
           trajectoryId: trajectoryId2,
           ...timestamp3 === void 0 ? {} : { timestamp: timestamp3 }
         }
@@ -36803,6 +37443,11 @@ var langfuseAdapter = createRowAdapter({
         format8
       ),
       ...stepUsage === void 0 ? {} : { usage: stepUsage },
+      ...requestFields({
+        tools: [record2.tool_definitions, inputObject?.tools],
+        toolChoice: inputObject?.tool_choice,
+        responseFormat: inputObject?.response_format
+      }),
       trajectoryId: optionalString(record2.session_id) ?? requiredString(
         record2.trace_id,
         `Langfuse record ${recordIndex + 1} trajectory`,
@@ -36877,6 +37522,11 @@ var langsmithAdapter = createRowAdapter({
             format9
           ),
           ...usage2 === void 0 ? {} : { usage: usage2 },
+          ...requestFields({
+            tools: [inputs.tools, invocation.tools],
+            toolChoice: inputs.tool_choice ?? invocation.tool_choice,
+            responseFormat: inputs.response_format ?? invocation.response_format
+          }),
           trajectoryId: optionalString(
             metadata.thread_id ?? metadata.session_id ?? metadata.conversation_id
           ) ?? traceId,
@@ -36938,7 +37588,7 @@ function requestBody(spanAttributes) {
   const body = jsonEncodedValue(spanAttributes["input.value"]);
   if (!isRecord(body) || !Array.isArray(body.messages)) return void 0;
   const model = optionalString(body.model);
-  return model === void 0 ? void 0 : { model, messages: body.messages };
+  return model === void 0 ? void 0 : { model, messages: body.messages, body };
 }
 function responseMessage(spanAttributes) {
   const response = jsonEncodedValue(spanAttributes["output.value"]);
@@ -36986,6 +37636,12 @@ var openInferenceAdapter = createRowAdapter({
       let model;
       let rawMessages;
       let output;
+      const invocation = jsonEncodedValue(
+        spanAttributes["llm.invocation_parameters"]
+      );
+      const invocationParameters = isRecord(invocation) ? invocation : {};
+      const parameters = { ...invocationParameters, ...request?.body };
+      const definitions = toolDefinitions(spanAttributes);
       if (request === void 0) {
         model = requiredString(
           spanAttributes["llm.model_name"],
@@ -36997,8 +37653,7 @@ var openInferenceAdapter = createRowAdapter({
           const input = jsonEncodedValue(spanAttributes["input.value"]);
           rawMessages = Array.isArray(input) ? input : [input];
         }
-        const tools = toolDefinitions(spanAttributes);
-        if (tools.length > 0) rawMessages.push({ tools });
+        if (definitions.length > 0) rawMessages.push({ tools: definitions });
         output = recordedOutput;
       } else {
         model = request.model;
@@ -37031,6 +37686,15 @@ var openInferenceAdapter = createRowAdapter({
             format10
           ),
           ...usage2 === void 0 ? {} : { usage: usage2 },
+          ...requestFields({
+            tools: [
+              request?.body.tools,
+              invocationParameters.tools,
+              definitions
+            ],
+            toolChoice: parameters.tool_choice,
+            responseFormat: parameters.response_format
+          }),
           trajectoryId: traceId,
           ...family === void 0 ? {} : { family },
           ...optionalString(span.startTimeUnixNano) === void 0 ? {} : { timestamp: optionalString(span.startTimeUnixNano) }
@@ -37103,6 +37767,11 @@ var weaveAdapter = createRowAdapter({
             format11
           ),
           ...stepUsage === void 0 ? {} : { usage: stepUsage },
+          ...requestFields({
+            tools: [inputs.tools],
+            toolChoice: inputs.tool_choice,
+            responseFormat: inputs.response_format
+          }),
           trajectoryId: traceId,
           ...family === void 0 ? {} : { family },
           ...timestamp3 === void 0 ? {} : { timestamp: timestamp3 }
@@ -37155,6 +37824,15 @@ function agentName(span, tree) {
     if (parent.attributes["gen_ai.operation.name"] === "invoke_agent") {
       return optionalString(parent.attributes["gen_ai.agent.name"]);
     }
+  }
+  return void 0;
+}
+function callAttribute(span, tree, key) {
+  const seen = /* @__PURE__ */ new Set();
+  for (let parent = tree.parentOf(span); parent !== void 0 && !seen.has(parent); parent = tree.parentOf(parent)) {
+    seen.add(parent);
+    if (parent.attributes[key] !== void 0) return parent.attributes[key];
+    if (parent.attributes["gen_ai.operation.name"] === "invoke_agent") break;
   }
   return void 0;
 }
@@ -37213,6 +37891,7 @@ function otelStep(span, tree) {
     jsonEncodedValue(attributes["gen_ai.system_instructions"])
   );
   const family = optionalString(attributes["rightmodeler.family"]) ?? optionalString(attributes["gen_ai.prompt.name"]) ?? optionalString(attributes["gen_ai.agent.name"]) ?? agentName(span, tree);
+  const schema = callAttribute(span, tree, "ai.schema");
   return {
     kind: "step",
     step: {
@@ -37231,7 +37910,16 @@ function otelStep(span, tree) {
       ),
       ...usage2 === void 0 ? {} : { usage: usage2 },
       ...systemPrompt === void 0 ? {} : { systemPrompt },
-      ...family === void 0 ? {} : { family }
+      ...family === void 0 ? {} : { family },
+      ...requestFields({
+        tools: [attributes["gen_ai.tool.definitions"]],
+        toolChoice: callAttribute(span, tree, "ai.prompt.toolChoice"),
+        responseFormat: schema === void 0 ? void 0 : {
+          type: "json",
+          schema,
+          name: callAttribute(span, tree, "ai.schema.name")
+        }
+      })
     }
   };
 }
@@ -37333,7 +38021,12 @@ function adaptOpenAi(records) {
           format12
         ),
         ...stepUsage === void 0 ? {} : { usage: stepUsage },
-        trajectoryId: traceId
+        trajectoryId: traceId,
+        ...requestFields({
+          tools: [record2.tools],
+          toolChoice: record2.tool_choice,
+          responseFormat: record2.response_format
+        })
       };
       const systemPrompt = systemMessages.map((message2) => textParts(message2.content)).filter((value) => value !== void 0).join("\n");
       if (systemPrompt !== "") step.systemPrompt = systemPrompt;
@@ -42537,7 +43230,10 @@ function estimateReplayCost(input) {
   };
 }
 function judgeCallCost(replayCase, judge) {
-  return replayCase.contextTokens * judge.pricing.input + judge.maxOutputTokens * judge.pricing.output;
+  return judgeInputTokens(replayCase) * judge.pricing.input + judge.maxOutputTokens * judge.pricing.output;
+}
+function judgeInputTokens(replayCase) {
+  return replayCase.tools === void 0 || replayCase.task === void 0 ? replayCase.contextTokens : replayCase.contextTokens + estimateInputTokens(replayCase.task);
 }
 function reservationCost(replayCase, candidate) {
   if (candidate.pricing === null) {
@@ -43690,8 +44386,15 @@ function objectValue2(value) {
 }
 
 // src/family-binding.ts
+var REQUEST_NEEDS = ["tools", "structuredOutput", "toolChoice"];
 function traceStepKey(traceId, stepIndex) {
   return `${traceId}\0${stepIndex}`;
+}
+function missingNeed(needs, has) {
+  return REQUEST_NEEDS.find((need) => needs[need] && !has[need]);
+}
+function hasRequestExtras2(has) {
+  return REQUEST_NEEDS.some((need) => has[need]);
 }
 var SPLITS = ["shortlist", "holdout"];
 function boundStepIds(bindingCase, bindings) {
@@ -43702,24 +44405,39 @@ function placedHoldoutCases(cases, caseSteps) {
     ({ caseId, split }) => split === "holdout" && caseSteps.has(caseId)
   ).length;
 }
+function unreplayableCounter() {
+  let total = 0;
+  const byNeed = { tools: 0, structuredOutput: 0, toolChoice: 0 };
+  return {
+    count: (need) => {
+      total += 1;
+      if (need !== void 0) byNeed[need] += 1;
+    },
+    total: () => total,
+    byNeed: () => ({ ...byNeed })
+  };
+}
 function bindFamily(input) {
   const keyed = input.sites.filter(({ traceKey }) => traceKey === input.family);
   const caseSteps = /* @__PURE__ */ new Map();
+  const unreplayable = unreplayableCounter();
   if (keyed.length === 0) {
-    const leftOut = { ambiguous: 0, unmatched: 0, unreplayable: 0 };
+    let ambiguous = 0;
+    let unmatched = 0;
     for (const bindingCase of input.cases) {
       const bound = boundStepIds(bindingCase, input.bindings) ?? [];
       if (bound.length === 0) {
-        leftOut.unmatched += 1;
+        unmatched += 1;
         continue;
       }
       const site = input.sites.find(({ stepId }) => stepId === bound[0]);
+      const missing = site === void 0 ? void 0 : missingNeed(site.needs, bindingCase.has);
       if (bound.length > 1 || site?.traceKey !== void 0 || input.sharedStepIds.has(bound[0])) {
-        leftOut.ambiguous += 1;
-      } else if (site?.replayable) {
+        ambiguous += 1;
+      } else if (site !== void 0 && missing === void 0) {
         caseSteps.set(bindingCase.caseId, bound[0]);
       } else {
-        leftOut.unreplayable += 1;
+        unreplayable.count(missing);
       }
     }
     const used2 = new Set(caseSteps.values());
@@ -43728,46 +44446,86 @@ function bindFamily(input) {
       stepIds: input.sites.map(({ stepId }) => stepId).filter((stepId) => used2.has(stepId)),
       caseSteps,
       holdoutCases: placedHoldoutCases(input.cases, caseSteps),
-      leftOut,
+      leftOut: {
+        ambiguous,
+        unmatched,
+        unreplayable: unreplayable.total(),
+        unreplayableBy: unreplayable.byNeed()
+      },
       requiredDistinctSteps: MIN_DISTINCT_STEPS
     };
   }
-  const keyedStepIds = new Set(keyed.map(({ stepId }) => stepId));
-  const replayable = keyed.filter((site) => site.replayable).map(({ stepId }) => stepId);
-  let unreplayableCases = 0;
   for (const split of SPLITS) {
     let next = 0;
     for (const bindingCase of input.cases.filter(
       (candidate) => candidate.split === split
     )) {
       const bound = boundStepIds(bindingCase, input.bindings);
-      const onlySite = bound?.length === 1 && keyedStepIds.has(bound[0]) ? bound[0] : void 0;
+      const onlySite = bound?.length === 1 ? keyed.find(({ stepId }) => stepId === bound[0]) : void 0;
       if (onlySite !== void 0) {
-        if (replayable.includes(onlySite)) {
-          caseSteps.set(bindingCase.caseId, onlySite);
+        const missing = missingNeed(onlySite.needs, bindingCase.has);
+        if (missing === void 0) {
+          caseSteps.set(bindingCase.caseId, onlySite.stepId);
         } else {
-          unreplayableCases += 1;
+          unreplayable.count(missing);
         }
-      } else if (replayable.length > 0) {
-        caseSteps.set(
-          bindingCase.caseId,
-          replayable[next % replayable.length]
-        );
+        continue;
+      }
+      const able = keyed.filter(
+        (site) => missingNeed(site.needs, bindingCase.has) === void 0
+      );
+      if (able.length > 0) {
+        caseSteps.set(bindingCase.caseId, able[next % able.length].stepId);
         next += 1;
       } else {
-        unreplayableCases += 1;
+        unreplayable.count(missingNeed(keyed[0].needs, bindingCase.has));
       }
     }
   }
   const used = new Set(caseSteps.values());
-  const stepIds = replayable.filter((stepId) => used.has(stepId));
+  const stepIds = keyed.map(({ stepId }) => stepId).filter((stepId) => used.has(stepId));
   return {
     kind: "trace_key",
     stepIds,
     caseSteps,
     holdoutCases: placedHoldoutCases(input.cases, caseSteps),
-    leftOut: { ambiguous: 0, unmatched: 0, unreplayable: unreplayableCases },
+    leftOut: {
+      ambiguous: 0,
+      unmatched: 0,
+      unreplayable: unreplayable.total(),
+      unreplayableBy: unreplayable.byNeed()
+    },
     requiredDistinctSteps: Math.min(MIN_DISTINCT_STEPS, stepIds.length)
+  };
+}
+function placeOnApprovedSites(input) {
+  const caseSteps = /* @__PURE__ */ new Map();
+  const unreplayable = unreplayableCounter();
+  for (const split of SPLITS) {
+    let next = 0;
+    for (const bindingCase of input.cases.filter(
+      (candidate) => candidate.split === split
+    )) {
+      const able = input.sites.filter(
+        (site) => missingNeed(site.needs, bindingCase.has) === void 0
+      );
+      if (able.length > 0) {
+        caseSteps.set(bindingCase.caseId, able[next % able.length].stepId);
+        next += 1;
+      } else {
+        unreplayable.count(missingNeed(input.sites[0].needs, bindingCase.has));
+      }
+    }
+  }
+  return {
+    caseSteps,
+    holdoutCases: placedHoldoutCases(input.cases, caseSteps),
+    leftOut: {
+      ambiguous: 0,
+      unmatched: 0,
+      unreplayable: unreplayable.total(),
+      unreplayableBy: unreplayable.byNeed()
+    }
   };
 }
 
@@ -45852,6 +46610,33 @@ function formatRate(value) {
   return typeof value === "number" && Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : "0.0%";
 }
 
+// src/schema-check.ts
+var import__2 = __toESM(require__(), 1);
+var ajv2 = new import__2.Ajv2020({
+  strict: false,
+  validateFormats: false,
+  validateSchema: false,
+  addUsedSchema: false
+});
+var compiled = /* @__PURE__ */ new Map();
+function schemaCheck(schema, value) {
+  const key = canonicalJson(schema);
+  if (!compiled.has(key)) {
+    let validate2;
+    try {
+      validate2 = ajv2.compile(schema);
+    } catch {
+      validate2 = void 0;
+    }
+    compiled.set(key, validate2);
+  }
+  const validate = compiled.get(key);
+  if (validate === void 0) return "skip";
+  if (validate(value)) return void 0;
+  const error51 = validate.errors?.[0];
+  return error51 === void 0 ? "does not match the schema" : `${error51.instancePath || "/"} ${error51.message ?? "does not match the schema"}`;
+}
+
 // src/routes.ts
 var DEFAULT_PLAN_PRICE_LIST = "https://ai-gateway.vercel.sh/v1/models";
 function apiRoute(options) {
@@ -46836,9 +47621,11 @@ var DEFAULT_QUALITY_FLOOR = 0.85;
 var AVAILABILITY_FLOOR = 0.7;
 var GATE_POLICY_BASE_VERSION = "phase-a-v3";
 var REPLAY_PROMPT_REVISION = "replay-prompt-v1";
+var NEXT_MOVE_REVISION = "next-move-v1";
+var TEXT_OUTPUT_CAP = 256;
 var SCAN_REVISION = "scan-call-sites-v3";
 var TRACE_BINDING_REVISION = "caller-key-v1";
-var TRACE_READER_REVISION = "gateway-exclusions-v1";
+var TRACE_READER_REVISION = "tool-fields-v1";
 var API_KEY_ENV_DEFAULT = "RIGHTMODELER_API_KEY";
 var USAGE_UNAVAILABLE_REMEDY = "Publish a corpus version built from traces that include token usage. In reference cases, set usage.prompt_tokens and usage.completion_tokens on every line.";
 function auditResultKey(projectId3) {
@@ -46871,6 +47658,8 @@ var reconcileOutputSchema = external_exports.strictObject({
 });
 var ingestOutputSchema = external_exports.strictObject({
   format: external_exports.enum(traceAdapters.map(({ name }) => name)),
+  // Absent when an earlier rightmodeler read the traces.
+  reader: external_exports.string().min(1).optional(),
   runs: external_exports.array(normalizedRunSchema)
 });
 var scrubOutputSchema = external_exports.strictObject({
@@ -46895,6 +47684,7 @@ var corpusOutputSchema2 = external_exports.strictObject({
     })
   )
 });
+var requestFieldSchemas = normalizedRunSchema.shape.steps.element.shape;
 var replayPlanCaseSchema = external_exports.strictObject({
   family: external_exports.string().min(1),
   caseId: external_exports.string().min(1),
@@ -46906,6 +47696,9 @@ var replayPlanCaseSchema = external_exports.strictObject({
   messages: external_exports.array(external_exports.record(external_exports.string(), external_exports.json())),
   contextTokens: external_exports.number().int().nonnegative(),
   maxOutputTokens: external_exports.number().int().positive(),
+  tools: requestFieldSchemas.tools,
+  toolChoice: requestFieldSchemas.toolChoice,
+  responseFormat: requestFieldSchemas.responseFormat,
   referenceOutput: external_exports.json()
 });
 var replayPlanStepSchema = external_exports.strictObject({
@@ -47006,7 +47799,8 @@ var replayOutputSchema = external_exports.strictObject({
         kind: external_exports.enum([
           "current-model-absent",
           "current-model-ambiguous",
-          "no-priced-candidates"
+          "no-priced-candidates",
+          "no-capable-candidates"
         ]),
         message: external_exports.string()
       }).optional()
@@ -47096,6 +47890,9 @@ var preferenceReadoutSchema = external_exports.discriminatedUnion("status", [
     unanswered: external_exports.number().int().nonnegative(),
     candidateLongerWhenPreferred: external_exports.number().int().nonnegative(),
     interval: external_exports.strictObject({ lower: external_exports.number(), upper: external_exports.number() }).optional(),
+    // Differing cases the preference is not asked on: tool cases, and cases
+    // whose conversation is not text. Present only when there are some.
+    toolCasesNotAsked: external_exports.number().int().positive().optional(),
     cases: external_exports.array(
       external_exports.strictObject({
         caseId: external_exports.string().min(1),
@@ -47279,7 +48076,13 @@ async function planStages(context2, options) {
     return {
       stages: result2,
       policy: context2.release.effective,
-      familyPlans: (await planFamilies(context2, corpus, reconciled, approved)).map(({ plan }) => plan)
+      familyPlans: (await planFamilies(
+        context2,
+        corpus,
+        reconciled,
+        (await loadScrub(context2)).runs,
+        approved
+      )).map(({ plan }) => plan)
     };
   }
   return { stages: result2, policy: context2.release.effective };
@@ -48356,7 +49159,13 @@ function evidenceQuestionIdentity(input) {
         family: input.family,
         stepIds: [...input.stepIds],
         ...input.reproofRequestIds.length === 0 ? {} : { reproofRequestIds: [...input.reproofRequestIds] },
-        ...input.candidateRoute === void 0 ? {} : { candidateRoute: input.candidateRoute }
+        ...input.candidateRoute === void 0 ? {} : { candidateRoute: input.candidateRoute },
+        ...input.requestExtras === void 0 ? {} : {
+          requestShape: {
+            revision: NEXT_MOVE_REVISION,
+            extras: input.requestExtras
+          }
+        }
       })
     ),
     evaluatorPlan: input.evaluatorPlan,
@@ -48607,8 +49416,8 @@ function noReplayableCallSites() {
   return new ProtocolError({
     exitCode: 2,
     code: "no_replayable_call_sites",
-    message: "No replayable text call sites were found",
-    remedy: "Every matched call site needs tools or structured output. Point --repo at a service with plain text completions, or add a matcher for a text call site, then rerun."
+    message: "No replayable call sites were found: every matched call site needs tools or a response schema, and no recorded case carries the tool definitions or the response schema it needs",
+    remedy: "Run init again with --traces <file> so the traces' tool definitions and response schemas are read, add reference cases with tools or response_format, or point --repo at a service whose calls need no tools or response schema, then rerun."
   });
 }
 function invalidModeBConfig(message2) {
@@ -48857,6 +49666,7 @@ async function executeIngest(context2, inputDigestValue) {
   const key = artifactKey(context2, "ingest", inputDigestValue);
   await putImmutableJson(context2.store, key, {
     format: adapter.name,
+    reader: TRACE_READER_REVISION,
     runs
   });
   return key;
@@ -48984,18 +49794,24 @@ async function executeAuditSample(context2, inputDigestValue) {
   await putImmutableJson(context2.store, key, worksheet);
   return key;
 }
-async function planFamilies(context2, corpus, reconciled, approved) {
+async function planFamilies(context2, corpus, reconciled, runs, approved) {
   const { records } = reconciled;
-  const replayable = (record2) => !record2.capabilityRequirements.includes("tools") && !record2.capabilityRequirements.includes("structured_output");
-  const replayableSteps = records.filter(replayable);
-  if (replayableSteps.length === 0) {
-    throw noReplayableCallSites();
-  }
+  const extrasByStep = requestExtrasByStep(runs);
+  const usageByCase = replayUsageByCase(runs);
+  const requestOf = (corpusCase) => caseRequest(corpusCase, extrasByStep, usageByCase);
   const sites = records.map((record2) => ({
     stepId: record2.stepId,
     ...record2.traceKey === void 0 ? {} : { traceKey: record2.traceKey },
-    replayable: replayable(record2)
+    needs: siteNeeds(record2)
   }));
+  if (sites.every(
+    ({ needs }) => missingNeed(needs, NO_REQUEST_NEEDS) !== void 0
+  ) && !corpus.cases.some((corpusCase) => {
+    const has = requestHas(requestOf(corpusCase));
+    return sites.some(({ needs }) => missingNeed(needs, has) === void 0);
+  })) {
+    throw noReplayableCallSites();
+  }
   const bindings = new Map(
     reconciled.traceStepBindings.map(
       ({ traceId, stepIndex, stepIds }) => [traceStepKey(traceId, stepIndex), stepIds]
@@ -49053,28 +49869,39 @@ async function planFamilies(context2, corpus, reconciled, approved) {
     const familyCases = corpus.cases.filter(
       ({ content }) => content.family === family
     );
-    const reasons = familyCases.map(unsendableReason);
-    const multiTurnCases = familyCases.map(
-      ({ content }, index) => candidateRoute !== void 0 && reasons[index] === void 0 && !isSingleTurn(toWireMessages(content.messages, content.systemPrompt))
+    const requests = familyCases.map(requestOf);
+    const has = requests.map(requestHas);
+    const reasons = familyCases.map(
+      (corpusCase, index) => unsendableReason(corpusCase, requests[index])
     );
-    const sendableCases = familyCases.filter(
-      (_, index) => reasons[index] === void 0 && !multiTurnCases[index]
+    const routeExtraCases = familyCases.map(
+      (_, index) => candidateRoute !== void 0 && reasons[index] === void 0 && hasRequestExtras2(has[index])
+    );
+    const multiTurnCases = familyCases.map(
+      ({ content }, index) => candidateRoute !== void 0 && reasons[index] === void 0 && !routeExtraCases[index] && !isSingleTurn(toWireMessages(content.messages, content.systemPrompt))
+    );
+    const bindingCases = familyCases.flatMap(
+      (corpusCase, index) => reasons[index] === void 0 && !multiTurnCases[index] && !routeExtraCases[index] ? [
+        {
+          caseId: corpusCase.caseId,
+          split: corpusCase.split,
+          traceId: corpusCase.observation?.traceId,
+          stepIndex: corpusCase.content.stepIndex,
+          has: has[index]
+        }
+      ] : []
     );
     const unsendable = reasons.filter((reason) => reason !== void 0);
     const multiTurn = multiTurnCases.filter(Boolean).length;
+    const routeExtras = routeExtraCases.filter(Boolean).length;
     const binding = approved === void 0 ? bindFamily({
       family,
-      cases: sendableCases.map((corpusCase) => ({
-        caseId: corpusCase.caseId,
-        split: corpusCase.split,
-        traceId: corpusCase.observation?.traceId,
-        stepIndex: corpusCase.content.stepIndex
-      })),
+      cases: bindingCases,
       sites,
       sharedStepIds,
       bindings
     }) : void 0;
-    const placement = binding ?? approvedPlacement(approved, family, sendableCases, replayableSteps);
+    const placement = binding ?? approvedPlacement(approved, family, bindingCases, records);
     const { leftOut } = placement;
     const bindingLeftOut = leftOut.ambiguous + leftOut.unmatched + leftOut.unreplayable;
     const abstainReason = binding === void 0 ? void 0 : binding.caseSteps.size === 0 && bindingLeftOut > 0 ? {
@@ -49091,8 +49918,13 @@ async function planFamilies(context2, corpus, reconciled, approved) {
       required: binding.requiredDistinctSteps
     } : void 0;
     const stepIds = abstainReason === void 0 ? [...placement.stepIds] : [];
-    const leftOutCases = bindingLeftOut + unsendable.length + multiTurn;
+    const leftOutCases = bindingLeftOut + unsendable.length + multiTurn + routeExtras;
     const reproofRequestIds = reproofRequests.get(family) ?? [];
+    const requestExtras = requestExtrasDigest(
+      familyCases.flatMap(
+        (corpusCase, index) => placement.caseSteps.has(corpusCase.caseId) ? [{ caseId: corpusCase.caseId, request: requests[index] }] : []
+      )
+    );
     const evidenceQuestionId2 = evidenceQuestionIdentity({
       corpusVersionId: corpus.corpusVersionId,
       gatePolicyVersion: context2.release.gate.gatePolicyVersion,
@@ -49100,7 +49932,8 @@ async function planFamilies(context2, corpus, reconciled, approved) {
       family,
       stepIds,
       reproofRequestIds,
-      ...candidateRoute === void 0 ? {} : { candidateRoute }
+      ...candidateRoute === void 0 ? {} : { candidateRoute },
+      ...requestExtras === void 0 ? {} : { requestExtras }
     });
     return {
       plan: {
@@ -49115,18 +49948,102 @@ async function planFamilies(context2, corpus, reconciled, approved) {
         ...leftOutCases > 0 ? { leftOutCases } : {}
       },
       caseSteps: placement.caseSteps,
+      requests: new Map(
+        familyCases.map(
+          (corpusCase, index) => [corpusCase.caseId, requests[index]]
+        )
+      ),
       leftOut,
       unsendable,
-      multiTurn
+      multiTurn,
+      routeExtras
     };
   });
 }
-function unsendableReason(corpusCase) {
+var NO_REQUEST_NEEDS = {
+  tools: false,
+  structuredOutput: false,
+  toolChoice: false
+};
+function siteNeeds(record2) {
+  return {
+    tools: record2.capabilityRequirements.includes("tools"),
+    structuredOutput: record2.capabilityRequirements.includes("structured_output"),
+    toolChoice: record2.capabilityRequirements.includes("tool_choice")
+  };
+}
+function requestHas(request) {
+  return {
+    tools: request.tools !== void 0,
+    structuredOutput: request.responseFormat !== void 0,
+    toolChoice: request.toolChoice !== void 0
+  };
+}
+function requestExtrasByStep(runs) {
+  const extras = /* @__PURE__ */ new Map();
+  for (const run of runs) {
+    for (const {
+      trajectoryId: trajectoryId2,
+      stepIndex,
+      tools,
+      toolChoice,
+      responseFormat
+    } of run.steps) {
+      const key = `${trajectoryId2}\0${stepIndex}`;
+      if (tools === void 0 && toolChoice === void 0 && responseFormat === void 0 || extras.has(key)) {
+        continue;
+      }
+      extras.set(key, {
+        ...tools === void 0 ? {} : { tools },
+        ...toolChoice === void 0 ? {} : { toolChoice },
+        ...responseFormat === void 0 ? {} : { responseFormat }
+      });
+    }
+  }
+  return extras;
+}
+function replayOutputCap(extras, recordedOutputTokens) {
+  return extras ? Math.max(TEXT_OUTPUT_CAP, 2 * recordedOutputTokens + 64) : TEXT_OUTPUT_CAP;
+}
+function caseRequest(corpusCase, extrasByStep, usageByCase) {
+  const key = `${corpusCase.content.trajectoryId}\0${corpusCase.content.stepIndex}`;
+  const extras = extrasByStep.get(key);
+  if (extras === void 0) {
+    return { maxOutputTokens: replayOutputCap(false, 0) };
+  }
+  return {
+    ...extras,
+    maxOutputTokens: replayOutputCap(
+      true,
+      corpusCase.observation?.usage?.outputTokens ?? usageByCase.get(key)?.outputTokens ?? 0
+    )
+  };
+}
+function requestExtrasDigest(cases) {
+  const withExtras = cases.filter(({ request }) => hasRequestExtras2(requestHas(request))).sort((left, right) => compareText(left.caseId, right.caseId));
+  if (withExtras.length === 0) return void 0;
+  return computeRunSpecDigest(
+    jsonValue2(
+      withExtras.map(({ caseId, request }) => ({ caseId, ...request }))
+    )
+  );
+}
+function unsendableReason(corpusCase, request) {
   try {
-    toWireMessages(
+    if (!hasRequestExtras2(requestHas(request))) {
+      toWireMessages(
+        corpusCase.content.messages,
+        corpusCase.content.systemPrompt
+      );
+      return void 0;
+    }
+    toToolWireMessages(
       corpusCase.content.messages,
       corpusCase.content.systemPrompt
     );
+    if (request.tools !== void 0 && recordedNextMove(corpusCase.content.output) === void 0) {
+      return "The recorded answer has a shape replay does not know";
+    }
     return void 0;
   } catch (error51) {
     return error51 instanceof Error ? error51.message : String(error51);
@@ -49138,19 +50055,32 @@ async function executeShortlist(context2, inputDigestValue) {
   const runs = (await loadScrub(context2)).runs;
   const corpus = await resolveCheckpointedPipelineCorpus(context2);
   const approved = context2.approvedRunSpecDigest === void 0 ? void 0 : await approvedSwapSetByDigest(context2, context2.approvedRunSpecDigest);
-  const planned = await planFamilies(context2, corpus, reconciled, approved);
+  const planned = await planFamilies(
+    context2,
+    corpus,
+    reconciled,
+    runs,
+    approved
+  );
   const familyPlans = planned.map(({ plan }) => plan);
   const recordById = new Map(records.map((record2) => [record2.stepId, record2]));
   const usageByCase = replayUsageByCase(runs);
   const steps = [];
   const cases = [];
   const sampleSizes = {};
+  let leftOutForMissingFields = false;
+  const readByEarlierVersion = planned.some(
+    ({ unsendable, leftOut }) => unsendable.length > 0 || leftOut.unreplayable > 0
+  ) && (await loadIngest(context2)).reader === void 0;
+  const notRecorded = readByEarlierVersion ? ", which the earlier reader did not keep" : " the traces did not record";
   for (const {
     plan: familyPlan,
     caseSteps,
+    requests,
     leftOut,
     unsendable,
-    multiTurn
+    multiTurn,
+    routeExtras
   } of planned) {
     const { familyId: family, evidenceQuestionId: evidenceQuestionId2, stepIds } = familyPlan;
     sampleSizes[family] = familyPlan.cases;
@@ -49163,8 +50093,16 @@ async function executeShortlist(context2, inputDigestValue) {
         ],
         [leftOut.unmatched, "matched no scanned call site"],
         [
-          leftOut.unreplayable,
-          "came from a call site that needs tools or structured output"
+          leftOut.unreplayableBy.tools,
+          `came from a call site that needs tools${notRecorded}`
+        ],
+        [
+          leftOut.unreplayableBy.structuredOutput,
+          `came from a call site that needs a response schema${notRecorded}`
+        ],
+        [
+          leftOut.unreplayableBy.toolChoice,
+          `came from a call site that needs a tool choice${notRecorded}`
         ]
       ];
       context2.reporter.warning(
@@ -49175,13 +50113,24 @@ async function executeShortlist(context2, inputDigestValue) {
     if (unsendable.length > 0) {
       context2.reporter.warning(
         "recorded_messages_not_replayable",
-        `Family ${family}: ${unsendable.length} of ${familyPlan.cases} recorded cases carry messages the replay cannot send yet and were left out of the replay sample (first: ${unsendable[0]}). Tool calls, non-text parts and tool definitions in a recorded conversation are not replayed.`
+        `Family ${family}: ${unsendable.length} of ${familyPlan.cases} recorded cases carry messages the replay cannot send and were left out of the replay sample (first: ${unsendable[0]}). ${readByEarlierVersion ? "Non-text parts are not replayed, nor are tool calls in traces an earlier rightmodeler read, since it kept no tool definitions or response schemas; for those, run init again with --traces <file>." : "Non-text parts are not replayed, nor are tool calls in a conversation whose trace recorded neither the tool definitions nor a response schema."}`
       );
     }
-    if (multiTurn > 0) {
+    if (leftOut.unreplayableBy.tools + leftOut.unreplayableBy.structuredOutput > 0) {
+      leftOutForMissingFields = true;
+    }
+    if (multiTurn > 0 || routeExtras > 0) {
+      const route = planCandidateRoute(context2);
       context2.reporter.warning(
         "plan_route_cases_left_out",
-        `Family ${family}: ${multiTurn} of ${familyPlan.cases} recorded cases have an earlier assistant or tool turn or more than one user message, and the ${planCandidateRoute(context2)} route sends one user turn, so they were left out of the replay sample.`
+        `Family ${family}: ${[
+          ...multiTurn > 0 ? [
+            `${multiTurn} of ${familyPlan.cases} recorded cases have an earlier assistant or tool turn or more than one user message, and the ${route} route sends one user turn`
+          ] : [],
+          ...routeExtras > 0 ? [
+            `${routeExtras} of ${familyPlan.cases} recorded cases need tools or a response schema, which the ${route} route cannot send`
+          ] : []
+        ].join("; ")}, so they were left out of the replay sample.`
       );
     }
     if (stepIds.length === 0) continue;
@@ -49193,6 +50142,7 @@ async function executeShortlist(context2, inputDigestValue) {
       stepIds.map((stepId) => [stepId, 0])
     );
     const recordedMaxOutputTokens = /* @__PURE__ */ new Map();
+    const placedNeeds = /* @__PURE__ */ new Map();
     const tracedModels = /* @__PURE__ */ new Map();
     for (const split of ["shortlist", "holdout"]) {
       familyCases.filter((corpusCase) => corpusCase.split === split).forEach((corpusCase) => {
@@ -49210,19 +50160,30 @@ async function executeShortlist(context2, inputDigestValue) {
             contextTokens
           )
         );
+        const { tools, toolChoice, responseFormat, maxOutputTokens } = requests.get(corpusCase.caseId);
+        const task = `Evaluate the ${family} response for the recorded request.`;
         const replayCase = {
           family,
           caseId: corpusCase.caseId,
           stepId: step.stepId,
           trajectoryId: corpusCase.content.trajectoryId,
           corpusSplit: split,
-          task: `Evaluate the ${family} response for the recorded request.`,
+          task: tools === void 0 ? task : toolJudgeTask(task, tools),
           ...corpusCase.content.systemPrompt === void 0 ? {} : { system: corpusCase.content.systemPrompt },
           messages: chatMessages(corpusCase.content.messages),
           contextTokens,
-          maxOutputTokens: 256,
+          maxOutputTokens,
+          ...tools === void 0 ? {} : { tools: jsonValue2(tools) },
+          ...toolChoice === void 0 ? {} : { toolChoice: jsonValue2(toolChoice) },
+          ...responseFormat === void 0 ? {} : { responseFormat: jsonValue2(responseFormat) },
           referenceOutput: corpusCase.content.output
         };
+        const needs = placedNeeds.get(step.stepId) ?? NO_REQUEST_NEEDS;
+        placedNeeds.set(step.stepId, {
+          tools: needs.tools || tools !== void 0,
+          structuredOutput: needs.structuredOutput || responseFormat !== void 0,
+          toolChoice: needs.toolChoice || toolChoice !== void 0
+        });
         recordedMaxOutputTokens.set(
           step.stepId,
           Math.max(
@@ -49251,8 +50212,10 @@ async function executeShortlist(context2, inputDigestValue) {
         evidenceQuestionId: evidenceQuestionId2,
         currentModel: record2.currentModel,
         ...tracedModel === void 0 || others.length > 0 || record2.currentModel === null || tracedModel === record2.currentModel ? {} : { tracedModel },
-        needsTools: record2.capabilityRequirements.includes("tools"),
-        needsStructuredOutput: record2.capabilityRequirements.includes("structured_output"),
+        // A step needs what its call site needs and what any case placed on
+        // it is sent with.
+        needsTools: record2.capabilityRequirements.includes("tools") || placedNeeds.get(stepId)?.tools === true,
+        needsStructuredOutput: record2.capabilityRequirements.includes("structured_output") || placedNeeds.get(stepId)?.structuredOutput === true,
         observedContextTokens: observedContextTokens.get(stepId) ?? 0,
         ...recordedMaxOutputTokens.get(stepId) ? {
           recordedMaxOutputTokens: recordedMaxOutputTokens.get(stepId)
@@ -49264,6 +50227,12 @@ async function executeShortlist(context2, inputDigestValue) {
     context2.reporter.warning(
       "caller_key_binding",
       `${path}:${line} takes its functionId from the caller. ${families.length === 1 ? `Family ${families[0]} is` : `Families ${families.join(", ")} are`} replayed on it by the functionId in their traces, not by a literal in the code. apply will not edit this call.`
+    );
+  }
+  if (leftOutForMissingFields && readByEarlierVersion) {
+    context2.reporter.warning(
+      "traces_read_by_earlier_version",
+      "These traces were read by an earlier rightmodeler, which kept no tool definitions or response schemas. Run init again with --traces <file> to read them."
     );
   }
   const key = artifactKey(context2, "shortlist", inputDigestValue);
@@ -49329,7 +50298,10 @@ function replayUsageByCase(runs) {
       const key = `${step.trajectoryId}\0${step.stepIndex}`;
       const existing = usage2.get(key);
       if (existing === void 0 || step.usage.inputTokens > existing.inputTokens) {
-        usage2.set(key, { inputTokens: step.usage.inputTokens });
+        usage2.set(key, {
+          inputTokens: step.usage.inputTokens,
+          outputTokens: step.usage.outputTokens
+        });
       }
     }
   }
@@ -49353,25 +50325,21 @@ function requireReplayUsage(usage2, corpusCase) {
   return value;
 }
 function approvedPlacement(approved, family, familyCases, records) {
-  const stepIds = approvedRecords(approved, family, records).map(
-    ({ stepId }) => stepId
-  );
-  if (stepIds.length === 0) {
+  const approvedSites = approvedRecords(approved, family, records);
+  if (approvedSites.length === 0) {
     throw new Error(
       `No distinct replayable call site remains for family ${family}`
     );
   }
-  const caseSteps = /* @__PURE__ */ new Map();
-  for (const split of ["shortlist", "holdout"]) {
-    familyCases.filter((corpusCase) => corpusCase.split === split).forEach(({ caseId }, index) => {
-      caseSteps.set(caseId, stepIds[index % stepIds.length]);
-    });
-  }
   return {
-    stepIds,
-    caseSteps,
-    holdoutCases: familyCases.filter(({ split }) => split === "holdout").length,
-    leftOut: { ambiguous: 0, unmatched: 0, unreplayable: 0 }
+    stepIds: approvedSites.map(({ stepId }) => stepId),
+    ...placeOnApprovedSites({
+      cases: familyCases,
+      sites: approvedSites.map((record2) => ({
+        stepId: record2.stepId,
+        needs: siteNeeds(record2)
+      }))
+    })
   };
 }
 function approvedRecords(approved, family, records) {
@@ -49382,9 +50350,15 @@ function approvedRecords(approved, family, records) {
     const matchingStepId = records.filter(
       (record2) => record2.stepId === swap.stepId && record2.currentModel === swap.toModel
     );
-    const matching = matchingStepId.length > 0 ? matchingStepId : records.filter(
+    const inFile = (pool) => pool.filter(
       (record2) => record2.callSite.path === swap.path && record2.currentModel === swap.toModel
     );
+    const textInFile = inFile(
+      records.filter(
+        ({ capabilityRequirements: capabilityRequirements2 }) => !capabilityRequirements2.includes("tools") && !capabilityRequirements2.includes("structured_output")
+      )
+    );
+    const matching = matchingStepId.length > 0 ? matchingStepId : textInFile.length > 0 ? textInFile : inFile(records);
     if (matching.length !== 1) {
       throw new Error(
         `Approved swap ${approved.runSpecDigest} does not resolve to one installed call site: ${swap.path}; expected ${swap.toModel}, observed ${JSON.stringify(
@@ -49486,11 +50460,19 @@ function replayCandidates(plan, catalog, callable, window) {
       ({ candidates, droppedByReleaseWindow, abstention: abstention2 }) => abstention2 === void 0 && candidates.length === 0 && droppedByReleaseWindow > 0
     ).map(({ stepId }) => stepId)
   );
+  const incapableFamilies = new Set(
+    shortlisted.filter(({ abstention: abstention2 }) => abstention2?.kind === "no-capable-candidates").map(
+      (assignment) => plan.steps.find(({ stepId }) => stepId === assignment.stepId)?.family
+    )
+  );
   const shortlists = shortlisted.map((assignment) => {
     const family = plan.steps.find(
       ({ stepId }) => stepId === assignment.stepId
     )?.family;
     if (family === void 0) return assignment;
+    if (incapableFamilies.has(family)) {
+      return { ...assignment, candidates: [] };
+    }
     const familyStepIds = new Set(
       plan.steps.filter((step) => step.family === family).map(({ stepId }) => stepId)
     );
@@ -49560,11 +50542,11 @@ async function reportShortlistAbstentions(context2, plan, candidates) {
       code: "shortlist_current_model_resolved",
       message: `Family ${step.family}: recorded model ${step.currentModel} resolved to catalog model ${assignment.resolvedCurrentModelId}`
     } : {
-      code: assignment.abstention.kind === "current-model-absent" ? "shortlist_current_model_absent" : assignment.abstention.kind === "current-model-ambiguous" ? "shortlist_current_model_ambiguous" : "no_priced_candidates",
-      message: `Family ${step.family}: ${assignment.abstention.message}`
+      code: assignment.abstention.kind === "current-model-absent" ? "shortlist_current_model_absent" : assignment.abstention.kind === "current-model-ambiguous" ? "shortlist_current_model_ambiguous" : assignment.abstention.kind === "no-capable-candidates" ? "shortlist_no_capable_candidates" : "no_priced_candidates",
+      message: assignment.abstention.kind === "no-capable-candidates" ? `Family ${step.family}, step ${step.stepId}: ${assignment.abstention.message} A swap has to work at every call site of the family, so nothing is replayed for it.` : `Family ${step.family}: ${assignment.abstention.message}`
     };
     if (warning === void 0) continue;
-    const warningKey = JSON.stringify([step.family, step.currentModel]);
+    const warningKey = assignment.abstention?.kind === "no-capable-candidates" ? JSON.stringify([step.family, "no-capable-candidates"]) : JSON.stringify([step.family, step.currentModel]);
     if (warned.has(warningKey)) continue;
     warned.add(warningKey);
     context2.reporter.warning(warning.code, warning.message);
@@ -49890,6 +50872,7 @@ async function executeReplay(context2, inputDigestValue, runId) {
         candidates: familyAssignments,
         provider: routes.candidates.provider,
         ...judge === void 0 ? {} : { judge },
+        validate: schemaCheck,
         store: context2.store,
         budget,
         concurrency: context2.maxConcurrency ?? 4
@@ -50157,8 +51140,13 @@ function preferenceReadout(ledger, plan, familyId, candidateId3, split) {
   const evidenceQuestionByStep = new Map(
     plan.steps.filter((step) => step.family === familyId).map(({ stepId, evidenceQuestionId: evidenceQuestionId2 }) => [stepId, evidenceQuestionId2])
   );
+  const notAskable = new Set(
+    plan.cases.filter((item) => !preferenceAskable(item)).map((item) => JSON.stringify([item.stepId, item.caseId]))
+  );
   const acceptedByCase = new Map(
-    plan.cases.map((item) => [
+    plan.cases.filter(
+      (item) => !notAskable.has(JSON.stringify([item.stepId, item.caseId]))
+    ).map((item) => [
       JSON.stringify([item.stepId, item.caseId]),
       recordedAnswerText(item.referenceOutput)
     ])
@@ -50176,8 +51164,14 @@ function preferenceReadout(ledger, plan, familyId, candidateId3, split) {
       preferences.set(fact.executionId, fact);
     }
   }
-  const cases = ledger.executions.filter(
-    (execution) => execution.selectionStage === split && execution.candidateId === candidateId3 && evidenceQuestionByStep.get(execution.stepId) === execution.evidenceQuestionId && execution.terminalOutcome === "success" && execution.attribution === "ok" && typeof execution.finalOutput === "string" && differing.has(execution.executionId) && acceptedByCase.has(
+  const differingRuns = ledger.executions.filter(
+    (execution) => execution.selectionStage === split && execution.candidateId === candidateId3 && evidenceQuestionByStep.get(execution.stepId) === execution.evidenceQuestionId && execution.terminalOutcome === "success" && execution.attribution === "ok" && differing.has(execution.executionId)
+  );
+  const toolCasesNotAsked = differingRuns.filter(
+    (execution) => notAskable.has(JSON.stringify([execution.stepId, execution.caseId]))
+  ).length;
+  const cases = differingRuns.filter(
+    (execution) => typeof execution.finalOutput === "string" && acceptedByCase.has(
       JSON.stringify([execution.stepId, execution.caseId])
     )
   ).sort(
@@ -50214,6 +51208,7 @@ function preferenceReadout(ledger, plan, familyId, candidateId3, split) {
       (item) => item.outcome === "candidate" && item.candidateLonger
     ).length,
     ...interval === void 0 ? {} : { interval: { lower: interval.lower, upper: interval.upper } },
+    ...toolCasesNotAsked === 0 ? {} : { toolCasesNotAsked },
     cases: cases.map(({ caseId, outcome }) => ({ caseId, outcome }))
   };
 }
@@ -50248,7 +51243,14 @@ function buildFamilyOutcomes(plan, allVerdicts, candidates, familyBlocks, ceilin
       observed: 0,
       required: 1
     } : void 0;
-    const abstainReason = planned ?? replayBlock?.abstainReason ?? catalogDrift ?? selectionGap?.reason;
+    const noCapableCandidates = familyAssignments.some(
+      ({ abstention: abstention2 }) => abstention2?.kind === "no-capable-candidates"
+    ) ? {
+      reason: "no_capable_candidates",
+      observed: 0,
+      required: 1
+    } : void 0;
+    const abstainReason = planned ?? replayBlock?.abstainReason ?? catalogDrift ?? noCapableCandidates ?? selectionGap?.reason;
     if (abstainReason !== void 0) {
       families.push(
         blockedFamilyOutcome(
@@ -50819,6 +51821,11 @@ function familyNeedsConfirmation(familyId, plan, records) {
   );
   return records.some(
     (record2) => ids.has(record2.stepId) && !(record2.downstreamStepIds.length === 0 && record2.prefixProvenance === "external")
+  ) || // A prompt that holds the model's own earlier tool calls depends on what
+  // the model did before, even when each step sits in its own trajectory
+  // (as in reference cases) and so reads as external.
+  plan.cases.some(
+    (item) => item.family === familyId && hasModelToolHistory(item.messages)
   );
 }
 function configuredStepRecords(config2, records) {
@@ -51011,16 +52018,7 @@ async function assessExternalExecutions(input) {
           `Execution ${execution.executionId} has no recorded evaluator case`
         );
       }
-      return {
-        caseId: execution.executionId,
-        input: jsonValue2({
-          task: recordedCase.task,
-          ...recordedCase.system === void 0 ? {} : { system: recordedCase.system },
-          messages: recordedCase.messages
-        }),
-        expected: recordedCase.referenceOutput,
-        output: execution.finalOutput
-      };
+      return evaluatorCase(execution, recordedCase);
     })
   });
   const status = await pollEvaluator(input.evaluator, launched.providerRunId);
@@ -51056,6 +52054,21 @@ async function assessExternalExecutions(input) {
       }
     ];
   });
+}
+function evaluatorCase(execution, recordedCase) {
+  return {
+    caseId: execution.executionId,
+    input: jsonValue2({
+      task: recordedCase.task,
+      ...recordedCase.system === void 0 ? {} : { system: recordedCase.system },
+      messages: recordedCase.messages,
+      ...recordedCase.tools === void 0 ? {} : { tools: recordedCase.tools },
+      ...recordedCase.toolChoice === void 0 ? {} : { toolChoice: recordedCase.toolChoice },
+      ...recordedCase.responseFormat === void 0 ? {} : { responseFormat: recordedCase.responseFormat }
+    }),
+    expected: recordedCase.referenceOutput,
+    output: execution.finalOutput
+  };
 }
 async function persistEvaluatorMetrics(context2, evaluator, config2, evaluatorIdentity, providerRunId, result2, existingMetrics) {
   for (const metric of result2.metrics) {
@@ -51156,7 +52169,7 @@ async function materializeAggregationFacts(policy, ledger, plan, candidates, eva
     if (selected === void 0) {
       return [];
     }
-    const judge = assessment === void 0 || evaluation.evaluatorKind !== "judge" ? void 0 : judgeMetadata(assessment);
+    const judge = assessment === void 0 || evaluation.evaluatorKind !== "judge" ? void 0 : isDeterministic(assessment) ? { orderConsistent: true } : judgeMetadata(assessment);
     if (execution.corpusSplit !== "shortlist" && execution.corpusSplit !== "holdout") {
       return [];
     }
@@ -51621,6 +52634,10 @@ function chatMessages(messages) {
     return message2;
   });
 }
+function isDeterministic(assessment) {
+  const artifact = assessment.artifactRef;
+  return typeof artifact === "object" && artifact !== null && !Array.isArray(artifact) && artifact.deterministic === true;
+}
 function judgeMetadata(assessment) {
   const artifact = assessment.artifactRef;
   if (typeof artifact !== "object" || artifact === null || Array.isArray(artifact)) {
@@ -51990,6 +53007,7 @@ async function buildReport(context2, ledger) {
     screenedReceipts,
     context2.release.gate.passFraction
   );
+  const toolSteps = toolStepRows(plan, aggregationFacts);
   return {
     verdicts,
     families: decisionOutput.families,
@@ -52046,8 +53064,56 @@ async function buildReport(context2, ledger) {
     apply: lifecycleReport(ledger.lifecycleEvents),
     ...codeContext === void 0 ? {} : { codeContext },
     ...callerKeyed.length === 0 ? {} : { callerKeySites: callerKeyed },
-    ...candidates === void 0 ? {} : { candidates }
+    ...candidates === void 0 ? {} : { candidates },
+    ...toolSteps.length === 0 ? {} : { toolSteps }
   };
+}
+function toolStepRows(plan, facts) {
+  const toolOrJsonCases = new Set(
+    plan.cases.filter(
+      ({ tools, responseFormat }) => tools !== void 0 || responseFormat !== void 0
+    ).map(({ caseId }) => caseId)
+  );
+  const rows = /* @__PURE__ */ new Map();
+  for (const { execution, assessment, familyId } of facts) {
+    if (execution.corpusSplit !== "holdout" || !toolOrJsonCases.has(execution.caseId)) {
+      continue;
+    }
+    const key = JSON.stringify([familyId, execution.candidateId]);
+    const row2 = rows.get(key) ?? {
+      familyId,
+      candidateId: execution.candidateId,
+      judgedEquivalent: 0,
+      judgedNotEquivalent: 0,
+      invalidOutput: 0,
+      noAnswer: 0
+    };
+    rows.set(key, row2);
+    if (execution.terminalOutcome === "failure" && execution.attribution === "silent-failure") {
+      row2.noAnswer += 1;
+    } else if (execution.terminalOutcome === "success" && assessment !== void 0) {
+      if (isDeterministic(assessment)) row2.invalidOutput += 1;
+      else if (assessment.passed) row2.judgedEquivalent += 1;
+      else row2.judgedNotEquivalent += 1;
+    }
+  }
+  return [...rows.values()].sort(
+    (left, right) => compareText(left.familyId, right.familyId) || compareText(left.candidateId, right.candidateId)
+  );
+}
+function toolStepSection(rows) {
+  return rows.length === 0 ? [] : [
+    "## Tool and JSON steps (held-out half)",
+    "",
+    "| Family | Candidate | Judged equivalent | Judged not equivalent | Invalid output | No answer within the limit |",
+    "| --- | --- | --- | --- | --- | --- |",
+    ...rows.map(
+      (row2) => `| ${row2.familyId} | ${row2.candidateId} | ${row2.judgedEquivalent} | ${row2.judgedNotEquivalent} | ${row2.invalidOutput} | ${row2.noAnswer} |`
+    ),
+    "",
+    "Tool steps are replayed one step at a time on the recorded conversation. No tool is run.",
+    ""
+  ];
 }
 function renderReport(report) {
   const lines = [
@@ -52123,6 +53189,7 @@ function renderReport(report) {
       return `| ${family.familyId} | ${selection.status} | ${selection.shortlistedCandidateIds.join(", ")} | ${confirmed} | ${estimate} |`;
     }),
     "",
+    ...toolStepSection(report.toolSteps ?? []),
     "## Candidate provider errors",
     "",
     ...report.candidateErrors.length === 0 ? ["None."] : report.candidateErrors.map(
@@ -52225,6 +53292,9 @@ function costsMoreRows(families, plan, candidates, receipts, screenedReceipts) {
     ].sort(
       (left, right) => compareText(left.modelId, right.modelId) || (left.usdPerMillion ?? -1) - (right.usdPerMillion ?? -1)
     );
+    const toolCases = plan.cases.some(
+      (item) => item.family === family.familyId && item.tools !== void 0
+    );
     const row2 = (candidateId3, decision, split, preference, measured) => {
       const prices = reportOnlyFor(
         familyListPricing(plan, candidates, family.familyId, candidateId3)
@@ -52239,7 +53309,8 @@ function costsMoreRows(families, plan, candidates, receipts, screenedReceipts) {
           candidateUsdPerMillion: prices.candidateUsdPerMillion,
           candidateCostPerCaseUsd: measured?.winnerCostPerCaseUsd ?? null,
           recordedCostPerCaseUsd: measured?.incumbentCostPerCaseUsd ?? null,
-          ...preference === void 0 ? {} : { preference }
+          ...preference === void 0 ? {} : { preference },
+          ...toolCases ? { toolCases: true } : {}
         }
       ];
     };
@@ -52303,17 +53374,22 @@ function candidateSections(families, candidates) {
       ...candidates.costsMore.map(
         (row2) => `- ${row2.familyId}, ${row2.candidateId} (${row2.split === "holdout" ? "held-out" : "shortlist"} half): ${preferenceCases(row2.preference)}`
       ),
-      ""
+      "",
+      ...candidates.costsMore.some(({ toolCases }) => toolCases === true) ? [PREFERENCE_NOT_ON_TOOL_CALLS, ""] : []
     ]
   ];
 }
 function screeningOutcome(outcome, decisionDisplay) {
   return outcome === "winner" ? `winner on held-out cases: ${decisionDisplay}` : outcome === "not_sent_to_holdout" ? "passed; not sent to the held-out half: a cheaper candidate passed" : "screened out";
 }
+var PREFERENCE_NOT_ON_TOOL_CALLS = "The judge's preference is not asked on tool-call answers.";
+function noneAsked(readout) {
+  return readout.toolCasesNotAsked === void 0 ? "no differing cases" : PREFERENCE_NOT_ON_TOOL_CALLS;
+}
 var PREFERENCE_NOT_MEASURED = "not measured: an external evaluator grades this run";
 function formatPreferenceCell(readout) {
   if (readout.status === "not_measured") return PREFERENCE_NOT_MEASURED;
-  if (readout.asked === 0) return "no differing cases";
+  if (readout.asked === 0) return noneAsked(readout);
   const decisive = readout.candidate + readout.accepted;
   const interval = readout.interval;
   return [
@@ -52334,7 +53410,7 @@ function preferenceJudges(readout) {
 function preferenceCases(readout) {
   if (readout === void 0) return "";
   if (readout.status === "not_measured") return PREFERENCE_NOT_MEASURED;
-  if (readout.cases.length === 0) return "no differing cases";
+  if (readout.cases.length === 0) return noneAsked(readout);
   return [
     ["candidate", "prefers candidate"],
     ["accepted", "accepted"],
@@ -52359,7 +53435,7 @@ function modelRoutesSection(routes) {
       ({ actor, provider, events, costUsd }) => `| ${actor === "replay-driver" ? "candidates" : actor} | ${provider === "configured-provider" ? "api" : provider} | ${events} | ${costUsd.toFixed(8)}${isPlanRouteKind(provider) ? " (list-price equivalent)" : ""} |`
     ),
     "",
-    `Calls through a plan route were measured through a coding CLI, not the API your application calls: the CLI adds its own instructions to each call and cannot set temperature or an output limit, and recorded cases with more than one turn were left out.${routes.some(({ provider }) => provider === "claude-login") ? " Their latency is the API time the CLI reports." : ""} Run \`rightmodeler docs model-routes\` for details.`,
+    `Calls through a plan route were measured through a coding CLI, not the API your application calls: the CLI adds its own instructions to each call and cannot set temperature or an output limit, and recorded cases with more than one turn, or that need tools or a response schema, were left out.${routes.some(({ provider }) => provider === "claude-login") ? " Their latency is the API time the CLI reports." : ""} Run \`rightmodeler docs model-routes\` for details.`,
     "",
     ...routes.some(({ provider }) => provider === "codex-login") ? [
       "Codex does not report which model answered: the requested model is recorded, and a call Codex reports as rerouted is left out of the evidence. Codex keeps a code tool and a patch tool that cannot be turned off, so a call can include a tool step its output does not show; a call where Codex reports a tool step is left out of the evidence. Rightmodeler turns off Codex's code execution for these calls. Codex also adds your global instructions file, when you have one, to every call, and runs each model at its default reasoning effort. Codex reports no latency, so the p50 latency of a Codex answer reads n/a.",

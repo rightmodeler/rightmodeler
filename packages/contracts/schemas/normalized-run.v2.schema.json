@@ -55,6 +55,73 @@
       },
       "additionalProperties": false
     },
+    "toolDefinition": {
+      "type": "object",
+      "required": ["type", "function"],
+      "properties": {
+        "type": { "const": "function" },
+        "function": {
+          "type": "object",
+          "required": ["name", "parameters"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "description": { "type": "string" },
+            "parameters": { "type": "object" },
+            "strict": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "toolChoice": {
+      "anyOf": [
+        { "enum": ["auto", "none", "required"] },
+        {
+          "type": "object",
+          "required": ["type", "function"],
+          "properties": {
+            "type": { "const": "function" },
+            "function": {
+              "type": "object",
+              "required": ["name"],
+              "properties": { "name": { "type": "string", "minLength": 1 } },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "responseFormat": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": ["type", "json_schema"],
+          "properties": {
+            "type": { "const": "json_schema" },
+            "json_schema": {
+              "type": "object",
+              "required": ["name", "schema"],
+              "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "schema": { "type": "object" },
+                "strict": { "type": "boolean" },
+                "description": { "type": "string" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": { "type": { "const": "json_object" } },
+          "additionalProperties": false
+        }
+      ]
+    },
     "step": {
       "type": "object",
       "required": ["stepIndex", "model", "messages", "output", "trajectoryId"],
@@ -88,7 +155,14 @@
         "timestamp": {
           "type": "string",
           "minLength": 1
-        }
+        },
+        "tools": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/toolDefinition" }
+        },
+        "toolChoice": { "$ref": "#/$defs/toolChoice" },
+        "responseFormat": { "$ref": "#/$defs/responseFormat" }
       },
       "additionalProperties": false
     }
