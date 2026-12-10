@@ -66,7 +66,7 @@ const STEPS: {
 const FAQ: FaqItem[] = [
   {
     q: "What do I need to run it?",
-    a: 'Node 24 or newer, and the traces your AI tools already write. If you use Claude Code or Codex in your project, init finds their traces automatically. A way to call models is only needed when you replay: a key for a model provider or gateway, or the claude or codex CLI signed in on this machine. Run in a terminal, "npx rightmodeler estimate" asks which, then projects that spend first with zero paid calls.',
+    a: 'Node 24 or newer, and the traces your AI tools already write. If you use Claude Code or Codex in your project, init finds their traces automatically. A way to call models is only needed when you replay: a key for a model provider or gateway, or the claude or codex CLI signed in on this machine. Run in a terminal, "npx rightmodeler estimate" asks which, then projects what a run costs without calling a model; on a plan, that is a list-price equivalent of its usage.',
   },
   {
     q: "Which traces are supported?",
