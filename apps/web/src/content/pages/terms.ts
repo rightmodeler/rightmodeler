@@ -14,7 +14,7 @@ Browse freely, the pre-release products may change, and the figures on this site
 
 ## Agreement
 
-By using www.rightmodeler.com (the site), operated by rightmodeler, an ELM-OS project (rightmodeler, we, or us), you agree to these terms. If you do not agree, do not use the site.
+By using www.rightmodeler.com (the site), operated by rightmodeler (rightmodeler, we, or us), you agree to these terms. If you do not agree, do not use the site.
 
 ## The service
 

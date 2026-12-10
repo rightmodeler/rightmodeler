@@ -217,7 +217,7 @@ export function buildLlmsTxt(): string {
 
 > ${SUMMARY}
 
-${SITE_NAME} is an open-source developer tool from ELM-OS for teams running production AI systems. This file indexes the site for language models; for a curated product overview, annotated page index, and complete blog archive in one file, see the Optional section.
+${SITE_NAME} is an open-source developer tool for teams running production AI systems. This file indexes the site for language models; for a curated product overview, annotated page index, and complete blog archive in one file, see the Optional section.
 
 ## Product
 

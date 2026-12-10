@@ -33,7 +33,7 @@ identifiers, with the evidence attached, for you to review and merge.
 It runs offline beside your app, on your machine or in CI, never in your app's request
 path. It is open source under the MIT license, with no rightmodeler account, no
 rightmodeler server and no telemetry. The [self-hosted agent](#self-hosted-agent) runs the
-maintenance loop on a schedule. [Crucible](https://github.com/elm-os/crucible) adds open-source,
+maintenance loop on a schedule. [Crucible](https://github.com/rightmodeler/crucible) adds open-source,
 self-hosted observability and analytics for AI agents and MCP servers, and rightmodeler
 replays its traces to validate cheaper or newer models.
 
@@ -313,7 +313,7 @@ contract and its backends.
 ## Use it from a coding agent
 
 ```bash
-npx skills add elm-os/rightmodeler --skill rightmodeler
+npx skills add rightmodeler/rightmodeler --skill rightmodeler
 ```
 
 Then invoke `rightmodeler` in your coding agent. The skill is a runbook over the same

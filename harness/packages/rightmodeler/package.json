@@ -68,7 +68,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/elm-os/rightmodeler.git",
+    "url": "git+https://github.com/rightmodeler/rightmodeler.git",
     "directory": "harness/packages/rightmodeler"
   }
 }

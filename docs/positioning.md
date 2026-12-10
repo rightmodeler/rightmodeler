@@ -70,7 +70,7 @@ Text that states the mechanism stays exact.
   every gate, it opens the draft pull request, unless the candidate costs more, which it only
   reports. It never merges and carries no merge capability.
 - **Crucible** (open source under the MIT license at
-  [github.com/elm-os/crucible](https://github.com/elm-os/crucible)). Open-source, self-hosted
+  [github.com/rightmodeler/crucible](https://github.com/rightmodeler/crucible)). Open-source, self-hosted
   observability and analytics for AI agents and MCP servers, built in Rust and engineered for speed
   and throughput. It is a released product: write about it in the present tense, and describe only
   what Crucible's main branch does. Ruling 6 covers the rest.

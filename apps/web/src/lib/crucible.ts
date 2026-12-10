@@ -1,5 +1,5 @@
 // The Crucible quickstart commands, shared by the /crucible page and its Markdown twin so the
-// two never drift. They follow docs/self-hosting/quickstart.md in github.com/elm-os/crucible.
+// two never drift. They follow docs/self-hosting/quickstart.md in github.com/rightmodeler/crucible.
 
 import { CRUCIBLE_REPO_URL } from "@/lib/site";
 
@@ -12,7 +12,7 @@ export const CRUCIBLE_RELEASE_TAG = "v0.1.4";
 // The release's image, the tag without its leading v, as the quickstart writes it to .env.
 const CRUCIBLE_IMAGE = `ghcr.io/elm-os/crucible:${CRUCIBLE_RELEASE_TAG.replace(/^v/, "")}`;
 
-export const CRUCIBLE_DOWNLOAD_COMMAND = `mkdir crucible && cd crucible && curl -fsSLO https://raw.githubusercontent.com/elm-os/crucible/${CRUCIBLE_RELEASE_TAG}/deploy/compose/compose.yaml`;
+export const CRUCIBLE_DOWNLOAD_COMMAND = `mkdir crucible && cd crucible && curl -fsSLO https://raw.githubusercontent.com/rightmodeler/crucible/${CRUCIBLE_RELEASE_TAG}/deploy/compose/compose.yaml`;
 
 // String.raw keeps printf's \n escape as typed. One argument per line keeps every token short, so
 // the command wraps at spaces on a phone.

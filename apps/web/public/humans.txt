@@ -1,11 +1,11 @@
 /* TEAM */
 
-	rightmodeler is built by the team at ELM-OS.
+	rightmodeler is built by the rightmodeler team.
 
 	GitHub: @00-Aakash-00
 	GitHub: @ameyalambat128
 
-	Repository: https://github.com/elm-os/rightmodeler
+	Repository: https://github.com/rightmodeler/rightmodeler
 
 /* THANKS */
 

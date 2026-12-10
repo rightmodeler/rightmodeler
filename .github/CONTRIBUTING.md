@@ -156,7 +156,7 @@ npx skills add . --skill rightmodeler --agent codex --yes --copy
 
 ## Reporting bugs
 
-Open an [issue](https://github.com/elm-os/rightmodeler/issues/new/choose). For
+Open an [issue](https://github.com/rightmodeler/rightmodeler/issues/new/choose). For
 anything security related, do not open a public issue: follow
 [SECURITY.md](SECURITY.md) instead.
 
