@@ -469,6 +469,102 @@ describe("built CLI through plan routes", () => {
     }
   }, 180_000);
 
+  // Measured for 0.8.0 (switching the judge on a judged store). Pins what is
+  // asked again, not what should be: a candidate answer judged before keeps its
+  // earlier grade, whichever judge gave it.
+  it("switching a judged store to --judge claude-code reuses earlier answers and their grades, judges only new answers through the login, and drops the judge's vendor from the verdicts", async () => {
+    const { root, repo } = await fixtureCopy("plan-judge-switch");
+    const stub = await startRenamedCatalogStub({
+      "acme/lite-1": "anthropic/claude-haiku-4.5",
+    });
+    const args = [
+      "init",
+      "--traces",
+      tracesPath,
+      "--base-url",
+      `http://127.0.0.1:${stub.port}/v1`,
+      "--api-key-env",
+      apiKeyEnv,
+      ...priceListArgs(await writePlanPrices(root)),
+      "--policy",
+      await writePolicy(root, 2),
+      "--output",
+      "json",
+      "--repo",
+      repo,
+    ];
+    const verdictCandidates = (stdout: string) =>
+      [
+        ...new Set(
+          (
+            JSON.parse(stdout) as { verdicts: Array<{ candidateId: string }> }
+          ).verdicts.map(({ candidateId }) => candidateId),
+        ),
+      ].sort();
+    try {
+      const first = await runCli(args, { env: planEnv(root, "switch-api") });
+      expect([0, 1], first.stderr).toContain(first.code);
+      const firstChats = chatModels(stub.upstream);
+      expect(
+        firstChats.filter((model) => !judgeModels.has(model)),
+      ).toHaveLength(105);
+      expect(firstChats.filter((model) => judgeModels.has(model))).toHaveLength(
+        210,
+      );
+      expect(verdictCandidates(first.stdout)).toEqual([
+        "anthropic/claude-haiku-4.5",
+        "unavailable",
+      ]);
+
+      const switched = await runCli([...args, "--judge", "claude-code"], {
+        env: planEnv(root, "switch-login"),
+      });
+      expect([0, 1], switched.stderr).toContain(switched.code);
+      expect(
+        warningMessages(switched.stderr, "judge_vendor_candidates_dropped"),
+      ).toHaveLength(1);
+      expect(
+        (JSON.parse(switched.stdout) as { executedStages: string[] })
+          .executedStages,
+      ).toEqual(["replay", "aggregate", "confirm", "report"]);
+      const after = chatModels(stub.upstream).slice(firstChats.length);
+      // Only acme/small-1's held-out answers are new; nothing goes to the API judge.
+      expect(after.filter((model) => !judgeModels.has(model))).toHaveLength(35);
+      expect(after.filter((model) => judgeModels.has(model))).toEqual([]);
+      expect(modelCalls(await stubRecords(root, "switch-login"))).toHaveLength(
+        70,
+      );
+      expect(verdictCandidates(switched.stdout)).toEqual([
+        "acme/small-1",
+        "unavailable",
+      ]);
+      const ledger = await readLedger(
+        new FsStore(join(repo, ".rightmodeler")),
+        "project",
+      );
+      const executions = new Map(
+        ledger.executions.map((execution) => [
+          execution.executionId,
+          execution,
+        ]),
+      );
+      const graded: Record<string, number> = {};
+      for (const { executionId, artifactRef } of ledger.assessments) {
+        const { candidateId, corpusSplit } = executions.get(executionId)!;
+        const key = `${candidateId} ${corpusSplit} ${String((artifactRef as { judgeModel?: string }).judgeModel)}`;
+        graded[key] = (graded[key] ?? 0) + 1;
+      }
+      expect(graded).toEqual({
+        "anthropic/claude-haiku-4.5 shortlist zeta/judge-1": 35,
+        "anthropic/claude-haiku-4.5 holdout zeta/judge-1": 35,
+        "acme/small-1 shortlist zeta/judge-1": 35,
+        "acme/small-1 holdout anthropic/claude-opus-5": 35,
+      });
+    } finally {
+      await stub.close();
+    }
+  }, 180_000);
+
   it("stops before any model call when every candidate shares the judge route's vendor", async () => {
     const { root, repo } = await fixtureCopy("plan-same-vendor");
     const result = await runCli(
@@ -1058,6 +1154,80 @@ describe("built CLI through plan routes", () => {
     return { root, repo, prices, args };
   }
 
+  // Measured for 0.8.0: one family recorded on the judge's vendor stops the
+  // whole run, before any call, in estimate and in init.
+  it("stops a store with one family recorded on openai and one on anthropic at no_neutral_judge under --judge codex, before any call", async () => {
+    const { root, repo } = await lookupTableFixtureCopy("codex-mixed-store");
+    const modelsPath = join(repo, "src", "lib", "models.ts");
+    await writeFile(
+      modelsPath,
+      (await readFile(modelsPath, "utf8"))
+        .replace('router: "acme/large-1"', 'router: "openai/large-1"')
+        .replace('enricher: "acme/large-1"', 'enricher: "anthropic/max-1"'),
+    );
+    await execFileAsync("git", ["-C", repo, "commit", "-qam", "Mixed vendors"]);
+    const dir = await lookupTableCases(root, ["router", "enrich-summary"]);
+    const casesPath = join(dir, "lookup-table-app.jsonl");
+    await writeFile(
+      casesPath,
+      (await readFile(casesPath, "utf8"))
+        .split("\n")
+        .map((line) =>
+          line.startsWith('{"name":"router"')
+            ? line.replace('"model":"acme/large-1"', '"model":"openai/large-1"')
+            : line.replace(
+                '"model":"acme/large-1"',
+                '"model":"anthropic/max-1"',
+              ),
+        )
+        .join("\n"),
+    );
+    const stub = await startRenamedCatalogStub({
+      "acme/large-1": "openai/large-1",
+      "acme/max-1": "anthropic/max-1",
+    });
+    try {
+      for (const command of ["estimate", "init"]) {
+        const result = await runCli(
+          [
+            command,
+            "--traces",
+            dir,
+            "--base-url",
+            `http://127.0.0.1:${stub.port}/v1`,
+            "--api-key-env",
+            apiKeyEnv,
+            "--judge",
+            "codex",
+            ...priceListArgs(await writePlanPrices(root)),
+            "--output",
+            "json",
+            "--repo",
+            repo,
+          ],
+          { env: await codexEnv(root, `mixed-${command}`) },
+        );
+        expect(result.code, result.stderr).toBe(2);
+        expect(
+          warningMessages(result.stderr, "judge_vendor_candidates_dropped"),
+        ).toEqual([
+          "Candidates openai/large-1 were left out: the judge runs through codex-login (openai), and it must come from another vendor than the candidate. To keep them, judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, or grade with your own evaluator (--evaluator).",
+        ]);
+        expect(lastStderrEvent(result)).toEqual({
+          code: "no_neutral_judge",
+          message:
+            "No judge is available: the candidates come from acme and the recorded model from openai, and the built-in judge must come from another vendor, but the catalog has no priced model from one.",
+          remedy:
+            "Judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, judge through your Claude Code login (--judge claude-code), or grade with your own evaluator (--evaluator).",
+        });
+        expect(chatModels(stub.upstream)).toEqual([]);
+        expect(await codexExecs(root, `mixed-${command}`)).toEqual([]);
+      }
+    } finally {
+      await stub.close();
+    }
+  }, 180_000);
+
   it("exits 2 before any codex call when both roles are codex-login", async () => {
     const run = await codexRouteRun(
       "codex-same-vendor",
@@ -1392,6 +1562,98 @@ describe("built CLI through plan routes", () => {
         "and recorded cases with more than one turn were left out.",
       );
       expect(report).not.toContain("tools or a response schema");
+    } finally {
+      await stub.close();
+    }
+  }, 180_000);
+
+  // Measured for 0.8.0: the path to sandbox confirmation for a family judged
+  // through a login. A later run with both roles on the API route (where
+  // --modeb-config is accepted) runs replay again but asks no candidate or
+  // judge call: it reuses the answers and the login judge's grades.
+  it("reaches the API route for confirmation after a login judge without asking any call again", async () => {
+    const { root, repo } = await lookupTableFixtureCopy("plan-judge-confirm");
+    const traces = await lookupTableCases(root, ["chat-agent", "router"]);
+    const toolCapable = [
+      "max_tokens",
+      "temperature",
+      "tools",
+      "tool_choice",
+      "response_format",
+      "structured_outputs",
+    ];
+    const stub = await startStub({
+      nextMoves: { "acme/small-1": "same", "acme/lite-1": "same" },
+      supportedParameters: {
+        "acme/small-1": toolCapable,
+        "acme/lite-1": toolCapable,
+      },
+    });
+    const args = async (extra: readonly string[]) => [
+      "init",
+      "--traces",
+      traces,
+      "--base-url",
+      `http://127.0.0.1:${stub.port}/v1`,
+      "--api-key-env",
+      apiKeyEnv,
+      ...priceListArgs(await writePlanPrices(root)),
+      "--policy",
+      await writePolicy(root, 1),
+      ...extra,
+      "--output",
+      "json",
+      "--repo",
+      repo,
+    ];
+    const count = () => {
+      const all = (
+        stub.getRequests() as unknown as Array<{ model: string }>
+      ).map(({ model }) => model);
+      return {
+        candidates: all.filter((m) => !judgeModels.has(m)).length,
+        judge: all.filter((m) => judgeModels.has(m)).length,
+      };
+    };
+    try {
+      const login = await runCli(await args(["--judge", "claude-code"]), {
+        env: planEnv(root, "confirm-login"),
+      });
+      const afterLogin = count();
+      const loginCalls = modelCalls(
+        await stubRecords(root, "confirm-login"),
+      ).length;
+      const api = await runCli(await args(["--through", "aggregate"]), {
+        env: planEnv(root, "confirm-api"),
+      });
+      const afterApi = count();
+      expect(login.code, login.stderr).toBe(1);
+      expect(afterLogin).toEqual({ candidates: 168, judge: 0 });
+      expect(loginCalls).toBe(336);
+      const families = (
+        JSON.parse(login.stdout) as {
+          familyOutcomes: Array<{
+            familyId: string;
+            decisionDisplay: string;
+            confirmation: { status: string; blocker?: string };
+          }>;
+        }
+      ).familyOutcomes;
+      expect(
+        families.find(({ familyId }) => familyId === "chat-agent"),
+      ).toMatchObject({
+        decisionDisplay: "recommend (unconfirmed)",
+        confirmation: {
+          status: "blocked",
+          blocker:
+            "Mode B confirmation runs only when candidates and the judge use the api route; measure this family with --base-url and pass --modeb-config to confirm it.",
+        },
+      });
+      expect(api.code, api.stderr).toBe(0);
+      expect(
+        (JSON.parse(api.stdout) as { executedStages: string[] }).executedStages,
+      ).toEqual(["replay", "aggregate"]);
+      expect(afterApi).toEqual(afterLogin);
     } finally {
       await stub.close();
     }

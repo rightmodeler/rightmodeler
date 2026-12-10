@@ -227,7 +227,9 @@ the shortlist is planned; and
 Leave `ROUTE_ARGS` empty for an API route. Set it only after the user agrees to a plan route
 (section 1), and then always name both roles: a plan `--route` is refused without a
 `--judge-route`, and the judge must come from a vendor other than both the candidates' and
-the recorded model's.
+the recorded model's. `--judge codex` is the same as `--judge-route codex-login`, and
+`--judge claude-code` the same as `--judge-route claude-login`; when the user asks to judge
+through their Codex or Claude Code login, either form works. Pass one of them, not both.
 
 - Both roles on plans, with `PROVIDER_BASE_URL` empty: for traces that record an Anthropic
   model, `ROUTE_ARGS=(--route claude-login --judge-route codex-login)`; for an OpenAI model,
