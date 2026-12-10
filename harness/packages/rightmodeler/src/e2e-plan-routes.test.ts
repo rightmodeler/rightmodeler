@@ -422,7 +422,7 @@ describe("built CLI through plan routes", () => {
       expect(
         warningMessages(result.stderr, "judge_vendor_candidates_dropped"),
       ).toEqual([
-        "Candidates anthropic/claude-haiku-4.5 were left out: the judge runs through claude-login (anthropic), and it must come from another vendor than the candidate.",
+        "Candidates anthropic/claude-haiku-4.5 were left out: the judge runs through claude-login (anthropic), and it must come from another vendor than the candidate. To keep them, judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, judge through your Codex login (--judge codex), or grade with your own evaluator (--evaluator).",
       ]);
       const chats = chatModels(stub.upstream);
       expect(chats.length).toBeGreaterThan(0);
@@ -446,7 +446,7 @@ describe("built CLI through plan routes", () => {
       expect(
         warningMessages(estimated.stderr, "judge_vendor_candidates_dropped"),
       ).toEqual([
-        "Candidates anthropic/claude-haiku-4.5 were left out: the judge runs through claude-login (anthropic), and it must come from another vendor than the candidate.",
+        "Candidates anthropic/claude-haiku-4.5 were left out: the judge runs through claude-login (anthropic), and it must come from another vendor than the candidate. To keep them, judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, judge through your Codex login (--judge codex), or grade with your own evaluator (--evaluator).",
       ]);
       expect(
         modelCalls(await stubRecords(root, "judge-vendor-estimate")),
@@ -497,7 +497,7 @@ describe("built CLI through plan routes", () => {
       message:
         "Every shortlisted candidate is from anthropic, the vendor of the judge route claude-login, so no candidate can be judged neutrally.",
       remedy:
-        "Use a --judge-route from another vendor, or an api --route whose catalog lists other vendors.",
+        "Judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, judge through your Codex login (--judge codex), replay the candidates through an api --route whose catalog lists other vendors, or grade with your own evaluator (--evaluator).",
     });
     expect(modelCalls(await stubRecords(root, "same-vendor"))).toEqual([]);
   }, 180_000);
@@ -1075,7 +1075,7 @@ describe("built CLI through plan routes", () => {
       message:
         "Every shortlisted candidate is from openai, the vendor of the judge route codex-login, so no candidate can be judged neutrally.",
       remedy:
-        "Use a --judge-route from another vendor, or an api --route whose catalog lists other vendors.",
+        "Judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, judge through your Claude Code login (--judge claude-code), replay the candidates through an api --route whose catalog lists other vendors, or grade with your own evaluator (--evaluator).",
     });
     expect(await codexExecs(run.root, "codex-same-vendor")).toEqual([]);
   }, 180_000);

@@ -48242,7 +48242,12 @@ async function estimateReplay(options) {
     ),
     emptiedByWindow: /* @__PURE__ */ new Set()
   };
-  const candidates = dropJudgeVendorCandidates(context2, selection.shortlists);
+  const candidates = dropJudgeVendorCandidates(
+    context2,
+    plan,
+    known,
+    selection.shortlists
+  );
   await reportShortlistAbstentions(context2, plan, candidates);
   assertPricedCandidates(routes.candidates.label, candidates);
   reportCandidateSelection(
@@ -48260,6 +48265,7 @@ async function estimateReplay(options) {
   );
   if (context2.evaluator === void 0) {
     assertNeutralJudges(
+      context2.routes?.judge,
       plan,
       known,
       judgeCatalog,
@@ -50497,7 +50503,7 @@ function replayCandidates(plan, catalog, callable, window) {
   });
   return { shortlists, emptiedByWindow };
 }
-function dropJudgeVendorCandidates(context2, candidates) {
+function dropJudgeVendorCandidates(context2, plan, known, candidates) {
   const judgeKind = context2.routes?.judge;
   if (judgeKind === void 0 || judgeKind === "api") return candidates;
   const vendor = planRouteVendors[judgeKind];
@@ -50515,16 +50521,22 @@ function dropJudgeVendorCandidates(context2, candidates) {
     ...assignment,
     candidates: assignment.candidates.filter(({ family }) => family !== vendor)
   }));
+  const vendors = [
+    vendor,
+    ...referenceFamiliesByStep(plan, candidates, known).values()
+  ];
   context2.reporter.warning(
     "judge_vendor_candidates_dropped",
-    `Candidates ${dropped.slice(0, 5).join(", ")}${dropped.length > 5 ? ` and ${dropped.length - 5} more` : ""} were left out: the judge runs through ${judgeKind} (${vendor}), and it must come from another vendor than the candidate.`
+    `Candidates ${dropped.slice(0, 5).join(", ")}${dropped.length > 5 ? ` and ${dropped.length - 5} more` : ""} were left out: the judge runs through ${judgeKind} (${vendor}), and it must come from another vendor than the candidate. To keep them, ${lowerFirst(neutralJudgeRemedy(judgeKind, vendors))}`
   );
   if (kept.every((assignment) => assignment.candidates.length === 0)) {
     throw new ProtocolError({
       exitCode: 2,
       code: "no_neutral_judge",
       message: `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, so no candidate can be judged neutrally.`,
-      remedy: "Use a --judge-route from another vendor, or an api --route whose catalog lists other vendors."
+      remedy: neutralJudgeRemedy(judgeKind, vendors, [
+        "replay the candidates through an api --route whose catalog lists other vendors"
+      ])
     });
   }
   return kept;
@@ -50670,8 +50682,25 @@ function reportNewerAndPricierCandidates(context2, plan, known, candidates) {
     }
   }
 }
-var noNeutralJudgeRemedy = "List or price a model from a third vendor (a multi-vendor gateway, --catalog-reference or --pricing-file), run the judge through another vendor's CLI you are signed in to with --judge-route, or grade with your own evaluator (--evaluator).";
-function assertNeutralJudges(plan, known, judgeCatalog, candidates, referenceFamilyByStepId) {
+function lowerFirst(text) {
+  return `${text[0].toLowerCase()}${text.slice(1)}`;
+}
+var judgeLogins = {
+  "codex-login": "judge through your Codex login (--judge codex)",
+  "claude-login": "judge through your Claude Code login (--judge claude-code)"
+};
+function neutralJudgeRemedy(judgeRoute, vendors, others = []) {
+  const ways = [
+    judgeRoute === void 0 || judgeRoute === "api" ? "List or price a model from a third vendor (a multi-vendor gateway, --catalog-reference or --pricing-file)" : "Judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor",
+    ...Object.keys(judgeLogins).filter(
+      (kind) => kind !== judgeRoute && !vendors.includes(planRouteVendors[kind])
+    ).map((kind) => judgeLogins[kind]),
+    ...others,
+    "grade with your own evaluator (--evaluator)"
+  ];
+  return `${ways.slice(0, -1).join(", ")}, or ${ways.at(-1)}.`;
+}
+function assertNeutralJudges(judgeRoute, plan, known, judgeCatalog, candidates, referenceFamilyByStepId) {
   const vendorless = /* @__PURE__ */ new Set();
   const pairs = /* @__PURE__ */ new Map();
   for (const { stepId, candidates: stepCandidates } of candidates) {
@@ -50710,7 +50739,10 @@ function assertNeutralJudges(plan, known, judgeCatalog, candidates, referenceFam
         exitCode: 2,
         code: "no_neutral_judge",
         message: `No judge is available: the candidates come from ${candidateFamily} and the recorded model from ${referenceFamily}, and the built-in judge must come from another vendor, but the catalog has no priced model from one.`,
-        remedy: noNeutralJudgeRemedy
+        remedy: neutralJudgeRemedy(judgeRoute, [
+          candidateFamily,
+          referenceFamily
+        ])
       });
     }
   }
@@ -50782,7 +50814,12 @@ async function executeReplay(context2, inputDigestValue, runId) {
     ),
     emptiedByWindow: /* @__PURE__ */ new Set()
   };
-  const candidates = dropJudgeVendorCandidates(context2, selection.shortlists);
+  const candidates = dropJudgeVendorCandidates(
+    context2,
+    plan,
+    known,
+    selection.shortlists
+  );
   await reportShortlistAbstentions(context2, plan, candidates);
   assertPricedCandidates(routes.candidates.label, candidates);
   reportCandidateSelection(
@@ -50811,6 +50848,7 @@ async function executeReplay(context2, inputDigestValue, runId) {
   }
   if (externalEvaluator === void 0) {
     assertNeutralJudges(
+      context2.routes?.judge,
       plan,
       known,
       judgeCatalog,
@@ -52709,7 +52747,7 @@ function normalizePipelineError(error51, context2) {
       exitCode: 2,
       code: "no_neutral_judge",
       message: error51.message,
-      remedy: noNeutralJudgeRemedy
+      remedy: neutralJudgeRemedy(context2.routes?.judge, [])
     });
   }
   return error51;
@@ -55079,6 +55117,11 @@ function addPipelineOptions(command, provider, pathArg) {
         "--judge-route <kind>",
         "where the built-in judge runs: api, claude-login or codex-login; use a vendor other than the candidates'"
       ).choices(["api", ...Object.keys(planRouteVendors)])
+    ).addOption(
+      new Option(
+        "--judge <source>",
+        "choose the judge: codex judges through your Codex login, claude-code through your Claude Code login (the same as --judge-route codex-login or claude-login); without --route or --base-url, init and estimate in a terminal keep the candidates' route saved for this repository"
+      ).choices(Object.keys(judgeSources))
     ).option(
       "--max-cost-usd <amount>",
       "optional hard spend cap in USD; omit to run uncapped so every case and judge cell completes"
@@ -55159,7 +55202,23 @@ function invalidOption(message2) {
     remedy: "Correct the option and rerun; run rightmodeler <command> --help for accepted values."
   });
 }
-function pipelineOptions(global, local, reporter) {
+var judgeSources = {
+  codex: "codex-login",
+  "claude-code": "claude-login"
+};
+function withJudgeRoute(local) {
+  if (local.judge === void 0) return local;
+  if (local.judgeRoute !== void 0) {
+    throw invalidOption(
+      "--judge and --judge-route both choose the judge; pass one of them"
+    );
+  }
+  const { judge, ...rest } = local;
+  return { ...rest, judgeRoute: judgeSources[judge] };
+}
+function pipelineOptions(global, given, reporter) {
+  const judgeFlag = given.judge === void 0 ? "--judge-route" : "--judge";
+  const local = withJudgeRoute(given);
   if (local.approvedRun !== void 0 && !/^[0-9a-f]{64}$/u.test(local.approvedRun)) {
     throw invalidOption("--approved-run must be a SHA-256 run-spec digest");
   }
@@ -55264,7 +55323,7 @@ function pipelineOptions(global, local, reporter) {
   }
   if (local.judgeRoute !== void 0 && local.route === void 0 && local.baseUrl === void 0) {
     throw invalidOption(
-      "--judge-route needs --route or --base-url to say where candidates replay"
+      `${judgeFlag} needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use in a terminal (run init in a terminal without route flags once to choose and save one)`
     );
   }
   if (planCandidates && planJudge && (local.baseUrl !== void 0 || local.apiKeyEnv !== void 0 || local.header !== void 0)) {
@@ -55314,18 +55373,26 @@ function pipelineOptions(global, local, reporter) {
   };
 }
 async function guidedPipelineOptions(global, local, reporter, runtime) {
-  let options = pipelineOptions(global, local, reporter);
+  const given = local;
+  local = withJudgeRoute(given);
   const interactive = global.output === "human" && runtime.stdin.isTTY === true && runtime.stdout.isTTY === true;
-  if (interactive && !local.plan && (local.through === void 0 || PIPELINE_STAGES.indexOf(local.through) >= PIPELINE_STAGES.indexOf("replay")) && local.route === void 0 && local.judgeRoute === void 0 && local.baseUrl === void 0 && local.apiKeyEnv === void 0 && local.header === void 0) {
+  const readsSaved = interactive && !local.plan && (local.through === void 0 || PIPELINE_STAGES.indexOf(local.through) >= PIPELINE_STAGES.indexOf("replay")) && local.route === void 0 && local.baseUrl === void 0 && local.apiKeyEnv === void 0 && local.header === void 0;
+  let options = pipelineOptions(
+    global,
+    readsSaved ? { ...local, judgeRoute: void 0 } : given,
+    reporter
+  );
+  if (readsSaved) {
     const stored = await readSavedModelRoute(options);
-    const saved = local.modebConfig !== void 0 && (stored?.route !== "api" || stored.judgeRoute !== "api") ? void 0 : stored;
+    const usable = local.modebConfig !== void 0 && (stored?.route !== "api" || stored.judgeRoute !== "api") ? void 0 : stored;
+    const saved = usable === void 0 || local.judgeRoute === void 0 ? usable : savedWithJudge(usable, local.judgeRoute);
     if (local.yes && saved !== void 0) {
       reporter.io.stdout(
         `Using the saved model route: ${routeFlags(routeOptions(saved, local))}
 `
       );
     }
-    const route = local.yes ? saved : await promptForModelRoute({
+    const route = local.yes || local.judgeRoute !== void 0 && saved === void 0 ? saved : await promptForModelRoute({
       input: runtime.stdin,
       output: promptOutput(reporter.io, runtime.stdout.isTTY),
       plans: local.modebConfig === void 0 ? () => detectPlanLogins(runtime.env, [
@@ -55350,6 +55417,8 @@ async function guidedPipelineOptions(global, local, reporter, runtime) {
         );
       }
       options = pipelineOptions(global, chosen, reporter);
+    } else if (local.judgeRoute !== void 0) {
+      options = pipelineOptions(global, given, reporter);
     }
   }
   if (local.traces !== void 0 || local.plan || local.through === "scan") {
@@ -55385,6 +55454,13 @@ async function guidedPipelineOptions(global, local, reporter, runtime) {
     options: traces === void 0 ? options : { ...options, traces },
     candidates,
     ...traces === void 0 ? {} : { selectedDiscoveredTrace: traces }
+  };
+}
+function savedWithJudge(saved, judgeRoute) {
+  return {
+    route: saved.route,
+    judgeRoute,
+    ...saved.api !== void 0 && (saved.route === "api" || judgeRoute === "api") ? { api: saved.api } : {}
   };
 }
 function routeOptions(route, local) {
@@ -55606,6 +55682,7 @@ var PIPELINE_ARG_OPTIONS = [
   { flag: "--api-key-env", key: "apiKeyEnv", kind: "value" },
   { flag: "--route", key: "route", kind: "value" },
   { flag: "--judge-route", key: "judgeRoute", kind: "value" },
+  { flag: "--judge", key: "judge", kind: "value" },
   { flag: "--max-cost-usd", key: "maxCostUsd", kind: "value" },
   { flag: "--max-concurrency", key: "maxConcurrency", kind: "value" },
   { flag: "--pricing-file", key: "pricingFile", kind: "path" },

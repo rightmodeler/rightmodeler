@@ -1236,7 +1236,12 @@ export async function estimateReplay(options: PipelineOptions): Promise<
           ),
           emptiedByWindow: new Set<string>(),
         };
-  const candidates = dropJudgeVendorCandidates(context, selection.shortlists);
+  const candidates = dropJudgeVendorCandidates(
+    context,
+    plan,
+    known,
+    selection.shortlists,
+  );
   await reportShortlistAbstentions(context, plan, candidates);
   assertPricedCandidates(routes.candidates.label, candidates);
   reportCandidateSelection(
@@ -1254,6 +1259,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
   );
   if (context.evaluator === undefined) {
     assertNeutralJudges(
+      context.routes?.judge,
       plan,
       known,
       judgeCatalog,
@@ -4322,6 +4328,8 @@ function replayCandidates(
 
 function dropJudgeVendorCandidates(
   context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  known: readonly ModelCatalogEntry[],
   candidates: StepShortlist[],
 ): StepShortlist[] {
   const judgeKind = context.routes?.judge;
@@ -4341,17 +4349,22 @@ function dropJudgeVendorCandidates(
     ...assignment,
     candidates: assignment.candidates.filter(({ family }) => family !== vendor),
   }));
+  const vendors = [
+    vendor,
+    ...referenceFamiliesByStep(plan, candidates, known).values(),
+  ];
   context.reporter.warning(
     "judge_vendor_candidates_dropped",
-    `Candidates ${dropped.slice(0, 5).join(", ")}${dropped.length > 5 ? ` and ${dropped.length - 5} more` : ""} were left out: the judge runs through ${judgeKind} (${vendor}), and it must come from another vendor than the candidate.`,
+    `Candidates ${dropped.slice(0, 5).join(", ")}${dropped.length > 5 ? ` and ${dropped.length - 5} more` : ""} were left out: the judge runs through ${judgeKind} (${vendor}), and it must come from another vendor than the candidate. To keep them, ${lowerFirst(neutralJudgeRemedy(judgeKind, vendors))}`,
   );
   if (kept.every((assignment) => assignment.candidates.length === 0)) {
     throw new ProtocolError({
       exitCode: 2,
       code: "no_neutral_judge",
       message: `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, so no candidate can be judged neutrally.`,
-      remedy:
-        "Use a --judge-route from another vendor, or an api --route whose catalog lists other vendors.",
+      remedy: neutralJudgeRemedy(judgeKind, vendors, [
+        "replay the candidates through an api --route whose catalog lists other vendors",
+      ]),
     });
   }
   return kept;
@@ -4582,10 +4595,41 @@ function reportNewerAndPricierCandidates(
   }
 }
 
-const noNeutralJudgeRemedy =
-  "List or price a model from a third vendor (a multi-vendor gateway, --catalog-reference or --pricing-file), run the judge through another vendor's CLI you are signed in to with --judge-route, or grade with your own evaluator (--evaluator).";
+function lowerFirst(text: string): string {
+  return `${text[0]!.toLowerCase()}${text.slice(1)}`;
+}
+
+const judgeLogins = {
+  "codex-login": "judge through your Codex login (--judge codex)",
+  "claude-login": "judge through your Claude Code login (--judge claude-code)",
+} as const satisfies Record<PlanRouteKind, string>;
+
+// The ways to a neutral judge, offering a login only when its vendor is none of
+// the vendors the judge must differ from, and the API route only when the judge
+// is not already on it.
+function neutralJudgeRemedy(
+  judgeRoute: RouteKind | undefined,
+  vendors: readonly string[],
+  others: readonly string[] = [],
+): string {
+  const ways = [
+    judgeRoute === undefined || judgeRoute === "api"
+      ? "List or price a model from a third vendor (a multi-vendor gateway, --catalog-reference or --pricing-file)"
+      : "Judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor",
+    ...(Object.keys(judgeLogins) as PlanRouteKind[])
+      .filter(
+        (kind) =>
+          kind !== judgeRoute && !vendors.includes(planRouteVendors[kind]),
+      )
+      .map((kind) => judgeLogins[kind]),
+    ...others,
+    "grade with your own evaluator (--evaluator)",
+  ];
+  return `${ways.slice(0, -1).join(", ")}, or ${ways.at(-1)}.`;
+}
 
 function assertNeutralJudges(
+  judgeRoute: RouteKind | undefined,
   plan: z.infer<typeof replayPlanSchema>,
   known: readonly ModelCatalogEntry[],
   judgeCatalog: readonly ModelCatalogEntry[],
@@ -4636,7 +4680,10 @@ function assertNeutralJudges(
         exitCode: 2,
         code: "no_neutral_judge",
         message: `No judge is available: the candidates come from ${candidateFamily} and the recorded model from ${referenceFamily}, and the built-in judge must come from another vendor, but the catalog has no priced model from one.`,
-        remedy: noNeutralJudgeRemedy,
+        remedy: neutralJudgeRemedy(judgeRoute, [
+          candidateFamily,
+          referenceFamily,
+        ]),
       });
     }
   }
@@ -4742,7 +4789,12 @@ async function executeReplay(
           ),
           emptiedByWindow: new Set<string>(),
         };
-  const candidates = dropJudgeVendorCandidates(context, selection.shortlists);
+  const candidates = dropJudgeVendorCandidates(
+    context,
+    plan,
+    known,
+    selection.shortlists,
+  );
   await reportShortlistAbstentions(context, plan, candidates);
   assertPricedCandidates(routes.candidates.label, candidates);
   reportCandidateSelection(
@@ -4771,6 +4823,7 @@ async function executeReplay(
   }
   if (externalEvaluator === undefined) {
     assertNeutralJudges(
+      context.routes?.judge,
       plan,
       known,
       judgeCatalog,
@@ -7368,7 +7421,7 @@ function normalizePipelineError(
       exitCode: 2,
       code: "no_neutral_judge",
       message: error.message,
-      remedy: noNeutralJudgeRemedy,
+      remedy: neutralJudgeRemedy(context.routes?.judge, []),
     });
   }
   return error;
