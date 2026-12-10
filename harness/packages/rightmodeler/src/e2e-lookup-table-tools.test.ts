@@ -482,6 +482,85 @@ describe("lookup-table app with tool and JSON reference cases", () => {
     ).toEqual([]);
     expect(pricier.ledger.preferences).toEqual([]);
   });
+
+  // triage.ts sets toolChoice, so its call site needs a recorded tool choice. Cases whose
+  // lines lose tool_choice are left out by name; estimate plans the run without spending.
+  for (const [label, dropped] of [
+    ["four", 4],
+    ["all", 84],
+  ] as const) {
+    it(`leaves out triage-ticket cases that record no tool choice: ${label} of them`, async () => {
+      const { root, repo } = await lookupTableFixtureCopy(
+        `lookup-tools-no-choice-${label}`,
+      );
+      const traces = await lookupTableCases(root, ["triage-ticket"]);
+      const file = join(traces, "lookup-table-app-tools.jsonl");
+      const lines = (await readFile(file, "utf8")).split("\n").filter(Boolean);
+      expect(lines).toHaveLength(84);
+      await writeFile(
+        file,
+        `${lines
+          .map((line, index) => {
+            const { tool_choice: _choice, ...rest } = JSON.parse(
+              line,
+            ) as Record<string, unknown>;
+            return index < dropped ? JSON.stringify(rest) : line;
+          })
+          .join("\n")}\n`,
+      );
+      const stub = await startStub({
+        supportedParameters: capable("acme/small-1", "acme/lite-1"),
+      });
+      let result;
+      try {
+        result = await runCli(
+          [
+            "estimate",
+            "--traces",
+            traces,
+            "--base-url",
+            `http://127.0.0.1:${stub.port}/v1`,
+            "--api-key-env",
+            apiKeyEnv,
+            "--output",
+            "json",
+            "--repo",
+            repo,
+          ],
+          { env: { [apiKeyEnv]: secret } },
+        );
+        expect(stub.getRequests()).toEqual([]);
+      } finally {
+        await stub.close();
+      }
+
+      expect(result.code, result.stderr).toBe(0);
+      // With no case left, the family abstains instead of warning.
+      expect(warningMessages(result.stderr, "family_cases_left_out")).toEqual(
+        dropped === 84
+          ? []
+          : [
+              `Family triage-ticket: ${dropped} of 84 traced cases were left out of the replay sample: ${dropped} came from a call site that needs a tool choice the traces did not record.`,
+            ],
+      );
+      const plan = (
+        (await readStageArtifact(join(repo, ".rightmodeler"), "shortlist")) as {
+          familyPlans: Array<{
+            familyId: string;
+            cases: number;
+            abstainReason?: { reason: string };
+          }>;
+        }
+      ).familyPlans.find(({ familyId }) => familyId === "triage-ticket");
+      if (dropped === 84) {
+        expect(plan?.abstainReason?.reason).toBe(
+          "bound_call_sites_not_replayable",
+        );
+      } else {
+        expect(plan?.abstainReason).toBeUndefined();
+      }
+    });
+  }
 });
 
 describe("a family keyed to a call site without tools and one with tools", () => {
