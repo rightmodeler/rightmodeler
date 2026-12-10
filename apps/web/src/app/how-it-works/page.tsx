@@ -50,7 +50,7 @@ const STEPS: {
   {
     n: "02",
     name: "Validate",
-    body: `It replays the recorded steps on cheaper or newer candidate models, and a judge from a different vendor, or your own evaluator, grades every answer against the output you accepted. Replay sends recorded text conversations: cases whose conversation carries tool calls, tool definitions or non-text parts are left out of the replay sample today, and the run says how many. ${SAFE}`,
+    body: `It replays the recorded steps on cheaper or newer candidate models, and a judge from a different vendor, or your own evaluator, grades every answer against the output you accepted. Replay sends each recorded step on its own: the conversation up to that step, with the tool definitions and the response schema the trace recorded. The candidate's next move (text, tool calls or a JSON object) is graded against the one you accepted, and no tool is run. Cases with non-text parts, and cases whose trace does not record the tool definitions or the schema the call needs, are left out of the replay sample, and the run says how many. ${SAFE}`,
     label: "checks",
     line: "shortlist screen · held-out lower bound vs quality floor · end-to-end confirmation  →  every gate cleared, or no swap",
   },
