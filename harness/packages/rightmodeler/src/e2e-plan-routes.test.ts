@@ -308,9 +308,9 @@ describe("built CLI through plan routes", () => {
       );
       expect(report).toContain("\n## Model routes\n");
       expect(report).toContain(
-        "recorded cases with more than one turn were left out. Their latency",
+        "cannot set temperature or an output limit. Their latency",
       );
-      expect(report).not.toContain("tools or a response schema");
+      expect(report).not.toContain("left out because");
       expect(report).toMatch(
         /\| candidates \| claude-login \| \d+ \| \d+\.\d{8} \(list-price equivalent\) \|/u,
       );
@@ -1559,8 +1559,9 @@ describe("built CLI through plan routes", () => {
       const report = await storeText(store, reportKey("project", "report.md"));
       expect(report).toMatch(/\n\| chat-agent \| acme\/[a-z]+-1 \| [1-9]/u);
       expect(report).toContain(
-        "and recorded cases with more than one turn were left out.",
+        "cannot set temperature or an output limit. Their latency",
       );
+      expect(report).not.toContain("more than one turn");
       expect(report).not.toContain("tools or a response schema");
     } finally {
       await stub.close();
