@@ -55,7 +55,7 @@ export function missingNeed(
   return REQUEST_NEEDS.find((need) => needs[need] && !has[need]);
 }
 
-// A login route sends neither tools nor a response schema.
+// A login route for the candidates sends neither tools nor a response schema.
 export function hasRequestExtras(has: RequestNeeds): boolean {
   return REQUEST_NEEDS.some((need) => has[need]);
 }

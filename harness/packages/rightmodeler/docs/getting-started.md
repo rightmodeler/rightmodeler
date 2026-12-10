@@ -113,7 +113,7 @@ A recorded case is left out of the replay sample with a `recorded_messages_not_r
 These steps stay out of replay:
 
 - A case whose conversation has images, files or other non-text parts.
-- A tool or JSON case on a plan route (`--route claude-login` or `codex-login`), which sends text steps only (see `rightmodeler docs model-routes`).
+- A tool or JSON case when the candidates replay through a plan route (`--route claude-login` or `codex-login`), which sends text steps only. A judge on a plan route (`--judge-route`) grades every kind of step (see `rightmodeler docs model-routes`).
 - A step of a Codex or Claude Code session that carries tool calls or tool results: those sessions record no tool definitions.
 - Every step of a family with a call site that needs tools or structured output when no catalog model other than the current one declares that support (`shortlist_no_capable_candidates`). A swap has to work at every call site of the family, so none of its steps is replayed and the family abstains with `no_capable_candidates` before any spend. A catalog that publishes no supported parameters declares none; pass `--catalog-reference` (see [Catalogs without pricing or capabilities](#catalogs-without-pricing-or-capabilities)).
 - A case from a call site that sets a tool choice, when its traces come from AI SDK 7's default `OpenTelemetry` integration, which records no tool choice (see [AI SDK telemetry](#ai-sdk-telemetry)).

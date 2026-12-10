@@ -77,8 +77,9 @@ means, and get their yes:
   email and the date; for `codex`, including the user's global instructions file) and cannot
   set temperature or an output limit, so the results measure the model inside a coding CLI.
   `rightmodeler docs model-routes` has the details.
-- It replays text steps only: cases whose step offers tools or asks for a response format are
-  left out (`plan_route_cases_left_out`).
+- As the candidates' route, it replays text steps only: cases whose step offers tools or asks
+  for a response format are left out (`plan_route_cases_left_out`). As the judge's route, it
+  grades every kind of step and leaves no case out.
 
 On a plan route, rightmodeler checks the sign-in itself. Never offer a plan route in CI:
 rightmodeler refuses one when `CI` is set, so use an API route there. Mode B confirmation

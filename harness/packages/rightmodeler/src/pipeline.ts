@@ -400,6 +400,9 @@ const familyPlanSchema = z.strictObject({
     .optional(),
   binding: z.enum(["trace_key", "trace_match", "caller_key"]).optional(),
   leftOutCases: z.number().int().positive().optional(),
+  // Of leftOutCases, the tool and JSON cases the candidates' login route cannot
+  // send. The judge's route never leaves a case out.
+  extrasLeftOutByRoute: z.number().int().positive().optional(),
 });
 const replayPlanSchema = z.strictObject({
   top: z.number().int().positive(),
@@ -3418,9 +3421,9 @@ async function planFamilies(
     const reasons = familyCases.map((corpusCase, index) =>
       unsendableReason(corpusCase, requests[index]!),
     );
-    // A login route sends neither tools nor a response schema, so such cases
-    // stay out before binding and the family's other steps keep their
-    // candidates.
+    // A login route for the candidates sends neither tools nor a response
+    // schema, so such cases stay out before binding and the family's other
+    // steps keep their candidates. The judge's route does not matter here.
     const routeExtraCases = familyCases.map(
       (_, index) =>
         candidateRoute !== undefined &&
@@ -3531,6 +3534,7 @@ async function planFamilies(
             ? { binding: familyBinding(family, "trace_key") }
             : {}),
         ...(leftOutCases > 0 ? { leftOutCases } : {}),
+        ...(routeExtras > 0 ? { extrasLeftOutByRoute: routeExtras } : {}),
       },
       caseSteps: placement.caseSteps,
       requests: new Map(
@@ -7443,6 +7447,8 @@ interface ReportData {
   // Present only when some family has tool or JSON cases with held-out
   // answers, so a report without them is unchanged.
   toolSteps?: ToolStepRow[];
+  // Present only when the candidates' login route left tool or JSON cases out.
+  extrasLeftOutByRoute?: number;
 }
 
 interface ToolStepRow {
@@ -7563,7 +7569,9 @@ export function blockedFamilyDiagnosis(
   };
 }
 
-function spendSummary(spendEvents: readonly SpendEvent[]): ReportData["spend"] {
+export function spendSummary(
+  spendEvents: readonly SpendEvent[],
+): ReportData["spend"] {
   const byActor: Record<string, { events: number; costUsd: number }> = {};
   const routes = new Map<
     string,
@@ -7919,6 +7927,10 @@ async function buildReport(
     context.release.gate.passFraction,
   );
   const toolSteps = toolStepRows(plan, aggregationFacts);
+  const extrasLeftOutByRoute = plan.familyPlans.reduce(
+    (total, { extrasLeftOutByRoute }) => total + (extrasLeftOutByRoute ?? 0),
+    0,
+  );
   return {
     verdicts,
     families: decisionOutput.families,
@@ -7984,6 +7996,7 @@ async function buildReport(
     ...(callerKeyed.length === 0 ? {} : { callerKeySites: callerKeyed }),
     ...(candidates === undefined ? {} : { candidates }),
     ...(toolSteps.length === 0 ? {} : { toolSteps }),
+    ...(extrasLeftOutByRoute === 0 ? {} : { extrasLeftOutByRoute }),
   };
 }
 
@@ -8201,7 +8214,7 @@ function renderReport(report: ReportData): string {
     "",
     ...(report.spend.routes === undefined
       ? []
-      : modelRoutesSection(report.spend.routes)),
+      : modelRoutesSection(report.spend.routes, report.extrasLeftOutByRoute)),
     "## Stratum weights (corpus_only)",
     "",
     "| Family | Corpus share | Traffic share |",
@@ -8503,8 +8516,9 @@ function preferenceCases(readout: PreferenceReadout | undefined): string {
     .join("; ");
 }
 
-function modelRoutesSection(
+export function modelRoutesSection(
   routes: NonNullable<ReportData["spend"]["routes"]>,
+  extrasLeftOutByRoute: number | undefined,
 ): string[] {
   const cost = (plan: boolean) =>
     routes
@@ -8522,7 +8536,7 @@ function modelRoutesSection(
         `| ${actor === "replay-driver" ? "candidates" : actor} | ${provider === "configured-provider" ? "api" : provider} | ${events} | ${costUsd.toFixed(8)}${isPlanRouteKind(provider) ? " (list-price equivalent)" : ""} |`,
     ),
     "",
-    `Calls through a plan route were measured through a coding CLI, not the API your application calls: the CLI adds its own instructions to each call and cannot set temperature or an output limit, and recorded cases with more than one turn, or that need tools or a response schema, were left out.${routes.some(({ provider }) => provider === "claude-login") ? " Their latency is the API time the CLI reports." : ""} Run \`rightmodeler docs model-routes\` for details.`,
+    `Calls through a plan route were measured through a coding CLI, not the API your application calls: the CLI adds its own instructions to each call and cannot set temperature or an output limit, and recorded cases with more than one turn were left out.${extrasLeftOutByRoute === undefined ? "" : ` ${extrasLeftOutByRoute === 1 ? "1 recorded case that needs tools or a response schema was" : `${extrasLeftOutByRoute} recorded cases that need tools or a response schema were`} left out because the candidates replay through a login route, which sends neither.`}${routes.some(({ provider }) => provider === "claude-login") ? " Their latency is the API time the CLI reports." : ""} Run \`rightmodeler docs model-routes\` for details.`,
     "",
     ...(routes.some(({ provider }) => provider === "codex-login")
       ? [

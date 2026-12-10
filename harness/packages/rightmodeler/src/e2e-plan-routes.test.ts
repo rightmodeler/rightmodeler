@@ -308,8 +308,9 @@ describe("built CLI through plan routes", () => {
       );
       expect(report).toContain("\n## Model routes\n");
       expect(report).toContain(
-        "recorded cases with more than one turn, or that need tools or a response schema, were left out.",
+        "recorded cases with more than one turn were left out. Their latency",
       );
+      expect(report).not.toContain("tools or a response schema");
       expect(report).toMatch(
         /\| candidates \| claude-login \| \d+ \| \d+\.\d{8} \(list-price equivalent\) \|/u,
       );
@@ -1321,6 +1322,76 @@ describe("built CLI through plan routes", () => {
         expect(argv!.at(-2)).toBe("--json-schema");
         expect(JSON.parse(argv!.at(-1)!)).toEqual(verdictSchema);
       }
+    } finally {
+      await stub.close();
+    }
+  }, 180_000);
+
+  it("replays and judges tool and JSON cases when only the judge is on claude-login, and the report leaves none out for the route", async () => {
+    const { root, repo } = await lookupTableFixtureCopy("plan-judge-tools");
+    const traces = await lookupTableCases(root, ["chat-agent", "router"]);
+    const toolCapable = [
+      "max_tokens",
+      "temperature",
+      "tools",
+      "tool_choice",
+      "response_format",
+      "structured_outputs",
+    ];
+    const stub = await startStub({
+      nextMoves: { "acme/small-1": "same", "acme/lite-1": "same" },
+      supportedParameters: {
+        "acme/small-1": toolCapable,
+        "acme/lite-1": toolCapable,
+      },
+    });
+    try {
+      const result = await runCli(
+        [
+          "init",
+          "--traces",
+          traces,
+          "--judge-route",
+          "claude-login",
+          "--base-url",
+          `http://127.0.0.1:${stub.port}/v1`,
+          "--api-key-env",
+          apiKeyEnv,
+          ...priceListArgs(await writePlanPrices(root)),
+          "--policy",
+          await writePolicy(root, 1),
+          "--output",
+          "json",
+          "--repo",
+          repo,
+        ],
+        { env: planEnv(root, "judge-tools") },
+      );
+
+      expect([0, 1], result.stderr).toContain(result.code);
+      expect(
+        warningMessages(result.stderr, "plan_route_cases_left_out"),
+      ).toEqual([]);
+      const store = new FsStore(join(repo, ".rightmodeler"));
+      const ledger = await readLedger(store, "project");
+      expect(spendProviders(ledger)).toEqual({
+        candidates: ["configured-provider"],
+        judge: ["claude-login"],
+      });
+      const toolRequests = (
+        stub.getRequests() as unknown as Array<{ tools?: unknown[] }>
+      ).filter(({ tools }) => tools !== undefined);
+      expect(toolRequests.length).toBeGreaterThan(0);
+      const judgeTasks = modelCalls(await stubRecords(root, "judge-tools"));
+      expect(
+        judgeTasks.filter(({ stdin }) => stdin?.includes("tool call: ")),
+      ).not.toEqual([]);
+      const report = await storeText(store, reportKey("project", "report.md"));
+      expect(report).toMatch(/\n\| chat-agent \| acme\/[a-z]+-1 \| [1-9]/u);
+      expect(report).toContain(
+        "and recorded cases with more than one turn were left out.",
+      );
+      expect(report).not.toContain("tools or a response schema");
     } finally {
       await stub.close();
     }
