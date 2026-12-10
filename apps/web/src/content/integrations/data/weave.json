@@ -24,7 +24,7 @@
     {
       "label": "03 · Replay + judge",
       "title": "Cheaper or newer candidates, scored against your output",
-      "body": "Each recorded call with a plain-text conversation and an empty or missing inputs.tools list is replayed against cheaper or newer candidates through the OpenAI-compatible endpoint you name with --base-url and --api-key-env, so OpenRouter, the Vercel AI Gateway, or a LiteLLM proxy all work unchanged. A configured external evaluator scores the outputs when it is reachable; otherwise the built-in judge runs two temperature-zero calls with the reference and candidate positions swapped. Verdicts rest on statistical lower bounds kept separate per evaluator kind."
+      "body": "Each recorded call is replayed against cheaper or newer candidates through the OpenAI-compatible endpoint you name with --base-url and --api-key-env, so OpenRouter, the Vercel AI Gateway, or a LiteLLM proxy all work unchanged, and a call that offered tools or asked for structured output is sent with the inputs.tools, inputs.tool_choice and inputs.response_format it recorded. No tool is run. A configured external evaluator scores the outputs when it is reachable; otherwise the built-in judge runs two temperature-zero calls with the reference and candidate positions swapped. Verdicts rest on statistical lower bounds kept separate per evaluator kind."
     },
     {
       "label": "04 · Report + apply",
@@ -101,7 +101,7 @@
   "limits": [
     "It reads exported calls on disk, JSON or JSONL. It does not connect to your Weave project, poll its API, or watch new calls arrive.",
     "Only calls that recorded a model and messages under inputs can be replayed. Ops that wrap non-model work are read and then dropped with a recorded reason rather than counted as steps.",
-    "A call with a non-empty inputs.tools list, or whose recorded conversation carries tool calls or non-text parts, is read but not replayed yet: replay sends recorded text conversations, so those cases are left out of the replay sample, and the recorded_messages_not_replayable warning says how many.",
+    "Replay sends each recorded call with the tools, tool_choice and response_format under its inputs, and no tool is run. A case whose call does not record what its call site needs is left out with a family_cases_left_out warning that names what was missing. A case with non-text parts, or with tool calls or tool results and no tool definitions or response schema to send them with, is left out too, and the recorded_messages_not_replayable warning says how many.",
     "Token usage comes from the summary.usage entry for the call's own model. Calls whose summary carries no usage for that model fall back to the first usage entry present, and a call with none records zero.",
     "Evidence minimums are per evaluator kind: at least 10 assessed executions, at least two distinct step IDs, and at least five distinct trajectories. Below any of those the family abstains with a named reason instead of recommending.",
     "Steps whose output can feed later model-authored steps are confirmed by running your pipeline in a container with the candidate swapped in. That needs a --modeb-config file naming the image and the step map; without it the recommendation is reported as unconfirmed.",
@@ -126,7 +126,7 @@
     },
     {
       "q": "Does my call data leave my machine?",
-      "a": "Only during the run: recorded inputs go to candidate models, and recorded responses go to the judge, through the endpoint you configured, under your own key. For a candidate that costs more than the current model, the recorded request also goes to the judge, which is asked which answer it prefers for the request. An external evaluator, if you name one, receives what it scores. There is no rightmodeler server and no account; the export file and the report stay on your disk."
+      "a": "Only during the run: recorded inputs go to candidate models, and recorded responses go to the judge, through the endpoint you configured, under your own key, or through the claude or codex CLI you are signed in to, where Anthropic or OpenAI handles them under your plan account's data settings. For a candidate that costs more than the current model, the recorded request also goes to the judge, which is asked which answer it prefers for the request. For a step that offers tools, the candidate model receives the recorded tool definitions and the earlier tool calls and tool results of that conversation. The judge receives the two answers and the tool definitions. An external evaluator, if you name one, receives what it scores. There is no rightmodeler server and no account; the export file and the report stay on your disk."
     },
     {
       "q": "Will it always find a cheaper or newer model?",

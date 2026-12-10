@@ -96,7 +96,7 @@
   ],
   "limits": [
     "Only spans whose openinference.span.kind is LLM become steps. Chain, tool, and retriever spans are read for detection, then dropped with a recorded reason rather than replayed.",
-    "Replay sends recorded text conversations: cases whose conversation carries tool calls, tool definitions or non-text parts are left out of the replay sample today, and the recorded_messages_not_replayable warning says how many.",
+    "Replay sends each recorded step on its own, with the tool definitions from llm.tools.*.tool.json_schema and the tool choice and response format from llm.invocation_parameters, and no tool is run. A case whose spans do not record what its call site needs is left out with a family_cases_left_out warning that names what was missing. A case with non-text parts, or with tool calls or tool results and no tool definitions or response schema to send them with, is left out too, and the recorded_messages_not_replayable warning says how many.",
     "It reads span files on disk, OTLP JSON or JSONL with OpenInference attributes. It does not connect to a running Phoenix instance, poll its API, or watch new traces arrive.",
     "The integration is with the OpenInference span format, not with Arize: no account connection and no keys exchanged. Spans that use gen_ai.* attributes instead are picked up by the separate OTel GenAI adapter.",
     "OpenInference spans carry no cost, so historical spend is not read from them. Candidate calls are priced from what your replay endpoint reports and marked as an estimate when the provider returns none.",
@@ -122,7 +122,7 @@
     },
     {
       "q": "Does my span data leave my machine?",
-      "a": "Only during the run: step inputs go to candidate models, and recorded outputs go to the judge, through the endpoint you configured, under your own key, the same class of call your agent already makes. For a candidate that costs more than the current model, the recorded request also goes to the judge, which is asked which answer it prefers for the request. An external evaluator, if you name one, receives what it scores. There is no rightmodeler server and no account; the span files stay on disk."
+      "a": "Only during the run: step inputs go to candidate models, and recorded outputs go to the judge, through the endpoint you configured, under your own key, the same class of call your agent already makes, or through the claude or codex CLI you are signed in to, where Anthropic or OpenAI handles them under your plan account's data settings. For a candidate that costs more than the current model, the recorded request also goes to the judge, which is asked which answer it prefers for the request. For a step that offers tools, the candidate model receives the recorded tool definitions and the earlier tool calls and tool results of that conversation. The judge receives the two answers and the tool definitions. An external evaluator, if you name one, receives what it scores. There is no rightmodeler server and no account; the span files stay on disk."
     },
     {
       "q": "Will it always find a cheaper or newer model?",
