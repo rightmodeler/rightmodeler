@@ -66,7 +66,7 @@ const STEPS: {
 const FAQ: FaqItem[] = [
   {
     q: "What do I need to run it?",
-    a: 'Node 24 or newer, and the traces your AI tools already write. If you use Claude Code or Codex in your project, init finds their traces automatically. A provider key is only needed when you replay, and "npx rightmodeler estimate --base-url <provider>/v1" projects that spend first with zero paid calls.',
+    a: 'Node 24 or newer, and the traces your AI tools already write. If you use Claude Code or Codex in your project, init finds their traces automatically. A way to call models is only needed when you replay: a key for a model provider or gateway, or the claude or codex CLI signed in on this machine. Run in a terminal, "npx rightmodeler estimate" asks which, then projects that spend first with zero paid calls.',
   },
   {
     q: "Which traces are supported?",
@@ -86,7 +86,7 @@ const FAQ: FaqItem[] = [
   },
   {
     q: "Do you store my data?",
-    a: "It runs locally on your own traces and your own replay provider key. Replays call your selected provider, OpenRouter, the Vercel AI Gateway, or a LiteLLM proxy, using your key; there is no rightmodeler server holding your traces.",
+    a: "It runs locally on your own traces. Replays go to your selected provider, OpenRouter, the Vercel AI Gateway, or a LiteLLM proxy, using your key, or through the claude or codex CLI you are signed in to, where Anthropic or OpenAI handles them under your plan account's data settings; there is no rightmodeler server holding your traces.",
   },
   {
     q: "Can I use my existing eval framework?",
