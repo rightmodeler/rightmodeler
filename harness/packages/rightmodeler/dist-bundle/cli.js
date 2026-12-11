@@ -54822,7 +54822,7 @@ function rollbackSwaps(options) {
 }
 
 // src/version.ts
-var version2 = true ? "0.7.0" : JSON.parse(
+var version2 = true ? "0.8.0" : JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8")
 ).version;
 
@@ -54850,7 +54850,7 @@ var pythonEngineFiles = [
   "scripts/orchestrate.py",
   "scripts/run_pipeline.py"
 ];
-var reinstall = "npx skills add elm-os/rightmodeler --skill rightmodeler";
+var reinstall = "npx skills add rightmodeler/rightmodeler --skill rightmodeler";
 var unquote2 = (value) => /^(["']).*\1$/u.test(value) ? value.slice(1, -1) : value;
 function readSkillFrontmatter(text) {
   const lines = text.replace(/^﻿/u, "").split(/\r?\n/u);

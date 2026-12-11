@@ -18,7 +18,8 @@ import { readSkillFrontmatter, warnStaleSkills } from "./skill-check.js";
 import { version } from "./version.js";
 
 const temporaryDirectories: string[] = [];
-const reinstall = "npx skills add elm-os/rightmodeler --skill rightmodeler";
+const reinstall =
+  "npx skills add rightmodeler/rightmodeler --skill rightmodeler";
 const cliVersion = "0.6.5";
 
 afterEach(async () => {
