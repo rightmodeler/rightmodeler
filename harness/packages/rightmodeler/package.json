@@ -63,7 +63,7 @@
     "zod": "^4.6.7"
   },
   "optionalDependencies": {
-    "@vercel/sandbox": "^3.3.0"
+    "@vercel/sandbox": "~3.6.1"
   },
   "license": "MIT",
   "repository": {

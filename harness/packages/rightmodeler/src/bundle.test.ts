@@ -78,7 +78,7 @@ interface ChildResult {
 // it always runs so an outage fails loudly instead of passing silently.
 const registryReachable = await runTool(
   "npm",
-  ["view", "--prefer-online", "@vercel/sandbox@^3.3.0", "version"],
+  ["view", "--prefer-online", "@vercel/sandbox@~3.6.1", "version"],
   { env: withoutColor(process.env), timeout: 20_000 },
 ).then(
   () => true,
