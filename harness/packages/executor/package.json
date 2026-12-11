@@ -29,6 +29,6 @@
     "vitest": "^3"
   },
   "optionalDependencies": {
-    "@vercel/sandbox": "^3.3.0"
+    "@vercel/sandbox": "~3.6.1"
   }
 }

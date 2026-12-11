@@ -78,7 +78,7 @@ interface ChildResult {
 // it always runs so an outage fails loudly instead of passing silently.
 const registryReachable = await runTool(
   "npm",
-  ["view", "--prefer-online", "@vercel/sandbox@^3.3.0", "version"],
+  ["view", "--prefer-online", "@vercel/sandbox@~3.6.1", "version"],
   { env: withoutColor(process.env), timeout: 20_000 },
 ).then(
   () => true,
@@ -408,9 +408,8 @@ describe("packed CLI bundle", () => {
           "utf8",
         ),
       ) as { version: string };
-      const minor = /^3\.(\d+)\./.exec(version)?.[1];
-      expect(minor, version).toBeDefined();
-      expect(Number(minor)).toBeGreaterThanOrEqual(3);
+      // From 3.7.0 every release pulls a zod with GHSA-mrhx-c7xc-m3w5, so the range stays on 3.6.
+      expect(version).toMatch(/^3\.6\.\d+$/);
     },
     180_000,
   );

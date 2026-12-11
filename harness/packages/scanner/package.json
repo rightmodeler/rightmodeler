@@ -15,7 +15,7 @@
   },
   "dependencies": {
     "@rightmodeler/core": "workspace:*",
-    "zod": "^4"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^20",
