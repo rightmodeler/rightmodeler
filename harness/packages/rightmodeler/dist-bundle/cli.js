@@ -34630,13 +34630,13 @@ function change(action2, case_id, signal, detail) {
   return { action: action2, case_id, signal, detail };
 }
 function assertDriftProposalIntegrity(proposal) {
-  let digest2;
+  let digest3;
   try {
-    digest2 = contentDigest(proposalBodyValue(proposal));
+    digest3 = contentDigest(proposalBodyValue(proposal));
   } catch {
     throw new Error("drift proposal digest does not match its contents");
   }
-  if (digest2 !== proposal.proposal_id) {
+  if (digest3 !== proposal.proposal_id) {
     throw new Error("drift proposal digest does not match its contents");
   }
 }
@@ -34720,16 +34720,16 @@ function compileCorpus(bundle, definition) {
     source_bundle_id: bundle.bundle_id,
     cases
   };
-  const digest2 = contentDigest(manifestBodyValue(manifestWithoutDigest));
+  const digest3 = contentDigest(manifestBodyValue(manifestWithoutDigest));
   const manifest = {
     ...manifestWithoutDigest,
-    content_digest: digest2
+    content_digest: digest3
   };
   return {
     manifest,
     benchmarkCases: {
       version: definition.version,
-      corpus_version_id: digest2,
+      corpus_version_id: digest3,
       source_bundle_id: bundle.bundle_id,
       cases
     }
@@ -37376,6 +37376,7 @@ async function replayPreferences(input2) {
 }
 
 // ../replay/dist/proxy/egress.js
+import { createHash as createHash4, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 
@@ -37392,6 +37393,14 @@ var hopByHopHeaders = /* @__PURE__ */ new Set([
 ]);
 
 // ../replay/dist/proxy/egress.js
+var egressTokenHeader = "x-rightmodeler-egress-token";
+function digest(value) {
+  return createHash4("sha256").update(value).digest();
+}
+function hasToken(headers, token) {
+  const presented = headers[egressTokenHeader];
+  return typeof presented === "string" && timingSafeEqual(digest(presented), digest(token));
+}
 function responseHeaders(headers, bodyLength) {
   const forwarded = {};
   for (const [name, value] of Object.entries(headers)) {
@@ -37406,7 +37415,7 @@ function responseHeaders(headers, bodyLength) {
 function requestHeaders(headers, credential) {
   const forwarded = {};
   for (const [name, value] of Object.entries(headers)) {
-    if (value !== void 0 && !hopByHopHeaders.has(name) && name !== "accept-encoding" && name !== "authorization" && name !== "host") {
+    if (value !== void 0 && !hopByHopHeaders.has(name) && name !== "accept-encoding" && name !== "authorization" && name !== "host" && name !== egressTokenHeader) {
       forwarded[name] = value;
     }
   }
@@ -37441,7 +37450,13 @@ async function startEgressListener(options) {
   if (options.apiKeyEnv.length === 0) {
     throw new Error("apiKeyEnv must not be empty");
   }
+  const token = randomBytes(32).toString("hex");
   const server = createServer((incoming, outgoing) => {
+    if (!hasToken(incoming.headers, token)) {
+      incoming.resume();
+      json2(outgoing, 403, { error: "The egress token is missing or wrong." }, "egress");
+      return;
+    }
     const requestTarget = incoming.url ?? "/";
     const target = /^https?:\/\//i.test(requestTarget) ? new URL(requestTarget) : new URL(requestTarget.replace(/^\//, ""), `${providerBaseUrl.href.replace(/\/$/, "")}/`);
     if (target.origin !== providerBaseUrl.origin) {
@@ -37507,6 +37522,7 @@ async function startEgressListener(options) {
     hostname: hostname5,
     port: address.port,
     url: `http://${hostname5 === "0.0.0.0" ? "127.0.0.1" : hostname5}:${address.port}`,
+    token,
     close: () => close(server)
   };
 }
@@ -37722,6 +37738,13 @@ async function prepareScratch(root, cell, executionId, appSpec) {
 `, "utf8");
   return scratch;
 }
+function modeBRequestHeaders(configured, listener) {
+  const headers = {
+    ...configured,
+    ...listener === null ? {} : { [egressTokenHeader]: listener.token }
+  };
+  return Object.keys(headers).length === 0 ? {} : { RM_REQUEST_HEADERS: JSON.stringify(headers) };
+}
 function launchCase(input2, listener, cell, executionId, scratchHostPath2, policy, table, leaseUsd, resume) {
   return input2.executor.launch({
     image: input2.image,
@@ -37745,9 +37768,7 @@ function launchCase(input2, listener, cell, executionId, scratchHostPath2, polic
       RM_DEFAULT_MAX_OUTPUT_TOKENS: String(DEFAULT_MAX_OUTPUT_TOKENS),
       RM_BUDGET_LEASE: JSON.stringify({ maxUsd: leaseUsd }),
       RM_DEADLINE_MS: String(input2.appSpec.timeoutMs ?? DEFAULT_TIMEOUT_MS),
-      ...Object.keys(input2.egress.requestHeaders ?? {}).length === 0 ? {} : {
-        RM_REQUEST_HEADERS: JSON.stringify(input2.egress.requestHeaders)
-      },
+      ...modeBRequestHeaders(input2.egress.requestHeaders, listener),
       ...resume ? { RM_RESUME: "1" } : {}
     },
     mounts: [
@@ -39376,7 +39397,7 @@ var {
 
 // src/pipeline.ts
 import { execFile as execFile7 } from "node:child_process";
-import { createHash as createHash13 } from "node:crypto";
+import { createHash as createHash14 } from "node:crypto";
 import { readFileSync as readFileSync7 } from "node:fs";
 import { mkdir as mkdir6, readFile as readFile13, readdir as readdir4, stat as stat4, writeFile as writeFile8 } from "node:fs/promises";
 import { hostname as hostname4 } from "node:os";
@@ -40994,7 +41015,7 @@ function bindCallerKeys(normalizedSteps, stepRecords, base) {
 }
 
 // ../scanner/dist/scan.js
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 import { readFileSync as readFileSync4, readdirSync as readdirSync2 } from "node:fs";
 import { join as join10, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
 function sourceFiles(rootDir) {
@@ -41080,7 +41101,7 @@ function identifyCandidates(candidates, { projectId: projectId3, normalizedPath 
 function scanContent(normalizedPath, content, matchers, projectId3) {
   const normalizedContent = content.replaceAll("\r\n", "\n");
   const searchable = maskSource(normalizedContent, normalizedPath);
-  const contentHash = createHash4("sha256").update(normalizedContent).digest("hex");
+  const contentHash = createHash5("sha256").update(normalizedContent).digest("hex");
   const skipped = [];
   const candidates = [];
   for (const matcher of matchers) {
@@ -44089,14 +44110,14 @@ function scrubRuns(runs) {
 
 // src/apply/orchestrator.ts
 import { execFile as execFile5 } from "node:child_process";
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash8 } from "node:crypto";
 import { readFile as readFile11 } from "node:fs/promises";
 import { join as join15 } from "node:path";
 import { promisify as promisify4 } from "node:util";
 
 // src/code-graph/graph.ts
 import { constants as constants2 } from "node:buffer";
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 import { readFile as readFile7, stat as stat3 } from "node:fs/promises";
 import { isAbsolute as isAbsolute2, relative as relative4, sep as sep4 } from "node:path";
 var provenanceRank = {
@@ -44138,7 +44159,7 @@ async function graphFileDigest(path) {
   try {
     const { size } = await stat3(path);
     if (size > constants2.MAX_STRING_LENGTH) return `too-large:${size}`;
-    return createHash5("sha256").update(await readFile7(path)).digest("hex");
+    return createHash6("sha256").update(await readFile7(path)).digest("hex");
   } catch {
     return "unreadable";
   }
@@ -44245,7 +44266,7 @@ async function loadCodeGraph(path, repoDir) {
   return {
     graph: {
       displayPath,
-      sha256: createHash5("sha256").update(bytes).digest("hex"),
+      sha256: createHash6("sha256").update(bytes).digest("hex"),
       builtAtCommit: file2.data.built_at_commit ?? null,
       nodes,
       edges,
@@ -45715,7 +45736,7 @@ function createGithubClient(options) {
 }
 
 // src/apply/remediation.ts
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 
 // src/contract-validation.ts
 var import__ = __toESM(require__(), 1);
@@ -46391,10 +46412,10 @@ var remediationLifecycleEventSchema = remediationLifecycleEventBodySchema.extend
   event_id: contentDigestSchema
 });
 function digestJson(value) {
-  return `sha256:${createHash6("sha256").update(canonicalJson(jsonValueSchema.parse(value))).digest("hex")}`;
+  return `sha256:${createHash7("sha256").update(canonicalJson(jsonValueSchema.parse(value))).digest("hex")}`;
 }
 function digestFileContent(content) {
-  return `sha256:${createHash6("sha256").update(content).digest("hex")}`;
+  return `sha256:${createHash7("sha256").update(content).digest("hex")}`;
 }
 function sortedUnique(values) {
   return [...new Set(values)].sort();
@@ -48036,7 +48057,7 @@ async function staleDigestPaths(repoDir, swaps) {
         "\r\n",
         "\n"
       );
-      const actual = createHash7("sha256").update(content).digest("hex");
+      const actual = createHash8("sha256").update(content).digest("hex");
       if (expected.size !== 1 || !expected.has(actual)) stale.push(path);
     } catch {
       stale.push(path);
@@ -49579,8 +49600,8 @@ function driftKeys(proposalId) {
       `Unknown drift proposal: ${proposalId}`
     );
   }
-  const digest2 = parsed2.data.slice("sha256:".length);
-  const prefix = `${PROJECT_ID}/corpus/drift/${digest2}`;
+  const digest3 = parsed2.data.slice("sha256:".length);
+  const prefix = `${PROJECT_ID}/corpus/drift/${digest3}`;
   return {
     candidate: `${prefix}/candidate.json`,
     proposed: `${prefix}/proposed.json`,
@@ -49588,7 +49609,7 @@ function driftKeys(proposalId) {
     published: `${prefix}/published.json`,
     manifest: `${prefix}/corpus-manifest.json`,
     benchmarkCases: `${prefix}/benchmark-cases.json`,
-    report: reportKey(PROJECT_ID, `drift-${digest2}.md`)
+    report: reportKey(PROJECT_ID, `drift-${digest3}.md`)
   };
 }
 function renderDriftProposal(proposal) {
@@ -50438,7 +50459,7 @@ function providerName(provider) {
 
 // src/evaluators/promptfoo.ts
 import { execFile as execFile6 } from "node:child_process";
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 import {
   mkdir as mkdir5,
   mkdtemp as mkdtemp4,
@@ -50551,7 +50572,7 @@ function parsePromptfooResults(input2) {
       if (score === void 0 || components.length === 0 || graderFailed.includes(scorer)) {
         return [];
       }
-      const digest2 = computeRunSpecDigest(
+      const digest3 = computeRunSpecDigest(
         components.map(({ assertion }) => assertion)
       ).slice(0, 16);
       return [
@@ -50559,7 +50580,7 @@ function parsePromptfooResults(input2) {
           metricName: scorer,
           score,
           passed: components.every(({ pass }) => pass),
-          rubricVersion: `promptfoo@${promptfooVersion}/${scorer}/${digest2}`
+          rubricVersion: `promptfoo@${promptfooVersion}/${scorer}/${digest3}`
         }
       ];
     });
@@ -50618,7 +50639,7 @@ function createPromptfooEvaluator(input2) {
       return (await runPromptfoo(command, ["--version"], process.cwd())).code === 0;
     },
     async launch(input3) {
-      const providerRunId = createHash8("sha256").update(
+      const providerRunId = createHash9("sha256").update(
         JSON.stringify({
           experimentName: input3.experimentName,
           caseIds: input3.cases.map(({ caseId }) => caseId)
@@ -50753,7 +50774,7 @@ async function runPromptfoo(command, args, cwd) {
 }
 
 // src/evaluators/langfuse.ts
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 var healthSchema = external_exports.object({ status: external_exports.string().min(1) });
 var otelResponseSchema = external_exports.object({ partialSuccess: external_exports.unknown().optional() });
 var scoreSchema = external_exports.object({
@@ -51084,11 +51105,11 @@ function rubric2(score) {
   return rubricVersion === void 0 ? {} : { rubricVersion };
 }
 function hashHex(value) {
-  return createHash9("sha256").update(JSON.stringify(value)).digest("hex");
+  return createHash10("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
 // src/evaluators/langsmith.ts
-import { createHash as createHash10 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 var sessionSchema = external_exports.object({ id: external_exports.string().min(1) });
 var feedbackEntrySchema = external_exports.object({
   score: external_exports.number().optional(),
@@ -51326,7 +51347,7 @@ function scorerRule(value) {
   return separator === -1 ? value : value.slice(separator + 1);
 }
 function stableUuid(value) {
-  const hex3 = createHash10("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
+  const hex3 = createHash11("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
   return `${hex3.slice(0, 8)}-${hex3.slice(8, 12)}-4${hex3.slice(13, 16)}-8${hex3.slice(17, 20)}-${hex3.slice(20)}`;
 }
 
@@ -52263,10 +52284,10 @@ function derivePrState(events) {
 }
 
 // src/watch/watch.ts
-import { createHash as createHash12, randomUUID as randomUUID11 } from "node:crypto";
+import { createHash as createHash13, randomUUID as randomUUID11 } from "node:crypto";
 
 // src/watch/lock.ts
-import { createHash as createHash11, randomUUID as randomUUID10 } from "node:crypto";
+import { createHash as createHash12, randomUUID as randomUUID10 } from "node:crypto";
 var staleAfterMs = 5 * 60 * 1e3;
 var availableLockSchema = external_exports.strictObject({ status: external_exports.literal("available") });
 var heldLockSchema = external_exports.strictObject({
@@ -52283,7 +52304,7 @@ function encode4(value) {
   return Buffer.from(JSON.stringify(value), "utf8");
 }
 function lockKey(owner, repo, prNumber) {
-  const repository = createHash11("sha256").update(`${owner.toLowerCase()}/${repo.toLowerCase()}`).digest("hex");
+  const repository = createHash12("sha256").update(`${owner.toLowerCase()}/${repo.toLowerCase()}`).digest("hex");
   return `project/watch-locks/${repository}/pr-${prNumber}.json`;
 }
 function nextFence(value) {
@@ -52558,7 +52579,7 @@ async function markForReproof(store, verdicts, requestId) {
   }
 }
 function ciEventKey(prNumber, headSha, checkIdentities) {
-  const checks = createHash12("sha256").update(JSON.stringify(checkIdentities)).digest("hex");
+  const checks = createHash13("sha256").update(JSON.stringify(checkIdentities)).digest("hex");
   return `ci:${prNumber}:${headSha}:${checks}`;
 }
 function checkIdentity(check2) {
@@ -52640,8 +52661,8 @@ function action(type, detail) {
   return { type, detail };
 }
 function commentMarker(handledEventKey2) {
-  const digest2 = createHash12("sha256").update(handledEventKey2).digest("hex");
-  return `${commentMarkerPrefix}${digest2} -->`;
+  const digest3 = createHash13("sha256").update(handledEventKey2).digest("hex");
+  return `${commentMarkerPrefix}${digest3} -->`;
 }
 async function changedPreApplyDigests(input2, baseSha, preApplyDigests) {
   const changed = [];
@@ -52934,7 +52955,7 @@ ${marker}`
       }
       const changed = preApplyDigests === void 0 ? void 0 : await changedPreApplyDigests(input2, base.sha, preApplyDigests);
       if (changed === void 0 || changed.length > 0) {
-        const key = changed === void 0 ? `base:${input2.prNumber}:${base.sha}` : `base:${input2.prNumber}:${createHash12("sha256").update(canonicalJson(jsonValueSchema.parse(changed))).digest("hex")}`;
+        const key = changed === void 0 ? `base:${input2.prNumber}:${base.sha}` : `base:${input2.prNumber}:${createHash13("sha256").update(canonicalJson(jsonValueSchema.parse(changed))).digest("hex")}`;
         if (!handled.has(key)) {
           await renew();
           await markForReproof(input2.store, prVerdicts, key);
@@ -53752,17 +53773,17 @@ async function runPipeline(options) {
   try {
     for (const stage of stagesThrough(options.through)) {
       const state2 = await readSetupState(context2.store, context2.projectId);
-      const digest2 = await requiredInputDigest(stage, context2, state2);
+      const digest3 = await requiredInputDigest(stage, context2, state2);
       const checkpoint = state2.stages[stage];
-      if (checkpoint?.inputDigest === digest2 && await checkpointOutputExists(context2, stage, checkpoint)) {
+      if (checkpoint?.inputDigest === digest3 && await checkpointOutputExists(context2, stage, checkpoint)) {
         context2.reporter.event({ event: "stage_skipped", stage });
         await markDetachedRunProgress(context2, options.existingRunId, stage);
         continue;
       }
       context2.reporter.event({ event: "stage_started", stage });
-      const outputKey = await executeStage(stage, context2, digest2, run.runId);
+      const outputKey = await executeStage(stage, context2, digest3, run.runId);
       await writeCheckpoint(context2.store, context2.projectId, stage, {
-        inputDigest: digest2,
+        inputDigest: digest3,
         outputKey,
         completedAt: (/* @__PURE__ */ new Date()).toISOString(),
         ...stage === "ingest" && context2.traces !== void 0 ? { traceSource: context2.traces } : {}
@@ -54383,7 +54404,7 @@ async function runResultExport(options) {
     (assessment) => assessment.evaluatorIdentity === currentIdentity || !current.has(gradeKey(assessment))
   );
   const verdicts = await readCurrentVerdicts(context2.store, context2.projectId);
-  const exportDigest = digest({
+  const exportDigest = digest2({
     provider: options.config.provider,
     target: options.config.provider === "braintrust" ? options.config.projectId : options.config.datasetId,
     executionIds: executions.map(({ executionId }) => executionId).sort(compareText),
@@ -54711,13 +54732,13 @@ function releasePolicy(file2) {
     allowModels: [...new Set(file2?.allowModels ?? [])].sort(compareText),
     denyModels: [...new Set(file2?.denyModels ?? [])].sort(compareText)
   };
-  const digest2 = computeRunSpecDigest(
+  const digest3 = computeRunSpecDigest(
     jsonValue2({ base: GATE_POLICY_BASE_VERSION, policy: effective })
   );
   return {
     effective,
     gate: new ReleaseGatePolicy({
-      gatePolicyVersion: `${GATE_POLICY_BASE_VERSION}-${digest2.slice(0, 12)}`,
+      gatePolicyVersion: `${GATE_POLICY_BASE_VERSION}-${digest3.slice(0, 12)}`,
       qualityFloor: effective.qualityFloor,
       availabilityFloor: AVAILABILITY_FLOOR
     }),
@@ -54783,7 +54804,7 @@ async function scanArtifactDigest(context2, state) {
 }
 async function inputDigest(stage, context2, state) {
   if (stage === "scan") {
-    return digest({
+    return digest2({
       stage,
       repository: await contextRepositoryDigest(context2),
       scanner: SCAN_REVISION,
@@ -54792,7 +54813,7 @@ async function inputDigest(stage, context2, state) {
   }
   if (stage === "ingest") {
     if (context2.traces === void 0) return state.stages.ingest?.inputDigest;
-    return digest({
+    return digest2({
       stage,
       traceSha256: sha256(
         Buffer.concat([...await readTraceInput(context2.traces)])
@@ -54814,7 +54835,7 @@ async function inputDigest(stage, context2, state) {
   if (stage === "corpus") {
     extra.seed = CORPUS_SEED;
     const active = await context2.store.get(ACTIVE_CORPUS_KEY2);
-    extra.activeCorpus = active === null ? null : createHash13("sha256").update(active.body).digest("hex");
+    extra.activeCorpus = active === null ? null : createHash14("sha256").update(active.body).digest("hex");
   }
   if (stage === "audit-sample") extra.limit = AUDIT_SAMPLE_LIMIT;
   if (stage === "shortlist") {
@@ -54871,7 +54892,7 @@ async function inputDigest(stage, context2, state) {
     const routes = context2.routes;
     const apiRole = routes.candidates === "api" || routes.judge === "api";
     const planRole = routes.candidates !== "api" || routes.judge !== "api";
-    extra.provider = digest({
+    extra.provider = digest2({
       ...apiRole ? {
         baseUrl: context2.baseUrl,
         apiKeyEnv: context2.apiKeyEnv,
@@ -54886,11 +54907,11 @@ async function inputDigest(stage, context2, state) {
       } : {}
     });
     if (context2.evaluator !== void 0) {
-      extra.evaluatorIdentity = digest(await evaluatorRunIdentity(context2));
+      extra.evaluatorIdentity = digest2(await evaluatorRunIdentity(context2));
     }
     extra.approvedRunSpecDigest = context2.approvedRunSpecDigest ?? null;
     if (context2.existingRunId !== void 0) {
-      extra.catalog = digest(
+      extra.catalog = digest2(
         jsonValue2(
           await readDetachedReplayCatalog(context2, context2.existingRunId)
         )
@@ -54912,11 +54933,11 @@ async function inputDigest(stage, context2, state) {
     const needsConfirmation = aggregateOutput.families.some(
       (family) => clearedEveryGate(family) && familyNeedsConfirmation(family.familyId, plan, reconciled.records)
     );
-    extra.modeBConfig = context2.modeBConfig === void 0 ? "missing" : digest(jsonValue2(context2.modeBConfig));
+    extra.modeBConfig = context2.modeBConfig === void 0 ? "missing" : digest2(jsonValue2(context2.modeBConfig));
     if (context2.modeBConfig !== void 0 && needsConfirmation) {
       if (context2.baseUrl === void 0)
         return state.stages.confirm?.inputDigest;
-      extra.provider = digest({
+      extra.provider = digest2({
         baseUrl: context2.baseUrl,
         apiKeyEnv: context2.apiKeyEnv,
         maxCostUsd: context2.maxCostUsd ?? null
@@ -54926,7 +54947,7 @@ async function inputDigest(stage, context2, state) {
   if (stage === "report" && context2.codeGraphPath !== void 0) {
     extra.codeGraph = await graphFileDigest(context2.codeGraphPath);
   }
-  return digest({ stage, upstream: upstream.inputDigest, ...extra });
+  return digest2({ stage, upstream: upstream.inputDigest, ...extra });
 }
 async function requiredInputDigest(stage, context2, state) {
   const value = await inputDigest(stage, context2, state);
@@ -56411,7 +56432,7 @@ async function executeReplay(context2, inputDigestValue, runId) {
   let externalEvaluator;
   let evaluatorIdentity;
   if (context2.evaluator !== void 0) {
-    evaluatorIdentity = digest(await evaluatorRunIdentity(context2));
+    evaluatorIdentity = digest2(await evaluatorRunIdentity(context2));
     const configured = createEvaluator(context2.evaluator);
     externalEvaluator = await preferEvaluatorWhenReachable(
       configured,
@@ -57613,7 +57634,7 @@ async function assessExternalExecutions(input2) {
     );
   }
   const launched = await input2.evaluator.launch({
-    experimentName: `rightmodeler-${digest({
+    experimentName: `rightmodeler-${digest2({
       evidenceQuestionIds: [
         ...new Set(
           executions.map(({ evidenceQuestionId: evidenceQuestionId2 }) => evidenceQuestionId2)
@@ -58086,11 +58107,11 @@ async function putMutableText(store, key, value) {
 function jsonValue2(value) {
   return jsonValueSchema.parse(value);
 }
-function digest(value) {
+function digest2(value) {
   return computeRunSpecDigest(value);
 }
 function sha256(value) {
-  return createHash13("sha256").update(value).digest("hex");
+  return createHash14("sha256").update(value).digest("hex");
 }
 function contextRepositoryFiles(context2) {
   context2.cache.repositoryFiles ??= repositoryFiles(
@@ -58171,7 +58192,7 @@ async function repositoryDigest(repo, storeRoot) {
       )
     );
   }
-  return digest({
+  return digest2({
     revision,
     files: fileDigests
   });
@@ -59198,7 +59219,7 @@ async function readReport(options) {
   const ledger = await readPipelineLedger(context2);
   await executeReport(
     context2,
-    digest({
+    digest2({
       stage: "report",
       upstream: state.stages.confirm?.inputDigest ?? aggregateCheckpoint.inputDigest
     }),
