@@ -408,9 +408,8 @@ describe("packed CLI bundle", () => {
           "utf8",
         ),
       ) as { version: string };
-      const minor = /^3\.(\d+)\./.exec(version)?.[1];
-      expect(minor, version).toBeDefined();
-      expect(Number(minor)).toBeGreaterThanOrEqual(3);
+      // From 3.7.0 every release pulls a zod with GHSA-mrhx-c7xc-m3w5, so the range stays on 3.6.
+      expect(version).toMatch(/^3\.6\.\d+$/);
     },
     180_000,
   );
