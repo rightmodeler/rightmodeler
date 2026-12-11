@@ -755,6 +755,9 @@ interface PipelineContext {
   requestHeaders?: Readonly<Record<string, string>>;
   catalogReference?: string;
   routes?: { readonly candidates: RouteKind; readonly judge: RouteKind };
+  // The vendor of the login the judge runs on, when the user allowed it to
+  // grade comparisons from that vendor (--allow-same-vendor-judge).
+  sameVendorJudge?: string;
   policyFilePath?: string;
   release: ReleasePolicyResolution;
   matchers?: readonly DeclarativeMatcher[];
@@ -774,6 +777,7 @@ export interface PipelineOptions {
   apiKeyEnv?: string;
   route?: RouteKind;
   judgeRoute?: RouteKind;
+  allowSameVendorJudge?: boolean;
   maxCostUsd?: number;
   maxConcurrency?: number;
   includeFreeModels?: boolean;
@@ -1244,6 +1248,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     plan,
     known,
     selection.shortlists,
+    judgeCatalog,
   );
   await reportShortlistAbstentions(context, plan, candidates);
   assertPricedCandidates(routes.candidates.label, candidates);
@@ -1260,6 +1265,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     candidates,
     known,
   );
+  const comparison = judgeComparisons(context, plan, candidates, known);
   if (context.evaluator === undefined) {
     assertNeutralJudges(
       context.routes?.judge,
@@ -1268,6 +1274,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
       judgeCatalog,
       candidates,
       referenceFamilyByStepId,
+      comparison,
     );
   }
   const judges = new Map<string, ReplayCostJudge>();
@@ -1275,14 +1282,11 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     context.evaluator !== undefined
       ? undefined
       : (stepId: string, candidate: ModelCatalogEntry): ReplayCostJudge => {
-          const referenceFamily = referenceFamilyByStepId.get(stepId)!;
-          const key = JSON.stringify([candidate.family, referenceFamily]);
+          const options = comparison(stepId, candidate);
+          const key = JSON.stringify(options);
           const cached = judges.get(key);
           if (cached !== undefined) return cached;
-          const modelId = pickJudges(judgeCatalog, {
-            candidateFamily: candidate.family,
-            referenceFamily,
-          })[0]!;
+          const modelId = pickJudges(judgeCatalog, options)[0]!;
           const selected = { modelId, ...judgeLimits(judgeCatalog, modelId) };
           judges.set(key, selected);
           return selected;
@@ -1292,9 +1296,15 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     cases: plan.cases,
     candidates,
     judge,
-    pricier: pricierCandidatesByFamily(
+    pricier: withoutSameVendorPreference(
+      context,
       plan,
-      withCurrentPricing(plan, known, candidates),
+      candidates,
+      referenceFamilyByStepId,
+      pricierCandidatesByFamily(
+        plan,
+        withCurrentPricing(plan, known, candidates),
+      ),
     ),
   });
   // A step derived from a helper names its family and binding, so it is never read as a
@@ -2322,6 +2332,11 @@ function createContext(options: PipelineOptions): PipelineContext {
             judge: options.judgeRoute ?? candidateRoute,
           },
         }),
+    ...(options.allowSameVendorJudge === true &&
+    options.judgeRoute !== undefined &&
+    isPlanRouteKind(options.judgeRoute)
+      ? { sameVendorJudge: planRouteVendors[options.judgeRoute] }
+      : {}),
     ...(policyFilePath === undefined ? {} : { policyFilePath }),
     ...(options.matchersPath === undefined
       ? {}
@@ -4342,15 +4357,23 @@ function dropJudgeVendorCandidates(
   plan: z.infer<typeof replayPlanSchema>,
   known: readonly ModelCatalogEntry[],
   candidates: StepShortlist[],
+  judgeCatalog: readonly ModelCatalogEntry[],
 ): StepShortlist[] {
   const judgeKind = context.routes?.judge;
   if (judgeKind === undefined || judgeKind === "api") return candidates;
   const vendor = planRouteVendors[judgeKind];
+  // Under the opt-in, a candidate of the judge's vendor stays unless the login
+  // offers no model besides the two compared.
+  const sameVendor = context.sameVendorJudge !== undefined;
+  const comparison = judgeComparisons(context, plan, candidates, known);
+  const leftOut = (stepId: string, candidate: ModelCatalogEntry) =>
+    candidate.family === vendor &&
+    (!sameVendor || !hasJudge(judgeCatalog, comparison(stepId, candidate)));
   const dropped = [
     ...new Set(
       candidates.flatMap((assignment) =>
-        assignment.candidates.flatMap(({ id, family }) =>
-          family === vendor ? [id] : [],
+        assignment.candidates.flatMap((candidate) =>
+          leftOut(assignment.stepId, candidate) ? [candidate.id] : [],
         ),
       ),
     ),
@@ -4358,7 +4381,9 @@ function dropJudgeVendorCandidates(
   if (dropped.length === 0) return candidates;
   const kept = candidates.map((assignment) => ({
     ...assignment,
-    candidates: assignment.candidates.filter(({ family }) => family !== vendor),
+    candidates: assignment.candidates.filter(
+      (candidate) => !leftOut(assignment.stepId, candidate),
+    ),
   }));
   const vendors = [
     vendor,
@@ -4366,13 +4391,15 @@ function dropJudgeVendorCandidates(
   ];
   context.reporter.warning(
     "judge_vendor_candidates_dropped",
-    `Candidates ${dropped.slice(0, 5).join(", ")}${dropped.length > 5 ? ` and ${dropped.length - 5} more` : ""} were left out: the judge runs through ${judgeKind} (${vendor}), and it must come from another vendor than the candidate. To keep them, ${lowerFirst(neutralJudgeRemedy(judgeKind, vendors))}`,
+    `Candidates ${dropped.slice(0, 5).join(", ")}${dropped.length > 5 ? ` and ${dropped.length - 5} more` : ""} were left out: the judge runs through ${judgeKind} (${vendor}), and ${sameVendor ? "a judge from the same vendor is never one of the two models compared, and the login offers no other model" : "it must come from another vendor than the candidate"}. To keep them, ${lowerFirst(neutralJudgeRemedy(judgeKind, vendors))}`,
   );
   if (kept.every((assignment) => assignment.candidates.length === 0)) {
     throw new ProtocolError({
       exitCode: 2,
       code: "no_neutral_judge",
-      message: `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, so no candidate can be judged neutrally.`,
+      message: sameVendor
+        ? `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, and the login offers no model besides the candidate and the recorded model, so no candidate can be judged.`
+        : `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, so no candidate can be judged neutrally.`,
       remedy: neutralJudgeRemedy(judgeKind, vendors, [
         "replay the candidates through an api --route whose catalog lists other vendors",
       ]),
@@ -4646,12 +4673,10 @@ function assertNeutralJudges(
   judgeCatalog: readonly ModelCatalogEntry[],
   candidates: readonly StepShortlist[],
   referenceFamilyByStepId: ReadonlyMap<string, string>,
+  comparison: JudgeComparison,
 ): void {
   const vendorless = new Set<string>();
-  const pairs = new Map<
-    string,
-    { readonly candidateFamily: string; readonly referenceFamily: string }
-  >();
+  const pairs = new Map<string, Parameters<typeof pickJudges>[1]>();
   for (const { stepId, candidates: stepCandidates } of candidates) {
     if (stepCandidates.length === 0) continue;
     const step = plan.steps.find((candidate) => candidate.stepId === stepId)!;
@@ -4665,11 +4690,9 @@ function assertNeutralJudges(
     ]) {
       if (!id.includes("/") && family === id) vendorless.add(id);
     }
-    for (const { family: candidateFamily } of stepCandidates) {
-      pairs.set(JSON.stringify([candidateFamily, referenceFamily]), {
-        candidateFamily,
-        referenceFamily,
-      });
+    for (const candidate of stepCandidates) {
+      const options = comparison(stepId, candidate);
+      pairs.set(JSON.stringify(options), options);
     }
   }
   if (vendorless.size > 0) {
@@ -4682,15 +4705,19 @@ function assertNeutralJudges(
         "Use a gateway whose model ids carry their vendor (vendor/model), or grade with your own evaluator (--evaluator).",
     });
   }
-  for (const { candidateFamily, referenceFamily } of pairs.values()) {
+  for (const options of pairs.values()) {
+    const { candidateFamily, referenceFamily, sameVendor } = options;
     try {
-      pickJudges(judgeCatalog, { candidateFamily, referenceFamily });
+      pickJudges(judgeCatalog, options);
     } catch (error) {
       if (!(error instanceof NoNeutralJudgeError)) throw error;
       throw new ProtocolError({
         exitCode: 2,
         code: "no_neutral_judge",
-        message: `No judge is available: the candidates come from ${candidateFamily} and the recorded model from ${referenceFamily}, and the built-in judge must come from another vendor, but the catalog has no priced model from one.`,
+        message:
+          sameVendor === undefined
+            ? `No judge is available: the candidates come from ${candidateFamily} and the recorded model from ${referenceFamily}, and the built-in judge must come from another vendor, but the catalog has no priced model from one.`
+            : `No judge is available for ${sameVendor.candidateModel} against the recorded model ${sameVendor.referenceModel}: a judge from the same vendor is never one of the two models compared, and the login offers no other priced model.`,
         remedy: neutralJudgeRemedy(judgeRoute, [
           candidateFamily,
           referenceFamily,
@@ -4805,6 +4832,7 @@ async function executeReplay(
     plan,
     known,
     selection.shortlists,
+    judgeCatalog,
   );
   await reportShortlistAbstentions(context, plan, candidates);
   assertPricedCandidates(routes.candidates.label, candidates);
@@ -4821,6 +4849,7 @@ async function executeReplay(
     candidates,
     known,
   );
+  const comparison = judgeComparisons(context, plan, candidates, known);
   const storedCandidates = withCurrentPricing(plan, known, candidates);
   let externalEvaluator: EvaluatorProvider | undefined;
   let evaluatorIdentity: string | undefined;
@@ -4840,6 +4869,7 @@ async function executeReplay(
       judgeCatalog,
       candidates,
       referenceFamilyByStepId,
+      comparison,
     );
   }
   const assessmentAbsences = new Map<string, string>();
@@ -4860,11 +4890,8 @@ async function executeReplay(
     runId,
     authorizedTotalUsd: context.maxCostUsd,
   });
-  const groupJudge = (candidateFamily: string, referenceFamily: string) => ({
-    rankedModels: pickJudges(judgeCatalog, {
-      candidateFamily,
-      referenceFamily,
-    }).map((judgeModel) => ({
+  const groupJudge = (options: Parameters<typeof pickJudges>[1]) => ({
+    rankedModels: pickJudges(judgeCatalog, options).map((judgeModel) => ({
       judgeModel,
       supportsStructuredOutput:
         isPlanRouteKind(routes.judge.provider.providerId) ||
@@ -4885,32 +4912,29 @@ async function executeReplay(
     split: "shortlist" | "holdout",
     assignments: typeof candidates,
   ): Promise<void> => {
+    // One judge ranking per group: by candidate and recorded vendor, and by
+    // the two models themselves where a judge from the same vendor grades.
+    const groupOf = (stepId: string, candidate: ModelCatalogEntry) =>
+      externalEvaluator === undefined
+        ? comparison(stepId, candidate)
+        : { candidateFamily: candidate.family };
     const groups = new Map<
       string,
-      { readonly candidateFamily: string; readonly referenceFamily?: string }
+      ReturnType<typeof groupOf> & { readonly referenceFamily?: string }
     >();
     for (const { stepId, candidates } of assignments) {
-      for (const { family: candidateFamily } of candidates) {
-        const group =
-          externalEvaluator === undefined
-            ? {
-                candidateFamily,
-                referenceFamily: referenceFamilyByStepId.get(stepId)!,
-              }
-            : { candidateFamily };
+      for (const candidate of candidates) {
+        const group = groupOf(stepId, candidate);
         groups.set(JSON.stringify(group), group);
       }
     }
-    for (const { candidateFamily, referenceFamily } of groups.values()) {
+    for (const [key, group] of groups) {
       const familyAssignments = assignments.map((assignment) => ({
         ...assignment,
-        candidates:
-          referenceFamily === undefined ||
-          referenceFamilyByStepId.get(assignment.stepId) === referenceFamily
-            ? assignment.candidates.filter(
-                ({ family }) => family === candidateFamily,
-              )
-            : [],
+        candidates: assignment.candidates.filter(
+          (candidate) =>
+            JSON.stringify(groupOf(assignment.stepId, candidate)) === key,
+        ),
       }));
       const stepIds = new Set(
         familyAssignments
@@ -4918,9 +4942,9 @@ async function executeReplay(
           .map(({ stepId }) => stepId),
       );
       const judge =
-        referenceFamily === undefined
+        group.referenceFamily === undefined
           ? undefined
-          : groupJudge(candidateFamily, referenceFamily);
+          : groupJudge(group as Parameters<typeof pickJudges>[1]);
       const result = await replayModeA({
         steps: replaySteps(split),
         cases: plan.cases,
@@ -4990,7 +5014,13 @@ async function executeReplay(
   // model, once per (candidate family, reference family) group as gate
   // judging runs. Families with no such candidate make no call.
   const runPreferences = async (): Promise<void> => {
-    const pricierByFamily = pricierCandidatesByFamily(plan, storedCandidates);
+    const pricierByFamily = withoutSameVendorPreference(
+      context,
+      plan,
+      candidates,
+      referenceFamilyByStepId,
+      pricierCandidatesByFamily(plan, storedCandidates),
+    );
     const groups = new Map<
       string,
       { readonly candidateFamily: string; readonly referenceFamily: string }
@@ -5036,7 +5066,7 @@ async function executeReplay(
         steps: replaySteps("holdout"),
         cases: plan.cases,
         pricier,
-        judge: groupJudge(candidateFamily, referenceFamily),
+        judge: groupJudge({ candidateFamily, referenceFamily }),
         store: context.store,
         budget,
       });
@@ -6872,6 +6902,97 @@ function referenceFamiliesByStep(
         catalog.find(({ id }) => id === modelId)?.family ??
           modelFamily(modelId),
       ];
+    }),
+  );
+}
+
+type JudgeComparison = (
+  stepId: string,
+  candidate: Pick<ModelCatalogEntry, "id" | "family">,
+) => Parameters<typeof pickJudges>[1];
+
+// The judge ranking's input for one comparison. Under the opt-in, a comparison
+// that meets the judge's vendor also names its two models, which the judge is
+// never one of.
+function judgeComparisons(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  candidates: readonly StepShortlist[],
+  catalog: readonly ModelCatalogEntry[],
+): JudgeComparison {
+  const families = referenceFamiliesByStep(plan, candidates, catalog);
+  const resolvedByStepId = new Map(
+    candidates.map(({ stepId, resolvedCurrentModelId }) => [
+      stepId,
+      resolvedCurrentModelId,
+    ]),
+  );
+  const vendor = context.sameVendorJudge;
+  return (stepId, candidate) => {
+    const referenceFamily = families.get(stepId)!;
+    const referenceModel =
+      resolvedByStepId.get(stepId) ??
+      plan.steps.find((step) => step.stepId === stepId)!.currentModel;
+    return {
+      candidateFamily: candidate.family,
+      referenceFamily,
+      ...(vendor !== undefined &&
+      referenceModel !== null &&
+      (candidate.family === vendor || referenceFamily === vendor)
+        ? {
+            sameVendor: {
+              candidateModel: candidate.id,
+              referenceModel,
+            },
+          }
+        : {}),
+    };
+  };
+}
+
+function hasJudge(
+  judgeCatalog: readonly ModelCatalogEntry[],
+  options: Parameters<typeof pickJudges>[1],
+): boolean {
+  try {
+    pickJudges(judgeCatalog, options);
+    return true;
+  } catch (error) {
+    if (error instanceof NoNeutralJudgeError) return false;
+    throw error;
+  }
+}
+
+// The judge's preference is never asked of a judge from the candidate's or
+// the recorded model's vendor.
+function withoutSameVendorPreference(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  candidates: readonly StepShortlist[],
+  referenceFamilyByStepId: ReadonlyMap<string, string>,
+  pricier: Map<string, Set<string>>,
+): Map<string, Set<string>> {
+  const vendor = context.sameVendorJudge;
+  if (vendor === undefined) return pricier;
+  const familyOf = new Map(
+    candidates.flatMap(({ candidates: stepCandidates }) =>
+      stepCandidates.map(({ id, family }) => [id, family] as const),
+    ),
+  );
+  return new Map(
+    [...pricier].map(([familyId, ids]) => {
+      const recordedOnVendor = plan.steps.some(
+        ({ stepId, family }) =>
+          family === familyId && referenceFamilyByStepId.get(stepId) === vendor,
+      );
+      return [
+        familyId,
+        new Set(
+          recordedOnVendor
+            ? []
+            : [...ids].filter((id) => familyOf.get(id) !== vendor),
+        ),
+      ] as const;
     }),
   );
 }
