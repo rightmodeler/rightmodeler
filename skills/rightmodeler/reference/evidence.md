@@ -226,7 +226,9 @@ judge stops it with exit 2 `no_neutral_judge`. When the judge runs through a pla
 `judge_vendor_candidates_dropped` warning. With `--allow-same-vendor-judge` and the judge on a
 login, those candidates stay and a recorded model from the judge's vendor does not stop the
 run: the judge is ranked among the login's other models and is never the candidate's own model
-nor the recorded model (the same vendor and the same last segment of the id). Its grades carry
+nor the recorded model, under any spelling of their ids: a model of the same vendor counts as
+one of them when its name matches the way catalogs match names (ignoring case, a dated snapshot
+suffix, and dots for dashes). Its grades carry
 `sameVendorJudge` in the assessment's `artifactRef`, and the warning `same_vendor_judge` names
 what it grades. When the catalog publishes no prices, price at least
 one third-family model with `--pricing-file` or `--catalog-reference`.

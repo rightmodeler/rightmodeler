@@ -5,7 +5,12 @@ import { join } from "node:path";
 import { FsStore } from "@rightmodeler/core";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { runPipeline, type PipelineOptions } from "./pipeline.js";
+import {
+  leftOutByRoute,
+  runPipeline,
+  type FamilyPlan,
+  type PipelineOptions,
+} from "./pipeline.js";
 import { Reporter } from "./protocol.js";
 import { readSetupState } from "./state.js";
 import {
@@ -77,5 +82,51 @@ describe("evidence identity with a judge from the same vendor (S2)", () => {
     expect(claudeOptIn).toEqual(optIn);
     // The option is ignored where it does not apply (the CLI refuses it).
     expect(await planned({ allowSameVendorJudge: true })).toEqual(api);
+  });
+
+  it("writes the candidates' login-route counts on every family when both roles use one login under the option, as without it", async () => {
+    const { root, repo } = await lookupTableFixtureCopy(
+      "same-vendor-same-login",
+    );
+    const traces = await lookupTableCases(root);
+    const storeRoot = join(repo, ".rightmodeler");
+    const counts = async (allowSameVendorJudge: boolean) => {
+      await runPipeline({
+        repo,
+        traces,
+        through: "shortlist",
+        route: "codex-login",
+        judgeRoute: "codex-login",
+        ...(allowSameVendorJudge ? { allowSameVendorJudge } : {}),
+        reporter: new Reporter("json", {
+          stdout: () => undefined,
+          stderr: () => undefined,
+        }),
+      });
+      const { familyPlans } = (await readStageArtifact(
+        storeRoot,
+        "shortlist",
+      )) as { familyPlans: FamilyPlan[] };
+      return familyPlans.map(
+        ({ familyId, extrasLeftOutByRoute, multiTurnLeftOutByRoute }) => ({
+          familyId,
+          extrasLeftOutByRoute,
+          multiTurnLeftOutByRoute,
+        }),
+      );
+    };
+    const off = await counts(false);
+    const on = await counts(true);
+    expect(on).toEqual(off);
+    expect(on.length).toBeGreaterThan(1);
+    for (const family of on) {
+      expect(typeof family.extrasLeftOutByRoute, family.familyId).toBe(
+        "number",
+      );
+      expect(typeof family.multiTurnLeftOutByRoute, family.familyId).toBe(
+        "number",
+      );
+    }
+    expect(leftOutByRoute(on)!.extras).toBeGreaterThan(0);
   });
 });
