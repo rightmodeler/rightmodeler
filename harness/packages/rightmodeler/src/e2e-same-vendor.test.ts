@@ -112,11 +112,16 @@ describe("built CLI with a judge from the same vendor", () => {
             "preference",
         ),
       ).toEqual([]);
-      expect(
-        ledger.assessments.filter(
-          ({ metricName }) => metricName === "replacement-quality",
-        ).length,
-      ).toBeGreaterThan(0);
+      // Every grade the judge gave carries the marker, naming the candidate.
+      const graded = ledger.assessments.filter(
+        ({ artifactRef }) =>
+          (artifactRef as Record<string, unknown>).judgeProvider ===
+          "claude-login",
+      );
+      expect(graded.length).toBeGreaterThan(0);
+      for (const { artifactRef } of graded) {
+        expect(artifactRef).toMatchObject({ sameVendorJudge: ["candidate"] });
+      }
     } finally {
       await stub.close();
     }

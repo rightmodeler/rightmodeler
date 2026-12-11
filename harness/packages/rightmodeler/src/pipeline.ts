@@ -2541,14 +2541,23 @@ function loadMatchers(path: string): readonly DeclarativeMatcher[] {
   return compilation.matchers;
 }
 
+// A run that allows a judge from the same vendor keeps its evidence apart: the
+// key is written only then, so every other run's ids stay as they were.
 function evaluatorPlan(context: PipelineContext): JsonValue {
+  const sameVendor: Record<string, JsonValue> =
+    context.sameVendorJudge === undefined ? {} : { allowSameVendorJudge: true };
   return context.evaluator === undefined
-    ? { evaluatorKind: "judge", gateMetric: "replacement-quality" }
+    ? {
+        evaluatorKind: "judge",
+        gateMetric: "replacement-quality",
+        ...sameVendor,
+      }
     : {
         evaluatorKind: context.evaluator.provider,
         scorers: [...context.evaluator.scorers],
         gateMetric: context.evaluator.gateMetric,
         gateThreshold: context.evaluator.gateThreshold ?? null,
+        ...sameVendor,
       };
 }
 
@@ -4892,6 +4901,10 @@ async function executeReplay(
   });
   const groupJudge = (options: Parameters<typeof pickJudges>[1]) => ({
     rankedModels: pickJudges(judgeCatalog, options).map((judgeModel) => ({
+      ...sameVendorSides(
+        options,
+        judgeCatalog.find(({ id }) => id === judgeModel)!.family,
+      ),
       judgeModel,
       supportsStructuredOutput:
         isPlanRouteKind(routes.judge.provider.providerId) ||
@@ -6948,6 +6961,20 @@ function judgeComparisons(
         : {}),
     };
   };
+}
+
+// The sides of a comparison the judge shares a vendor with, for the marker on
+// its grades. Only a comparison named under the opt-in can have any.
+function sameVendorSides(
+  options: Parameters<typeof pickJudges>[1],
+  judgeFamily: string,
+): { sameVendorJudge?: ("candidate" | "recorded")[] } {
+  if (options.sameVendor === undefined) return {};
+  const sides = [
+    ...(options.candidateFamily === judgeFamily ? ["candidate" as const] : []),
+    ...(options.referenceFamily === judgeFamily ? ["recorded" as const] : []),
+  ];
+  return sides.length === 0 ? {} : { sameVendorJudge: sides };
 }
 
 function hasJudge(
