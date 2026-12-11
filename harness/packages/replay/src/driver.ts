@@ -91,6 +91,9 @@ export interface ReplayModeAInput {
       supportsStructuredOutput: boolean;
       pricing: ModelPricing;
       maxOutputTokens: number;
+      // The sides of the comparison this judge shares a vendor with, allowed
+      // by the user; absent for a judge from another vendor.
+      sameVendorJudge?: readonly ("candidate" | "recorded")[];
     }[];
     warning?: (code: string, message: string) => void;
     providerId?: string;
@@ -836,9 +839,21 @@ export async function replayModeA(
           judgeModel: judged.judgeModel,
           judgeProvider: judgeProviderId,
           orderConsistent: judged.orderConsistent,
+          ...sameVendorMarker(judged.judgeModel),
         },
       }),
     );
+  }
+
+  // Written only when the judge shares a vendor with the candidate or the
+  // recorded model, so every other grade keeps its shape.
+  function sameVendorMarker(judgeModel: string) {
+    const sides = judges.find(
+      (judge) => judge.judgeModel === judgeModel,
+    )?.sameVendorJudge;
+    return sides === undefined || sides.length === 0
+      ? {}
+      : { sameVendorJudge: [...sides] };
   }
 
   // Invalid output fails without a judge call, so it writes no judge spend.

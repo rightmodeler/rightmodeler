@@ -269,7 +269,10 @@ key lists only that vendor's models, so a run on it alone stops with
 `no_neutral_judge` unless the judge runs through the other vendor's CLI you are
 signed in to (`--judge codex`, `--judge claude-code` or `--judge-route`, see
 `rightmodeler docs model-routes`) or your own
-evaluator grades the replays. Bare ids from any other host name no vendor, and
+evaluator grades the replays. With the judge on a login,
+`--allow-same-vendor-judge` lets it grade candidates and recorded models from its
+own vendor: it is never one of the two models compared, and its grades are kept
+apart from other evidence and labelled in the report. Bare ids from any other host name no vendor, and
 a run on them stops with `judge_family_unknown`; use a gateway whose ids carry
 their vendor (`vendor/model`), or `--evaluator`.
 

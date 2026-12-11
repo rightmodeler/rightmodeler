@@ -19,6 +19,8 @@ import {
 } from "@rightmodeler/core";
 import type { FamilyVerdict, GateResult } from "@rightmodeler/kernel";
 
+import { sameVendorGrading } from "../protocol.js";
+
 import { renderCodeContext, type CodeContext } from "../code-graph/index.js";
 import type {
   CapturedConventions,
@@ -86,6 +88,8 @@ export interface ApplyVerdict {
     readonly winnerLatencyP50Ms: number | null;
   };
   readonly planRoute?: string;
+  // Present only when a judge from the same vendor graded the winner.
+  readonly sameVendorJudge?: readonly ("candidate" | "recorded")[];
   readonly listPrices: ApplyListPrices;
 }
 
@@ -234,6 +238,7 @@ export type ApplyResult =
       readonly reviewers: readonly string[];
       readonly teamReviewers: readonly string[];
       readonly reportOnlyFamilies: readonly string[];
+      readonly sameVendorJudgeFamilies?: readonly string[];
     }
   | {
       readonly status: "existing" | "applied";
@@ -244,6 +249,7 @@ export type ApplyResult =
       readonly reviewers: readonly string[];
       readonly teamReviewers: readonly string[];
       readonly reportOnlyFamilies: readonly string[];
+      readonly sameVendorJudgeFamilies?: readonly string[];
     };
 
 interface ReviewerSet {
@@ -492,6 +498,13 @@ function evidenceBody(
     ]
       .sort()
       .map((planRoute) => planRouteLabels[planRoute]),
+    ...verdicts.flatMap(({ verdict, sameVendorJudge }) =>
+      sameVendorJudge === undefined
+        ? []
+        : [
+            `${verdict.familyId}: ${sameVendorGrading(sameVendorJudge)}, allowed with \`--allow-same-vendor-judge\`. That judge is never one of the two models compared. Run \`rightmodeler docs model-routes\` for details.`,
+          ],
+    ),
     "",
   ].join("\n");
   const template = conventions.prTemplate?.trimEnd();
@@ -1007,6 +1020,14 @@ export async function applySwaps({
     );
   }
   const reportOnlyFamilies = reportOnly.map(({ verdict }) => verdict.familyId);
+  // Every result that is not a refusal names the families a judge from the
+  // same vendor graded, so the label is never lost.
+  const sameVendorJudgeFamilies = selected.flatMap(
+    ({ verdict, sameVendorJudge }) =>
+      sameVendorJudge === undefined ? [] : [verdict.familyId],
+  );
+  const sameVendorResult =
+    sameVendorJudgeFamilies.length === 0 ? {} : { sameVendorJudgeFamilies };
   if (selected.length === 0) {
     return refusal(
       "no_confirmed_recommendation",
@@ -1101,6 +1122,7 @@ export async function applySwaps({
       title: existing.title ?? title,
       ...requestedReviewers,
       reportOnlyFamilies,
+      ...sameVendorResult,
     };
   }
 
@@ -1244,6 +1266,7 @@ export async function applySwaps({
       reviewers: reviewerSet.reviewers,
       teamReviewers: reviewerSet.teamReviewers,
       reportOnlyFamilies,
+      ...sameVendorResult,
     };
   }
 
@@ -1470,5 +1493,6 @@ export async function applySwaps({
     title,
     ...requestedReviewers,
     reportOnlyFamilies,
+    ...sameVendorResult,
   };
 }

@@ -1554,6 +1554,30 @@ describe("applySwaps", () => {
     expect(requests()).toHaveLength(2);
   });
 
+  // The run-spec digest names the repository, revision, swap set and corpus
+  // only, so the same swap graded by a judge from the same vendor meets the
+  // pull request opened from other evidence, and the reverse.
+  it("treats the same swap with and without the same-vendor label as one pull request", async () => {
+    for (const labelled of [false, true]) {
+      const harness = await createHarness();
+      const input = applyVerdict(harness);
+      const label = { sameVendorJudge: ["candidate"] as const };
+      const first = requireApplied(
+        await runApply(harness, [labelled ? input : { ...input, ...label }]),
+      );
+      const second = await runApply(harness, [
+        labelled ? { ...input, ...label } : input,
+      ]);
+      expect(second).toMatchObject({
+        status: "existing",
+        prNumber: first.prNumber,
+        runSpecDigest: first.runSpecDigest,
+      });
+      expect(Object.hasOwn(second, "sameVendorJudgeFamilies")).toBe(labelled);
+      expect(Object.hasOwn(first, "sameVendorJudgeFamilies")).toBe(!labelled);
+    }
+  });
+
   it("refuses a directly reapplied swap after its pull request was rejected", async () => {
     const harness = await createHarness();
     const input = applyVerdict(harness);
