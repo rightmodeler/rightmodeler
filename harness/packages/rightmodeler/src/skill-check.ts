@@ -26,7 +26,8 @@ const pythonEngineFiles = [
   "scripts/orchestrate.py",
   "scripts/run_pipeline.py",
 ];
-const reinstall = "npx skills add rightmodeler/rightmodeler --skill rightmodeler";
+const reinstall =
+  "npx skills add rightmodeler/rightmodeler --skill rightmodeler";
 
 const unquote = (value: string): string =>
   /^(["']).*\1$/u.test(value) ? value.slice(1, -1) : value;
