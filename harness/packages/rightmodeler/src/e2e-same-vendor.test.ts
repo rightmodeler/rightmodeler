@@ -96,7 +96,38 @@ describe("built CLI with a judge from the same vendor", () => {
     const stub = await startRenamedCatalogStub({
       "acme/max-1": "anthropic/max-1",
     });
+    const estimate = async (candidate: string) => {
+      const estimated = await runCli(
+        [
+          "estimate",
+          "--traces",
+          traces,
+          "--judge",
+          "claude-code",
+          "--allow-same-vendor-judge",
+          "--base-url",
+          `http://127.0.0.1:${stub.port}/v1`,
+          "--api-key-env",
+          apiKeyEnv,
+          "--candidate",
+          candidate,
+          "--catalog-reference",
+          planPrices,
+          "--output",
+          "json",
+          "--repo",
+          repo,
+        ],
+        { env: planEnv(root, "same-vendor-preference-estimate") },
+      );
+      expect(estimated.code, estimated.stderr).toBe(0);
+      return (JSON.parse(estimated.stdout) as { preferenceCalls?: number })
+        .preferenceCalls;
+    };
     try {
+      // zeta/judge-1 costs more too, and its judge is from another vendor.
+      expect(await estimate("zeta/judge-1")).toBeGreaterThan(0);
+      expect(await estimate("anthropic/max-1")).toBeUndefined();
       const result = await runCli(
         [
           "init",
@@ -150,12 +181,12 @@ describe("built CLI with a judge from the same vendor", () => {
     } finally {
       await stub.close();
     }
-  }, 180_000);
+  });
 
   // S7 (i), and S6 at the end-to-end level: a store with one family recorded
   // on the judge's vendor and one recorded on another vendor.
-  it("stops an app recorded on the judge's vendor naming the opt-in, and with it labels exactly the family the same vendor graded (S7 i, S6)", async () => {
-    const { root, repo } = await lookupTableFixtureCopy("same-vendor-recorded");
+  async function recordedStore(label: string) {
+    const { root, repo } = await lookupTableFixtureCopy(label);
     const modelsPath = join(repo, "src", "lib", "models.ts");
     await writeFile(
       modelsPath,
@@ -166,10 +197,17 @@ describe("built CLI with a judge from the same vendor", () => {
     await execFileAsync("git", ["-C", repo, "commit", "-qam", "Vendors"]);
     const dir = await lookupTableCases(root, ["router", "enrich-summary"]);
     const casesPath = join(dir, "lookup-table-app.jsonl");
+    const kept = new Map<string, number>();
     await writeFile(
       casesPath,
       (await readFile(casesPath, "utf8"))
         .split("\n")
+        // Sixty cases a family keep the run short.
+        .filter((line) => {
+          const name = line.slice(0, 30);
+          kept.set(name, (kept.get(name) ?? 0) + 1);
+          return line === "" || kept.get(name)! <= 60;
+        })
         .map((line) =>
           line.replace(
             '"model":"acme/large-1"',
@@ -203,6 +241,13 @@ describe("built CLI with a judge from the same vendor", () => {
       "--repo",
       repo,
     ];
+    return { root, repo, stub, args };
+  }
+  const recordedWarning =
+    "The judge runs through codex-login (openai) and, with --allow-same-vendor-judge, grades candidates from openai (openai/large-1) and families recorded on openai (router). These grades come from a judge from the same vendor, never one of the two models compared; they are kept apart from other evidence and labelled in the report, and the judge's preference on candidates that cost more is not asked of it.";
+
+  it("estimate stops an app recorded on the judge's vendor naming the opt-in, and with it warns what the judge from the same vendor grades (S7 i)", async () => {
+    const { root, stub, args } = await recordedStore("same-vendor-estimate");
     try {
       const stopped = await runCli(args("estimate"), {
         env: await codexEnv(root, "recorded-off"),
@@ -220,19 +265,26 @@ describe("built CLI with a judge from the same vendor", () => {
         { env: await codexEnv(root, "recorded-estimate") },
       );
       expect(estimated.code, estimated.stderr).toBe(0);
-      const warning =
-        "The judge runs through codex-login (openai) and, with --allow-same-vendor-judge, grades candidates from openai (openai/large-1) and families recorded on openai (router). These grades come from a judge from the same vendor, never one of the two models compared; they are kept apart from other evidence and labelled in the report, and the judge's preference on candidates that cost more is not asked of it.";
       expect(warningMessages(estimated.stderr, "same_vendor_judge")).toEqual([
-        warning,
+        recordedWarning,
       ]);
+    } finally {
+      await stub.close();
+    }
+  });
 
+  it("init with the opt-in labels exactly the family the same vendor graded (S7 i, S6)", async () => {
+    const { root, repo, stub, args } = await recordedStore(
+      "same-vendor-recorded",
+    );
+    try {
       const initialized = await runCli(
         args("init", ["--allow-same-vendor-judge"]),
         { env: await codexEnv(root, "recorded-on") },
       );
       expect([0, 1], initialized.stderr).toContain(initialized.code);
       expect(warningMessages(initialized.stderr, "same_vendor_judge")).toEqual([
-        warning,
+        recordedWarning,
       ]);
       const families = (
         JSON.parse(initialized.stdout) as {
@@ -300,7 +352,7 @@ describe("built CLI with a judge from the same vendor", () => {
     } finally {
       await stub.close();
     }
-  }, 240_000);
+  });
 
   // S7 (ii): commands without judge options read the opt-in run's evidence
   // and keep its label.
@@ -452,7 +504,7 @@ describe("built CLI with a judge from the same vendor", () => {
       await github.close();
       await stub.close();
     }
-  }, 240_000);
+  });
 
   // S7 (iii): the opt-in after a default run, and the reverse. Each run reads
   // only its own evidence: the first switch asks everything again, and
@@ -524,5 +576,5 @@ describe("built CLI with a judge from the same vendor", () => {
     } finally {
       await stub.close();
     }
-  }, 240_000);
+  });
 });

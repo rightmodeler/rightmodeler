@@ -7144,10 +7144,20 @@ function sameVendorSides(
   return sides.length === 0 ? {} : { sameVendorJudge: sides };
 }
 
+// Whether a judge from the same vendor could grade a comparison that names its
+// two models. A comparison without both names, or with a vendor that is not
+// known, has none here: the checks after this one decide it as before.
 function hasJudge(
   judgeCatalog: readonly ModelCatalogEntry[],
   options: Parameters<typeof pickJudges>[1],
 ): boolean {
+  if (
+    options.sameVendor === undefined ||
+    options.candidateFamily === "unknown" ||
+    options.referenceFamily === "unknown"
+  ) {
+    return false;
+  }
   try {
     pickJudges(judgeCatalog, options);
     return true;

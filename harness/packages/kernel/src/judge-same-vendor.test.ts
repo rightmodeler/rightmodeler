@@ -94,4 +94,46 @@ describe("pickJudges with a judge from the same vendor allowed (exhaustive, S1)"
       }),
     ).not.toContain("openai/gpt-a");
   });
+
+  it("treats a dated snapshot, a bare id and dashes for dots as the same model, on either side", () => {
+    const catalog = [
+      {
+        id: "anthropic/claude-haiku-4.5",
+        family: "anthropic",
+        contextLength: 200_000,
+        pricing: { input: 0.000_001, output: 0.000_005 },
+        supportsTools: false,
+        supportsStructuredOutput: false,
+        releasedAt: 2,
+      },
+      {
+        id: "anthropic/claude-sonnet-5",
+        family: "anthropic",
+        contextLength: 200_000,
+        pricing: { input: 0.000_002, output: 0.000_01 },
+        supportsTools: false,
+        supportsStructuredOutput: false,
+        releasedAt: 1,
+      },
+    ];
+    for (const spelled of [
+      "claude-haiku-4-5-20251001",
+      "anthropic/Claude-Haiku-4-5",
+      "gateway/anthropic/claude-haiku-4.5",
+    ]) {
+      for (const [candidateModel, referenceModel] of [
+        [spelled, "acme/large-1"],
+        ["acme/small-1", spelled],
+      ] as const) {
+        expect(
+          pickJudges(catalog, {
+            candidateFamily: candidateModel === spelled ? "anthropic" : "acme",
+            referenceFamily: referenceModel === spelled ? "anthropic" : "acme",
+            sameVendor: { candidateModel, referenceModel },
+          }),
+          `${candidateModel} vs ${referenceModel}`,
+        ).toEqual(["anthropic/claude-sonnet-5"]);
+      }
+    }
+  });
 });

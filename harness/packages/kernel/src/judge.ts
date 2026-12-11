@@ -1,4 +1,5 @@
 import {
+  canonicalModelName,
   withoutFastTiers,
   type Assessment,
   type ModelCatalogEntry,
@@ -196,7 +197,8 @@ export function pickJudges(
 }
 
 // The same model under another route's id: the same vendor and the same last
-// segment of the id.
+// segment of the id, compared the way catalogs match names (case, a dated
+// snapshot suffix, dots for dashes).
 function isModel(
   model: ModelCatalogEntry,
   family: string,
@@ -204,7 +206,7 @@ function isModel(
 ): boolean {
   return (
     model.family === family &&
-    model.id.split("/").at(-1) === modelId.split("/").at(-1)
+    canonicalModelName(model.id) === canonicalModelName(modelId)
   );
 }
 
