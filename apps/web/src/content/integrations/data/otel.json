@@ -67,6 +67,10 @@
       "source": "gen_ai.system_instructions"
     },
     {
+      "field": "tool definitions",
+      "source": "gen_ai.tool.definitions"
+    },
+    {
       "field": "token usage",
       "source": "gen_ai.usage.input/output_tokens"
     },
@@ -97,7 +101,7 @@
   "limits": [
     "It reads OTLP span files on disk, JSON or JSONL. It does not connect to your collector, subscribe to a live OTLP endpoint, or scrape your tracing backend.",
     "Replay needs real payloads. Many GenAI instrumentations leave message-content capture off by default, and a span without gen_ai.input.messages or gen_ai.output.messages is dropped with a recorded reason rather than replayed.",
-    "Replay sends recorded text conversations: cases whose input messages carry tool calls or non-text parts are left out of the replay sample today, and the recorded_messages_not_replayable warning says how many.",
+    "Replay sends each recorded step on its own, with the tool definitions its span records in gen_ai.tool.definitions, and no tool is run. A case whose spans do not record what its call site needs (tool definitions, a tool choice or a response schema) is left out with a family_cases_left_out warning that names what was missing. A case with non-text parts, with tool calls or tool results and no tool definitions or response schema to send them with, or with tool calls and tool results that cannot be paired, is left out too, and the recorded_messages_not_replayable warning says how many.",
     "A trajectory of several spans has to carry a start time on every span, or those spans are dropped: without one the order of a multi-step trajectory cannot be recovered, and a guessed order would change what the judge sees.",
     "OTel spans usually carry no cost, so historical spend is not derived from them. Candidate calls are priced from what your replay endpoint reports, and marked as an estimate when the provider returns none.",
     "Evidence minimums are per evaluator kind: at least 10 assessed executions, at least two distinct step IDs, and at least five distinct trajectories. Below any of those the family abstains with a named reason instead of recommending.",
@@ -122,7 +126,7 @@
     },
     {
       "q": "Does my span data leave my machine?",
-      "a": "Only during the run: step inputs go to candidate models, and recorded outputs go to the judge, through the endpoint you configured, under your own key, the same shape of call your service already makes to a provider. For a candidate that costs more than the current model, the recorded request also goes to the judge, which is asked which answer it prefers for the request. An external evaluator, if you name one, receives what it scores. There is no rightmodeler server and no account; the span files stay on disk."
+      "a": "Only during the run: step inputs go to candidate models, and recorded outputs go to the judge, through the endpoint you configured, under your own key, the same shape of call your service already makes to a provider, or through the claude or codex CLI you are signed in to, where Anthropic or OpenAI handles them under your plan account's data settings. For a candidate that costs more than the current model, the recorded request also goes to the judge, which is asked which answer it prefers for the request. For a step that offers tools, the candidate model receives the recorded tool definitions and the earlier tool calls and tool results of that conversation. The judge receives the two answers and the tool definitions. An external evaluator, if you name one, receives what it scores. There is no rightmodeler server and no account; the span files stay on disk."
     },
     {
       "q": "Will it always find savings?",
