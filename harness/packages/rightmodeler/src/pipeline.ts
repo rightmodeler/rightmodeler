@@ -402,10 +402,10 @@ const familyPlanSchema = z.strictObject({
   leftOutCases: z.number().int().positive().optional(),
   // Of leftOutCases, the tool and JSON cases the candidates' login route cannot
   // send. The judge's route never leaves a case out.
-  extrasLeftOutByRoute: z.number().int().positive().optional(),
+  extrasLeftOutByRoute: z.number().int().nonnegative().optional(),
   // Of leftOutCases, the cases with more than one turn, which the candidates'
   // login route sends as one user turn.
-  multiTurnLeftOutByRoute: z.number().int().positive().optional(),
+  multiTurnLeftOutByRoute: z.number().int().nonnegative().optional(),
 });
 const replayPlanSchema = z.strictObject({
   top: z.number().int().positive(),
@@ -3543,8 +3543,15 @@ async function planFamilies(
             ? { binding: familyBinding(family, "trace_key") }
             : {}),
         ...(leftOutCases > 0 ? { leftOutCases } : {}),
-        ...(routeExtras > 0 ? { extrasLeftOutByRoute: routeExtras } : {}),
-        ...(multiTurn > 0 ? { multiTurnLeftOutByRoute: multiTurn } : {}),
+        // Written for every family when the candidates replay through a
+        // login, zero included, so a report can tell this plan from one an
+        // earlier version wrote.
+        ...(candidateRoute === undefined
+          ? {}
+          : {
+              extrasLeftOutByRoute: routeExtras,
+              multiTurnLeftOutByRoute: multiTurn,
+            }),
       },
       caseSteps: placement.caseSteps,
       requests: new Map(
@@ -7504,10 +7511,9 @@ interface ReportData {
   // Present only when some family has tool or JSON cases with held-out
   // answers, so a report without them is unchanged.
   toolSteps?: ToolStepRow[];
-  // Present only when the candidates' login route left cases out: tool or
-  // JSON cases, and cases with more than one turn.
-  extrasLeftOutByRoute?: number;
-  multiTurnLeftOutByRoute?: number;
+  // Present only when the plan counted what the candidates' login route left
+  // out: tool or JSON cases, and cases with more than one turn.
+  leftOutByRoute?: { extras: number; multiTurn: number };
 }
 
 interface ToolStepRow {
@@ -7986,15 +7992,7 @@ async function buildReport(
     context.release.gate.passFraction,
   );
   const toolSteps = toolStepRows(plan, aggregationFacts);
-  const extrasLeftOutByRoute = plan.familyPlans.reduce(
-    (total, { extrasLeftOutByRoute }) => total + (extrasLeftOutByRoute ?? 0),
-    0,
-  );
-  const multiTurnLeftOutByRoute = plan.familyPlans.reduce(
-    (total, { multiTurnLeftOutByRoute }) =>
-      total + (multiTurnLeftOutByRoute ?? 0),
-    0,
-  );
+  const routeLeftOut = leftOutByRoute(plan.familyPlans);
   return {
     verdicts,
     families: decisionOutput.families,
@@ -8060,8 +8058,7 @@ async function buildReport(
     ...(callerKeyed.length === 0 ? {} : { callerKeySites: callerKeyed }),
     ...(candidates === undefined ? {} : { candidates }),
     ...(toolSteps.length === 0 ? {} : { toolSteps }),
-    ...(extrasLeftOutByRoute === 0 ? {} : { extrasLeftOutByRoute }),
-    ...(multiTurnLeftOutByRoute === 0 ? {} : { multiTurnLeftOutByRoute }),
+    ...(routeLeftOut === undefined ? {} : { leftOutByRoute: routeLeftOut }),
   };
 }
 
@@ -8279,10 +8276,7 @@ function renderReport(report: ReportData): string {
     "",
     ...(report.spend.routes === undefined
       ? []
-      : modelRoutesSection(report.spend.routes, {
-          multiTurn: report.multiTurnLeftOutByRoute,
-          extras: report.extrasLeftOutByRoute,
-        })),
+      : modelRoutesSection(report.spend.routes, report.leftOutByRoute)),
     "## Stratum weights (corpus_only)",
     "",
     "| Family | Corpus share | Traffic share |",
@@ -8584,11 +8578,50 @@ function preferenceCases(readout: PreferenceReadout | undefined): string {
     .join("; ");
 }
 
+// What the candidates' login route left out, or undefined for a plan an earlier
+// version wrote: this version writes both counts on every family plan, zero
+// included, whenever the candidates replay through a login route, and never
+// otherwise.
+export function leftOutByRoute(
+  familyPlans: readonly Pick<
+    FamilyPlan,
+    "extrasLeftOutByRoute" | "multiTurnLeftOutByRoute"
+  >[],
+): { extras: number; multiTurn: number } | undefined {
+  const counted = familyPlans.filter(
+    ({ extrasLeftOutByRoute, multiTurnLeftOutByRoute }) =>
+      extrasLeftOutByRoute !== undefined ||
+      multiTurnLeftOutByRoute !== undefined,
+  );
+  if (counted.length === 0) return undefined;
+  return {
+    extras: counted.reduce(
+      (total, { extrasLeftOutByRoute }) => total + (extrasLeftOutByRoute ?? 0),
+      0,
+    ),
+    multiTurn: counted.reduce(
+      (total, { multiTurnLeftOutByRoute }) =>
+        total + (multiTurnLeftOutByRoute ?? 0),
+      0,
+    ),
+  };
+}
+
 export function modelRoutesSection(
   routes: NonNullable<ReportData["spend"]["routes"]>,
-  leftOutByRoute: { multiTurn?: number; extras?: number },
+  counted: { extras: number; multiTurn: number } | undefined,
 ): string[] {
-  const { multiTurn, extras } = leftOutByRoute;
+  // A plan an earlier version wrote has no counts: with login candidates the
+  // report keeps that version's sentence, and with only the judge on a login
+  // it says nothing about left-out cases, because none were left out.
+  const earlierLoginCandidates =
+    counted === undefined &&
+    routes.some(
+      ({ actor, provider }) =>
+        actor === "replay-driver" && isPlanRouteKind(provider),
+    );
+  const multiTurn = counted?.multiTurn ?? 0;
+  const extras = counted?.extras ?? 0;
   const cost = (plan: boolean) =>
     routes
       .filter(({ provider }) => isPlanRouteKind(provider) === plan)
@@ -8605,7 +8638,7 @@ export function modelRoutesSection(
         `| ${actor === "replay-driver" ? "candidates" : actor} | ${provider === "configured-provider" ? "api" : provider} | ${events} | ${costUsd.toFixed(8)}${isPlanRouteKind(provider) ? " (list-price equivalent)" : ""} |`,
     ),
     "",
-    `Calls through a plan route were measured through a coding CLI, not the API your application calls: the CLI adds its own instructions to each call and cannot set temperature or an output limit.${multiTurn === undefined ? "" : ` ${multiTurn === 1 ? "1 recorded case with more than one turn was" : `${multiTurn} recorded cases with more than one turn were`} left out because the candidates replay through a login route, which sends one user turn.`}${extras === undefined ? "" : ` ${extras === 1 ? "1 recorded case that needs tools or a response schema was" : `${extras} recorded cases that need tools or a response schema were`} left out because the candidates replay through a login route, which sends neither.`}${routes.some(({ provider }) => provider === "claude-login") ? " Their latency is the API time the CLI reports." : ""} Run \`rightmodeler docs model-routes\` for details.`,
+    `Calls through a plan route were measured through a coding CLI, not the API your application calls: the CLI adds its own instructions to each call and cannot set temperature or an output limit${earlierLoginCandidates ? ", and recorded cases with more than one turn were left out" : ""}.${multiTurn === 0 ? "" : ` ${multiTurn === 1 ? "1 recorded case with more than one turn was" : `${multiTurn} recorded cases with more than one turn were`} left out because the candidates replay through a login route, which sends one user turn.`}${extras === 0 ? "" : ` ${extras === 1 ? "1 recorded case that needs tools or a response schema was" : `${extras} recorded cases that need tools or a response schema were`} left out because the candidates replay through a login route, which sends neither.`}${routes.some(({ provider }) => provider === "claude-login") ? " Their latency is the API time the CLI reports." : ""} Run \`rightmodeler docs model-routes\` for details.`,
     "",
     ...(routes.some(({ provider }) => provider === "codex-login")
       ? [

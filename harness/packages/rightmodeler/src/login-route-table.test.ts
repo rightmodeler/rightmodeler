@@ -7,6 +7,7 @@ import type { SpendEvent } from "@rightmodeler/core";
 import { afterAll, describe, expect, it } from "vitest";
 
 import {
+  leftOutByRoute,
   modelRoutesSection,
   runPipeline,
   spendSummary,
@@ -136,10 +137,7 @@ function section(
   const { routes } = spendSummary(events);
   return routes === undefined
     ? undefined
-    : modelRoutesSection(routes, {
-        multiTurn: familyPlan.multiTurnLeftOutByRoute,
-        extras: familyPlan.extrasLeftOutByRoute,
-      }).join("\n");
+    : modelRoutesSection(routes, leftOutByRoute([familyPlan])).join("\n");
 }
 
 describe("login routes leave cases out only for the candidates (exhaustive)", () => {
@@ -187,7 +185,10 @@ describe("login routes leave cases out only for the candidates (exhaustive)", ()
               `${general} ${count} recorded cases that need tools or a response schema were left out because the candidates replay through a login route, which sends neither.`,
             );
           } else {
-            expect(familyPlan.extrasLeftOutByRoute, cell).toBeUndefined();
+            // A login candidate route writes the count, zero included.
+            expect(familyPlan.extrasLeftOutByRoute, cell).toBe(
+              login ? 0 : undefined,
+            );
             if (kind === "tools" || kind === "json") {
               expect(extras, cell).toBeGreaterThan(0);
             }
@@ -209,7 +210,9 @@ describe("login routes leave cases out only for the candidates (exhaustive)", ()
               `${general} ${multiTurnCases} recorded cases with more than one turn were left out because the candidates replay through a login route, which sends one user turn.`,
             );
           } else {
-            expect(familyPlan.multiTurnLeftOutByRoute, cell).toBeUndefined();
+            expect(familyPlan.multiTurnLeftOutByRoute, cell).toBe(
+              login ? 0 : undefined,
+            );
             expect(text ?? "", cell).not.toContain("more than one turn");
           }
           if (!login || kind === "text") {
