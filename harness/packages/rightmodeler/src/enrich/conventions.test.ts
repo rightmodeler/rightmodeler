@@ -187,7 +187,7 @@ describe("captureConventions", () => {
 
   it("does not treat a bare non-markdown @mention as an include", async () => {
     const repoDir = await temporaryRepository();
-    await writeFile(join(repoDir, "AGENTS.md"), "@elm-os/platform\n");
+    await writeFile(join(repoDir, "AGENTS.md"), "@acme/platform\n");
 
     const conventions = await captureConventions({ repoDir });
 

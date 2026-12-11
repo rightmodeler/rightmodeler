@@ -120,7 +120,7 @@ function lifecycleEvent(
   return {
     eventId,
     prNumber: 7,
-    repo: "elm-os/rightmodeler",
+    repo: "rightmodeler/rightmodeler",
     familyIds: ["summarize"],
     kind,
     evidence: {

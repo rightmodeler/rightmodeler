@@ -70,8 +70,8 @@ describe("resolveOwners", () => {
       join(repoDir, ".github", "CODEOWNERS"),
       [
         "* @fallback",
-        "/src/** @elm-os/platform platform@example.com",
-        "/src/private/* @private-owner @elm-os/private",
+        "/src/** @acme/platform platform@example.com",
+        "/src/private/* @private-owner @acme/private",
       ].join("\n"),
     );
     await writeFile(join(repoDir, "CODEOWNERS"), "* @ignored\n");
@@ -85,7 +85,7 @@ describe("resolveOwners", () => {
       {
         path: "src/public.ts",
         owners: [
-          { handle: "@elm-os/platform", source: "codeowners" },
+          { handle: "@acme/platform", source: "codeowners" },
           { handle: "platform@example.com", source: "codeowners" },
         ],
       },
@@ -93,7 +93,7 @@ describe("resolveOwners", () => {
         path: "src/private/key.ts",
         owners: [
           { handle: "@private-owner", source: "codeowners" },
-          { handle: "@elm-os/private", source: "codeowners" },
+          { handle: "@acme/private", source: "codeowners" },
         ],
       },
     ]);

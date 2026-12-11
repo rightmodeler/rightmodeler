@@ -1263,11 +1263,11 @@ describe("CLI model routes", () => {
       ],
       [
         ["init", "--judge-route", "api"],
-        "--judge-route needs --route or --base-url to say where candidates replay",
+        "--judge-route needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use in a terminal (run init in a terminal without route flags once to choose and save one)",
       ],
       [
         ["init", "--judge-route", "claude-login"],
-        "--judge-route needs --route or --base-url to say where candidates replay",
+        "--judge-route needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use in a terminal (run init in a terminal without route flags once to choose and save one)",
       ],
       [["init", ...bothPlan, ...api], apiOnlyMessage],
       [["init", ...bothPlan, "--api-key-env", "PROVIDER_KEY"], apiOnlyMessage],

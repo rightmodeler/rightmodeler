@@ -2,7 +2,7 @@
 name: rightmodeler
 license: MIT
 metadata:
-  version: "0.7.0"
+  version: "0.8.0"
 description: >-
   Validate swaps to cheaper or newer models on recorded traces before they reach
   production. Drive the installed rightmodeler TypeScript CLI through its resumable
@@ -77,8 +77,9 @@ means, and get their yes:
   email and the date; for `codex`, including the user's global instructions file) and cannot
   set temperature or an output limit, so the results measure the model inside a coding CLI.
   `rightmodeler docs model-routes` has the details.
-- It replays text steps only: cases whose step offers tools or asks for a response format are
-  left out (`plan_route_cases_left_out`).
+- As the candidates' route, it replays text steps only: cases whose step offers tools or asks
+  for a response format are left out (`plan_route_cases_left_out`). As the judge's route, it
+  grades every kind of step and leaves no case out.
 
 On a plan route, rightmodeler checks the sign-in itself. Never offer a plan route in CI:
 rightmodeler refuses one when `CI` is set, so use an API route there. Mode B confirmation
@@ -102,7 +103,7 @@ summarize whether this is a new or resumed run and restate the agreed scope.
 
 ## 3. Locate the CLI
 
-This runbook is for rightmodeler 0.7.0.
+This runbook is for rightmodeler 0.8.0.
 
 Prefer an already installed bin. Then prefer the dependency-local bundled bin.
 Fall back to the published package through `npx`:
@@ -132,7 +133,7 @@ Compare the version the CLI prints with the version this runbook is for:
 
 - Same version: continue.
 - The CLI is older: tell the user, and offer to run this version with
-  `npx --yes rightmodeler@0.7.0` in place of the installed CLI. Until they agree, follow the
+  `npx --yes rightmodeler@0.8.0` in place of the installed CLI. Until they agree, follow the
   installed CLI's help and shipped docs.
 - The CLI is newer: this copy of the skill is out of date. When the CLI's major or minor
   version is newer, the CLI says so with a `skill_outdated` warning. Relay the warning and
@@ -226,7 +227,9 @@ the shortlist is planned; and
 Leave `ROUTE_ARGS` empty for an API route. Set it only after the user agrees to a plan route
 (section 1), and then always name both roles: a plan `--route` is refused without a
 `--judge-route`, and the judge must come from a vendor other than both the candidates' and
-the recorded model's.
+the recorded model's. `--judge codex` is the same as `--judge-route codex-login`, and
+`--judge claude-code` the same as `--judge-route claude-login`; when the user asks to judge
+through their Codex or Claude Code login, either form works. Pass one of them, not both.
 
 - Both roles on plans, with `PROVIDER_BASE_URL` empty: for traces that record an Anthropic
   model, `ROUTE_ARGS=(--route claude-login --judge-route codex-login)`; for an OpenAI model,
