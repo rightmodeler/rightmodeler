@@ -56,7 +56,7 @@ const planPrices = fileURLToPath(
   ),
 );
 const apiKeyEnv = "RIGHTMODELER_SAME_VENDOR_KEY";
-const sameVendorWarnings: string[] = [];
+const sameVendorWarnings = ["same_vendor_judge"];
 
 interface CellOutcome {
   readonly outcome: "judged" | "stopped" | "error";

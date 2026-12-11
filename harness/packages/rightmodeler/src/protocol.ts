@@ -110,6 +110,21 @@ export class Reporter {
   }
 }
 
+// The label of a verdict graded by a judge from the same vendor as the
+// candidate, the recorded model, or both (--allow-same-vendor-judge).
+export function sameVendorLabel(sides: unknown): string {
+  if (!Array.isArray(sides) || sides.length === 0) return "";
+  return ` (${sameVendorGrading(sides)})`;
+}
+
+export function sameVendorGrading(sides: readonly unknown[]): string {
+  const named = [
+    ...(sides.includes("candidate") ? ["the candidate"] : []),
+    ...(sides.includes("recorded") ? ["the recorded model"] : []),
+  ];
+  return `graded by a judge from the same vendor as ${named.join(" and ")}`;
+}
+
 function renderHuman(value: unknown): string {
   if (typeof value === "string") return value;
   const record = objectValue(value);
@@ -203,7 +218,7 @@ function renderFamilyRow(value: unknown): string {
       : "";
   return [
     String(family?.familyId ?? verdict?.familyId ?? "unknown"),
-    String(family?.decisionDisplay ?? verdict?.decision ?? "unknown"),
+    `${String(family?.decisionDisplay ?? verdict?.decision ?? "unknown")}${sameVendorLabel(family?.sameVendorJudge)}`,
     rates,
     `${String(availability?.availableExecutions ?? 0)}/${String(availability?.executions ?? 0)} (${formatRate(availability?.rate)})`,
     formatRate(verdict?.worstCaseBound),

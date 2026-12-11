@@ -1,21 +1,28 @@
 import "./test-utils/hermetic-home.js";
 
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { FsStore, readLedger } from "@rightmodeler/core";
+import { FsStore, readLedger, reportKey } from "@rightmodeler/core";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { hermeticPath } from "./test-utils/fake-cli.js";
 import {
+  execFileAsync,
   fixtureCopy,
+  lastStderrEvent,
+  lookupTableCases,
+  lookupTableFixtureCopy,
   markDivergentAnswers,
   narrowDemoFixtureForApply,
   removeTemporaryDirectories,
   runCli,
   secret,
+  startGithubStub,
   startRenamedCatalogStub,
+  storeText,
+  warningMessages,
 } from "./test-utils/e2e.js";
 
 afterAll(removeTemporaryDirectories);
@@ -28,6 +35,10 @@ const fakeBin = fileURLToPath(
 );
 const planPath = hermeticPath(fakeBin, dirname(process.execPath));
 const apiKeyEnv = "RIGHTMODELER_SAME_VENDOR_E2E_KEY";
+// The judge's login prices come from this list, so no run reads the network.
+const planPrices = fileURLToPath(
+  new URL("../../../fixtures/catalogs/plan-route-prices.json", import.meta.url),
+);
 
 function planEnv(root: string, name: string): NodeJS.ProcessEnv {
   return {
@@ -39,6 +50,18 @@ function planEnv(root: string, name: string): NodeJS.ProcessEnv {
     ANTHROPIC_API_KEY: undefined,
     ANTHROPIC_AUTH_TOKEN: undefined,
     [apiKeyEnv]: secret,
+  };
+}
+
+async function codexEnv(root: string, name: string) {
+  const codexHome = join(root, `${name}-codex-home`);
+  await mkdir(codexHome, { recursive: true });
+  return {
+    ...planEnv(root, name),
+    CODEX_HOME: codexHome,
+    PLAN_STUB_CODEX_FAULT: undefined,
+    CODEX_API_KEY: undefined,
+    OPENAI_API_KEY: undefined,
   };
 }
 
@@ -88,6 +111,8 @@ describe("built CLI with a judge from the same vendor", () => {
           apiKeyEnv,
           "--candidate",
           "anthropic/max-1",
+          "--catalog-reference",
+          planPrices,
           "--output",
           "json",
           "--repo",
@@ -126,4 +151,378 @@ describe("built CLI with a judge from the same vendor", () => {
       await stub.close();
     }
   }, 180_000);
+
+  // S7 (i), and S6 at the end-to-end level: a store with one family recorded
+  // on the judge's vendor and one recorded on another vendor.
+  it("stops an app recorded on the judge's vendor naming the opt-in, and with it labels exactly the family the same vendor graded (S7 i, S6)", async () => {
+    const { root, repo } = await lookupTableFixtureCopy("same-vendor-recorded");
+    const modelsPath = join(repo, "src", "lib", "models.ts");
+    await writeFile(
+      modelsPath,
+      (await readFile(modelsPath, "utf8"))
+        .replace('router: "acme/large-1"', 'router: "openai/large-1"')
+        .replace('enricher: "acme/large-1"', 'enricher: "acme/max-1"'),
+    );
+    await execFileAsync("git", ["-C", repo, "commit", "-qam", "Vendors"]);
+    const dir = await lookupTableCases(root, ["router", "enrich-summary"]);
+    const casesPath = join(dir, "lookup-table-app.jsonl");
+    await writeFile(
+      casesPath,
+      (await readFile(casesPath, "utf8"))
+        .split("\n")
+        .map((line) =>
+          line.replace(
+            '"model":"acme/large-1"',
+            line.startsWith('{"name":"router"')
+              ? '"model":"openai/large-1"'
+              : '"model":"acme/max-1"',
+          ),
+        )
+        .join("\n"),
+    );
+    const stub = await startRenamedCatalogStub({
+      "acme/large-1": "openai/large-1",
+    });
+    const args = (command: string, extra: readonly string[] = []) => [
+      command,
+      "--traces",
+      dir,
+      "--base-url",
+      `http://127.0.0.1:${stub.port}/v1`,
+      "--api-key-env",
+      apiKeyEnv,
+      "--judge",
+      "codex",
+      "--catalog-reference",
+      planPrices,
+      "--released-since",
+      "2000-01-01",
+      ...extra,
+      "--output",
+      "json",
+      "--repo",
+      repo,
+    ];
+    try {
+      const stopped = await runCli(args("estimate"), {
+        env: await codexEnv(root, "recorded-off"),
+      });
+      expect(stopped.code, stopped.stderr).toBe(2);
+      expect(lastStderrEvent(stopped)).toMatchObject({
+        code: "no_neutral_judge",
+        remedy: expect.stringContaining(
+          "allow a judge from the same vendor (--allow-same-vendor-judge)",
+        ),
+      });
+
+      const estimated = await runCli(
+        args("estimate", ["--allow-same-vendor-judge"]),
+        { env: await codexEnv(root, "recorded-estimate") },
+      );
+      expect(estimated.code, estimated.stderr).toBe(0);
+      const warning =
+        "The judge runs through codex-login (openai) and, with --allow-same-vendor-judge, grades candidates from openai (openai/large-1) and families recorded on openai (router). These grades come from a judge from the same vendor, never one of the two models compared; they are kept apart from other evidence and labelled in the report, and the judge's preference on candidates that cost more is not asked of it.";
+      expect(warningMessages(estimated.stderr, "same_vendor_judge")).toEqual([
+        warning,
+      ]);
+
+      const initialized = await runCli(
+        args("init", ["--allow-same-vendor-judge"]),
+        { env: await codexEnv(root, "recorded-on") },
+      );
+      expect([0, 1], initialized.stderr).toContain(initialized.code);
+      expect(warningMessages(initialized.stderr, "same_vendor_judge")).toEqual([
+        warning,
+      ]);
+      const families = (
+        JSON.parse(initialized.stdout) as {
+          familyOutcomes: Array<{
+            familyId: string;
+            sameVendorJudge?: unknown;
+          }>;
+        }
+      ).familyOutcomes;
+      expect(
+        Object.fromEntries(
+          families.map(({ familyId, sameVendorJudge }) => [
+            familyId,
+            sameVendorJudge ?? null,
+          ]),
+        ),
+      ).toEqual({ "enrich-summary": null, router: ["recorded"] });
+      const report = await storeText(
+        new FsStore(join(repo, ".rightmodeler")),
+        reportKey("project", "report.md"),
+      );
+      const rows = report
+        .split("\n")
+        .filter((line) => /^\| (router|enrich-summary) \| /u.test(line));
+      const labelled = rows.filter((line) =>
+        line.includes(
+          "(graded by a judge from the same vendor as the recorded model)",
+        ),
+      );
+      expect(labelled).toHaveLength(1);
+      expect(labelled[0]).toMatch(/^\| router \| /u);
+      expect(report).toContain("## Grades from a judge from the same vendor\n");
+      expect(report).toMatch(
+        /\n\| router \| [^|]+ \| the recorded model \|\n/u,
+      );
+      expect(report).not.toMatch(/\n\| enrich-summary \| [^|]+ \| the /u);
+      const ledger = await readLedger(
+        new FsStore(join(repo, ".rightmodeler")),
+        "project",
+      );
+      const marked = ledger.assessments.filter(
+        ({ artifactRef }) =>
+          (artifactRef as Record<string, unknown>).sameVendorJudge !==
+          undefined,
+      );
+      expect(marked.length).toBeGreaterThan(0);
+      // router's grades name the recorded model; enrich-summary's grades of
+      // the candidate openai/large-1 name the candidate, and that candidate
+      // is not the family's verdict, so enrich-summary carries no label.
+      expect(
+        new Set(
+          marked.map(({ artifactRef }) =>
+            JSON.stringify(
+              (artifactRef as { sameVendorJudge: unknown }).sameVendorJudge,
+            ),
+          ),
+        ),
+      ).toEqual(new Set(['["recorded"]', '["candidate"]']));
+      for (const { artifactRef } of marked) {
+        expect(artifactRef).toMatchObject({ judgeProvider: "codex-login" });
+        expect((artifactRef as { judgeModel: string }).judgeModel).not.toMatch(
+          /\/large-1$/u,
+        );
+      }
+    } finally {
+      await stub.close();
+    }
+  }, 240_000);
+
+  // S7 (ii): commands without judge options read the opt-in run's evidence
+  // and keep its label.
+  it("keeps the label in report, status, apply --dry-run and watch after an init with the opt-in, none of which takes the option (S7 ii)", async () => {
+    const { root, repo } = await fixtureCopy("same-vendor-commands");
+    const traces = await narrowDemoFixtureForApply(root, repo);
+    const stub = await startRenamedCatalogStub({
+      "acme/small-1": "openai/small-1",
+    });
+    const githubToken = "github-same-vendor-token";
+    const github = await startGithubStub(githubToken);
+    const githubBaseUrl = `http://127.0.0.1:${github.port}`;
+    const head = (
+      await execFileAsync("git", ["-C", repo, "rev-parse", "HEAD"], {
+        encoding: "utf8",
+      })
+    ).stdout.trim();
+    const env = {
+      ...(await codexEnv(root, "commands")),
+      RIGHTMODELER_SAME_VENDOR_GITHUB_TOKEN: githubToken,
+    };
+    const github_ = [
+      "--owner",
+      "acme",
+      "--github-repo",
+      "demo-app",
+      "--github-base-url",
+      githubBaseUrl,
+      "--github-token-env",
+      "RIGHTMODELER_SAME_VENDOR_GITHUB_TOKEN",
+    ];
+    const plain = (args: readonly string[]) =>
+      runCli([...args, "--output", "json", "--repo", repo], { env });
+    try {
+      const seeded = await fetch(`${githubBaseUrl}/__test/seed`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${githubToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          owner: "acme",
+          repo: "demo-app",
+          defaultBranch: "main",
+          sha: head,
+          tree: {
+            src: {
+              "extract.ts": await readFile(
+                join(repo, "src", "extract.ts"),
+                "utf8",
+              ),
+              "summarize.ts": await readFile(
+                join(repo, "src", "summarize.ts"),
+                "utf8",
+              ),
+            },
+          },
+        }),
+      });
+      expect(seeded.status).toBe(201);
+      const initialized = await plain([
+        "init",
+        "--traces",
+        traces,
+        "--base-url",
+        `http://127.0.0.1:${stub.port}/v1`,
+        "--api-key-env",
+        apiKeyEnv,
+        "--judge",
+        "codex",
+        "--allow-same-vendor-judge",
+        "--candidate",
+        "openai/small-1",
+        "--catalog-reference",
+        planPrices,
+      ]);
+      expect(initialized.code, initialized.stderr).toBe(1);
+
+      const reported = await plain(["report"]);
+      expect(reported.code, reported.stderr).toBe(1);
+      expect(
+        (
+          JSON.parse(reported.stdout) as {
+            families: Array<{ sameVendorJudge?: unknown }>;
+          }
+        ).families.map(({ sameVendorJudge }) => sameVendorJudge),
+      ).toEqual([["candidate"]]);
+      const report = await storeText(
+        new FsStore(join(repo, ".rightmodeler")),
+        reportKey("project", "report.md"),
+      );
+      expect(report).toContain(
+        "(graded by a judge from the same vendor as the candidate)",
+      );
+
+      // status lists counts, spend and runs; it names no decision to label.
+      const status = await plain(["status"]);
+      expect(status.code, status.stderr).toBe(0);
+      expect(Object.keys(JSON.parse(status.stdout) as object).sort()).toEqual([
+        "corpusVersion",
+        "droppedFacts",
+        "factCounts",
+        "lastRun",
+        "pullRequests",
+        "spend",
+        "stepsByStatus",
+      ]);
+
+      const dryRun = await plain(["apply", ...github_, "--dry-run"]);
+      expect(dryRun.code, dryRun.stderr).toBe(0);
+      const preview = JSON.parse(dryRun.stdout) as {
+        status: string;
+        body: string;
+        sameVendorJudgeFamilies?: string[];
+      };
+      expect(preview.status).toBe("dry_run");
+      expect(preview.sameVendorJudgeFamilies).toEqual(["summarize"]);
+      expect(preview.body).toContain(
+        "\nsummarize: graded by a judge from the same vendor as the candidate, allowed with `--allow-same-vendor-judge`. That judge is never one of the two models compared. Run `rightmodeler docs model-routes` for details.\n",
+      );
+
+      const applied = await plain(["apply", ...github_]);
+      expect(applied.code, applied.stderr).toBe(0);
+      const opened = JSON.parse(applied.stdout) as {
+        status: string;
+        prNumber: number;
+        sameVendorJudgeFamilies?: string[];
+      };
+      expect(opened).toMatchObject({
+        status: "applied",
+        sameVendorJudgeFamilies: ["summarize"],
+      });
+      const again = await plain(["apply", ...github_]);
+      expect(JSON.parse(again.stdout)).toMatchObject({
+        status: "existing",
+        sameVendorJudgeFamilies: ["summarize"],
+      });
+      const watched = await plain([
+        "watch",
+        ...github_,
+        "--pr",
+        String(opened.prNumber),
+      ]);
+      expect([0, 1], watched.stderr).toContain(watched.code);
+      expect(JSON.parse(watched.stdout)).toMatchObject({
+        status: expect.any(String),
+      });
+    } finally {
+      await github.close();
+      await stub.close();
+    }
+  }, 240_000);
+
+  // S7 (iii): the opt-in after a default run, and the reverse. Each run reads
+  // only its own evidence: the first switch asks everything again, and
+  // switching back asks nothing.
+  it("asks everything again when the opt-in is switched on or off the first time, and nothing when switching back (S7 iii)", async () => {
+    const { root, repo } = await fixtureCopy("same-vendor-switch");
+    const traces = await narrowDemoFixtureForApply(root, repo);
+    const stub = await startRenamedCatalogStub({
+      "acme/small-1": "anthropic/small-1",
+    });
+    const env = planEnv(root, "switch");
+    const run = (optIn: boolean) =>
+      runCli(
+        [
+          "init",
+          "--traces",
+          traces,
+          "--base-url",
+          `http://127.0.0.1:${stub.port}/v1`,
+          "--api-key-env",
+          apiKeyEnv,
+          "--judge",
+          "claude-code",
+          ...(optIn ? ["--allow-same-vendor-judge"] : []),
+          "--candidate",
+          "acme/lite-1",
+          "--candidate",
+          "anthropic/small-1",
+          "--catalog-reference",
+          planPrices,
+          "--output",
+          "json",
+          "--repo",
+          repo,
+        ],
+        { env },
+      );
+    const candidateCalls = () =>
+      stub.upstream
+        .getRequestHeaders()
+        .filter(
+          ({ method, path }) =>
+            method === "POST" && path === "/v1/chat/completions",
+        ).length;
+    const counts: Array<{ candidates: number; judge: number }> = [];
+    try {
+      for (const optIn of [false, true, false, true]) {
+        const before = {
+          candidates: candidateCalls(),
+          judge: (await claudeCalls(root, "switch").catch(() => ({ gate: 0 })))
+            .gate,
+        };
+        const result = await run(optIn);
+        expect([0, 1], result.stderr).toContain(result.code);
+        counts.push({
+          candidates: candidateCalls() - before.candidates,
+          judge: (await claudeCalls(root, "switch")).gate - before.judge,
+        });
+      }
+      const [first, second, third, fourth] = counts;
+      expect(first!.candidates).toBeGreaterThan(0);
+      expect(first!.judge).toBeGreaterThan(0);
+      // The opt-in adds anthropic/small-1, which the default run left out,
+      // and asks acme/lite-1 again under its own evidence.
+      expect(second!.candidates).toBeGreaterThan(first!.candidates);
+      expect(second!.judge).toBeGreaterThan(first!.judge);
+      expect(third).toEqual({ candidates: 0, judge: 0 });
+      expect(fourth).toEqual({ candidates: 0, judge: 0 });
+    } finally {
+      await stub.close();
+    }
+  }, 240_000);
 });
