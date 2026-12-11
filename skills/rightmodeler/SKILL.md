@@ -238,7 +238,11 @@ through their Codex or Claude Code login, either form works. Pass one of them, n
   `API_KEY_ENV`: for example `ROUTE_ARGS=(--route claude-login --judge-route api)`.
 - API candidates judged through a plan, keeping `PROVIDER_BASE_URL` and `API_KEY_ENV`: for
   example `ROUTE_ARGS=(--route api --judge-route claude-login)`. Candidates from the judge's
-  vendor are left out. A direct OpenAI or Anthropic key serves one vendor and lists no prices:
+  vendor are left out. Never add `--allow-same-vendor-judge` on your own: it waives the rule
+  that the judge comes from another vendor, for a judge on a login. When a message names it,
+  tell the user that the judge on their login would then also grade candidates or recorded
+  models from its own vendor, never one of the two models compared, with those grades kept
+  apart and labelled, and ask before adding it to `ROUTE_ARGS`. A direct OpenAI or Anthropic key serves one vendor and lists no prices:
   judge through the other vendor's CLI and add
   `--catalog-reference https://ai-gateway.vercel.sh/v1/models` to `ROUTE_ARGS`.
 
@@ -369,7 +373,8 @@ Model routes add these exit-2 codes. Report the `message` and `remedy`, then:
 - `no_neutral_judge`: no judge is available from a vendor other than the candidates' and the
   recorded model's. Replay checks it before any model call. Relay the remedy and ask the user
   for a third-vendor catalog, another judge route (a plan route only after their yes), or an
-  evaluator.
+  evaluator. With the judge on a login the remedy can also name `--allow-same-vendor-judge`:
+  say what it waives and ask; never add it yourself.
 
 Candidate selection adds these exit-2 codes. Each fires before any model call. Report the
 `message` and `remedy`, and ask the user before widening the window or naming models, because
@@ -415,8 +420,8 @@ If a plan route ran, name the route that replayed candidates and the route that 
 relay the report's `## Model routes` section, and say that spend on a plan route is a
 list-price equivalent drawn from the plan's allowance, not a bill. Report every `warning`
 event with its `code` and `message`; on a plan route these include `plan_route_key_withheld`,
-`plan_usage_warning`, `codex_global_instructions`, `judge_vendor_candidates_dropped`, and
-`plan_route_cases_left_out`. Any command can add `skill_outdated` when an installed copy of
+`plan_usage_warning`, `codex_global_instructions`, `judge_vendor_candidates_dropped`,
+`same_vendor_judge`, and `plan_route_cases_left_out`. Any command can add `skill_outdated` when an installed copy of
 this skill is older than the CLI. Candidate selection can add `release_window_skipped`,
 `shortlist_no_recent_candidates`, `shortlist_candidate_left_out`,
 `shortlist_no_capable_candidates`, `newer_release_date_unknown`, `report_only_candidate`, and

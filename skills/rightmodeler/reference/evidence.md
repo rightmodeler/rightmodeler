@@ -223,7 +223,12 @@ stands in for an unreachable external evaluator: a candidate or recorded model w
 names no vendor stops the run with exit 2 `judge_family_unknown`, and no eligible third-vendor
 judge stops it with exit 2 `no_neutral_judge`. When the judge runs through a plan route
 (`claude-login` or `codex-login`), candidates from the judge's vendor are left out with a
-`judge_vendor_candidates_dropped` warning. When the catalog publishes no prices, price at least
+`judge_vendor_candidates_dropped` warning. With `--allow-same-vendor-judge` and the judge on a
+login, those candidates stay and a recorded model from the judge's vendor does not stop the
+run: the judge is ranked among the login's other models and is never the candidate's own model
+nor the recorded model (the same vendor and the same last segment of the id). Its grades carry
+`sameVendorJudge` in the assessment's `artifactRef`, and the warning `same_vendor_judge` names
+what it grades. When the catalog publishes no prices, price at least
 one third-family model with `--pricing-file` or `--catalog-reference`.
 
 Rank eligible judges by the sum of equal-weight percentile signals for release/creation recency,
