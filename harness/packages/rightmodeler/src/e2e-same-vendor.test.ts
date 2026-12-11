@@ -1,6 +1,6 @@
 import "./test-utils/hermetic-home.js";
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -573,6 +573,102 @@ describe("built CLI with a judge from the same vendor", () => {
       expect(second!.judge).toBeGreaterThan(first!.judge);
       expect(third).toEqual({ candidates: 0, judge: 0 });
       expect(fourth).toEqual({ candidates: 0, judge: 0 });
+    } finally {
+      await stub.close();
+    }
+  });
+
+  // Nothing names the judge's model: it is picked at run time from what the
+  // login lists and the price list prices. A model the login starts to list
+  // becomes the judge on a fresh store, with no flag and no code change. The
+  // new model is the newest and costs as much as the dearest listed model, so
+  // this does not depend on how the ranking weighs price against recency.
+  it("picks a model the Codex login newly lists as the judge from the same vendor on a fresh store", async () => {
+    const { root, repo } = await fixtureCopy("same-vendor-new-model");
+    const traces = await narrowDemoFixtureForApply(root, repo);
+    const stubDir = join(root, "plan-cli-stub");
+    await cp(
+      fileURLToPath(
+        new URL("../../../fixtures/plan-cli-stub", import.meta.url),
+      ),
+      stubDir,
+      {
+        recursive: true,
+      },
+    );
+    const listPath = join(stubDir, "captured", "codex", "models.json");
+    const list = JSON.parse(await readFile(listPath, "utf8")) as {
+      models: Array<{ slug: string }>;
+    };
+    const astra = list.models.find(({ slug }) => slug === "gpt-6-astra")!;
+    list.models.push({ ...structuredClone(astra), slug: "gpt-7-nova" });
+    await writeFile(listPath, JSON.stringify(list));
+    const prices = JSON.parse(await readFile(planPrices, "utf8")) as {
+      data: Array<{ id: string; released: number; created?: number }>;
+    };
+    const dearest = prices.data.find(({ id }) => id === "openai/gpt-6-astra")!;
+    const newest = Math.max(...prices.data.map(({ released }) => released));
+    const pricesPath = join(root, "prices-new-model.json");
+    await writeFile(
+      pricesPath,
+      JSON.stringify({
+        ...prices,
+        data: [
+          ...prices.data,
+          {
+            ...structuredClone(dearest),
+            id: "openai/gpt-7-nova",
+            name: "GPT-7-Nova",
+            released: newest + 30 * 86_400,
+          },
+        ],
+      }),
+    );
+    const stub = await startRenamedCatalogStub({
+      "acme/small-1": "openai/small-1",
+    });
+    try {
+      const result = await runCli(
+        [
+          "init",
+          "--traces",
+          traces,
+          "--base-url",
+          `http://127.0.0.1:${stub.port}/v1`,
+          "--api-key-env",
+          apiKeyEnv,
+          "--judge",
+          "codex",
+          "--allow-same-vendor-judge",
+          "--candidate",
+          "openai/small-1",
+          "--catalog-reference",
+          pricesPath,
+          "--output",
+          "json",
+          "--repo",
+          repo,
+        ],
+        {
+          env: {
+            ...(await codexEnv(root, "new-model")),
+            PATH: hermeticPath(join(stubDir, "bin"), dirname(process.execPath)),
+          },
+        },
+      );
+      expect([0, 1], result.stderr).toContain(result.code);
+      const judges = new Set(
+        (
+          await readLedger(new FsStore(join(repo, ".rightmodeler")), "project")
+        ).assessments.flatMap(({ artifactRef }) => {
+          const ref = artifactRef as {
+            judgeModel?: string;
+            sameVendorJudge?: unknown;
+          };
+          return ref.judgeModel === undefined ? [] : [ref.judgeModel];
+        }),
+      );
+      expect(judges).toEqual(new Set(["openai/gpt-7-nova"]));
     } finally {
       await stub.close();
     }
