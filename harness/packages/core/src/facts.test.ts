@@ -90,7 +90,7 @@ const cascadeFinding = {
 const lifecycleEvent = {
   eventId: "event-1",
   prNumber: null,
-  repo: "elm-os/rightmodeler",
+  repo: "rightmodeler/rightmodeler",
   familyIds: ["summarize", "extract"],
   kind: "apply_started",
   evidence: {

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 
+import { FsStore } from "@rightmodeler/core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { executeCli } from "./cli.js";
@@ -284,6 +285,34 @@ describe("judge route from flags and the saved route (exhaustive)", () => {
     // init and estimate, in a terminal, with one of 3 saved routes and one of
     // 3 judge flags.
     expect(changed).toHaveLength(18);
+  });
+
+  it("init --yes --judge codex on a saved route leaves model-route.json byte for byte unchanged", async () => {
+    for (const saved of ["api", "claude-login", "codex-login"] as const) {
+      const repo = repos.get(saved)!;
+      const store = new FsStore(join(repo, ".rightmodeler"));
+      const bytes = async () =>
+        Buffer.from((await store.get("project/setup/model-route.json"))!.body);
+      const before = await bytes();
+      calls.length = 0;
+      const run = terminal(true);
+      await executeCli(
+        [
+          "init",
+          "--traces",
+          join(tmpdir(), "traces.json"),
+          "--yes",
+          "--judge",
+          "codex",
+          "--repo",
+          repo,
+        ],
+        run.io,
+        run.runtime,
+      );
+      expect(calls[0], saved).toMatchObject({ judgeRoute: "codex-login" });
+      expect((await bytes()).equals(before), saved).toBe(true);
+    }
   });
 });
 
