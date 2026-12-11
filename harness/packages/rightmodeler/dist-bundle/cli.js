@@ -54570,7 +54570,7 @@ function rollbackSwaps(options) {
 }
 
 // src/version.ts
-var version2 = true ? "0.7.0" : JSON.parse(
+var version2 = true ? "0.8.0" : JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8")
 ).version;
 
