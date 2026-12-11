@@ -11,7 +11,9 @@ rightmodeler validates swaps to cheaper or newer models on recorded model calls.
 
 Instead of an API key, candidates or the judge can run through the `claude`
 CLI you are signed in to on this machine, under your Claude plan:
-`--route claude-login` with a `--judge-route` from another vendor. Run
+`--route claude-login` with a `--judge-route` from another vendor. To choose
+the judge, `--judge codex` judges through your Codex login and
+`--judge claude-code` through your Claude Code login. Run
 `rightmodeler docs model-routes` for what a plan route measures, what it costs
 your plan, and its safeguards.
 
@@ -113,7 +115,7 @@ A recorded case is left out of the replay sample with a `recorded_messages_not_r
 These steps stay out of replay:
 
 - A case whose conversation has images, files or other non-text parts.
-- A tool or JSON case on a plan route (`--route claude-login` or `codex-login`), which sends text steps only (see `rightmodeler docs model-routes`).
+- A tool or JSON case when the candidates replay through a plan route (`--route claude-login` or `codex-login`), which sends text steps only. A judge on a plan route (`--judge-route`) grades every kind of step (see `rightmodeler docs model-routes`).
 - A step of a Codex or Claude Code session that carries tool calls or tool results: those sessions record no tool definitions.
 - Every step of a family with a call site that needs tools or structured output when no catalog model other than the current one declares that support (`shortlist_no_capable_candidates`). A swap has to work at every call site of the family, so none of its steps is replayed and the family abstains with `no_capable_candidates` before any spend. A catalog that publishes no supported parameters declares none; pass `--catalog-reference` (see [Catalogs without pricing or capabilities](#catalogs-without-pricing-or-capabilities)).
 - A case from a call site that sets a tool choice, when its traces come from AI SDK 7's default `OpenTelemetry` integration, which records no tool choice (see [AI SDK telemetry](#ai-sdk-telemetry)).
@@ -265,7 +267,8 @@ the recorded model's, and rightmodeler checks this before any paid call, also
 when an unreachable `--evaluator` falls back to the built-in judge. One vendor's
 key lists only that vendor's models, so a run on it alone stops with
 `no_neutral_judge` unless the judge runs through the other vendor's CLI you are
-signed in to (`--judge-route`, see `rightmodeler docs model-routes`) or your own
+signed in to (`--judge codex`, `--judge claude-code` or `--judge-route`, see
+`rightmodeler docs model-routes`) or your own
 evaluator grades the replays. Bare ids from any other host name no vendor, and
 a run on them stops with `judge_family_unknown`; use a gateway whose ids carry
 their vendor (`vendor/model`), or `--evaluator`.

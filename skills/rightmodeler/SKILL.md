@@ -77,8 +77,9 @@ means, and get their yes:
   email and the date; for `codex`, including the user's global instructions file) and cannot
   set temperature or an output limit, so the results measure the model inside a coding CLI.
   `rightmodeler docs model-routes` has the details.
-- It replays text steps only: cases whose step offers tools or asks for a response format are
-  left out (`plan_route_cases_left_out`).
+- As the candidates' route, it replays text steps only: cases whose step offers tools or asks
+  for a response format are left out (`plan_route_cases_left_out`). As the judge's route, it
+  grades every kind of step and leaves no case out.
 
 On a plan route, rightmodeler checks the sign-in itself. Never offer a plan route in CI:
 rightmodeler refuses one when `CI` is set, so use an API route there. Mode B confirmation
@@ -226,7 +227,9 @@ the shortlist is planned; and
 Leave `ROUTE_ARGS` empty for an API route. Set it only after the user agrees to a plan route
 (section 1), and then always name both roles: a plan `--route` is refused without a
 `--judge-route`, and the judge must come from a vendor other than both the candidates' and
-the recorded model's.
+the recorded model's. `--judge codex` is the same as `--judge-route codex-login`, and
+`--judge claude-code` the same as `--judge-route claude-login`; when the user asks to judge
+through their Codex or Claude Code login, either form works. Pass one of them, not both.
 
 - Both roles on plans, with `PROVIDER_BASE_URL` empty: for traces that record an Anthropic
   model, `ROUTE_ARGS=(--route claude-login --judge-route codex-login)`; for an OpenAI model,

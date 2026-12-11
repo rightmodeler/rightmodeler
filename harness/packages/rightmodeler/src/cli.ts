@@ -91,6 +91,7 @@ interface PipelineCommandOptions {
   apiKeyEnv?: string;
   route?: RouteKind;
   judgeRoute?: RouteKind;
+  judge?: keyof typeof judgeSources;
   evaluator?: "braintrust" | "langfuse" | "langsmith" | "promptfoo";
   evaluatorBaseUrl?: string;
   evaluatorApiKeyEnv?: string;
@@ -811,6 +812,12 @@ function addPipelineOptions(
           "where the built-in judge runs: api, claude-login or codex-login; use a vendor other than the candidates'",
         ).choices(["api", ...Object.keys(planRouteVendors)]),
       )
+      .addOption(
+        new Option(
+          "--judge <source>",
+          "choose the judge: codex judges through your Codex login, claude-code through your Claude Code login (the same as --judge-route codex-login or claude-login); without --route or --base-url, init and estimate in a terminal keep the candidates' route saved for this repository",
+        ).choices(Object.keys(judgeSources)),
+      )
       .option(
         "--max-cost-usd <amount>",
         "optional hard spend cap in USD; omit to run uncapped so every case and judge cell completes",
@@ -912,11 +919,30 @@ function invalidOption(message: string): ProtocolError {
   });
 }
 
+const judgeSources = {
+  codex: "codex-login",
+  "claude-code": "claude-login",
+} as const;
+
+// --judge is the short form of --judge-route for the two logins.
+function withJudgeRoute(local: PipelineCommandOptions): PipelineCommandOptions {
+  if (local.judge === undefined) return local;
+  if (local.judgeRoute !== undefined) {
+    throw invalidOption(
+      "--judge and --judge-route both choose the judge; pass one of them",
+    );
+  }
+  const { judge, ...rest } = local;
+  return { ...rest, judgeRoute: judgeSources[judge] };
+}
+
 function pipelineOptions(
   global: GlobalOptions,
-  local: PipelineCommandOptions,
+  given: PipelineCommandOptions,
   reporter: Reporter,
 ): PipelineOptions {
+  const judgeFlag = given.judge === undefined ? "--judge-route" : "--judge";
+  const local = withJudgeRoute(given);
   if (
     local.approvedRun !== undefined &&
     !/^[0-9a-f]{64}$/u.test(local.approvedRun)
@@ -1077,7 +1103,7 @@ function pipelineOptions(
     local.baseUrl === undefined
   ) {
     throw invalidOption(
-      "--judge-route needs --route or --base-url to say where candidates replay",
+      `${judgeFlag} needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use in a terminal (run init in a terminal without route flags once to choose and save one)`,
     );
   }
   if (
@@ -1147,54 +1173,67 @@ async function guidedPipelineOptions(
   readonly candidates: readonly DiscoveredTrace[];
   readonly selectedDiscoveredTrace?: string;
 }> {
-  let options = pipelineOptions(global, local, reporter);
+  const given = local;
+  local = withJudgeRoute(given);
   const interactive =
     global.output === "human" &&
     runtime.stdin.isTTY === true &&
     runtime.stdout.isTTY === true;
-  if (
+  const readsSaved =
     interactive &&
     !local.plan &&
     (local.through === undefined ||
       PIPELINE_STAGES.indexOf(local.through) >=
         PIPELINE_STAGES.indexOf("replay")) &&
     local.route === undefined &&
-    local.judgeRoute === undefined &&
     local.baseUrl === undefined &&
     local.apiKeyEnv === undefined &&
-    local.header === undefined
-  ) {
+    local.header === undefined;
+  // A judge flag alone takes the candidates' side from the saved route below.
+  let options = pipelineOptions(
+    global,
+    readsSaved ? { ...local, judgeRoute: undefined } : given,
+    reporter,
+  );
+  if (readsSaved) {
     const stored = await readSavedModelRoute(options);
-    const saved =
+    const usable =
       local.modebConfig !== undefined &&
       (stored?.route !== "api" || stored.judgeRoute !== "api")
         ? undefined
         : stored;
+    const saved =
+      usable === undefined || local.judgeRoute === undefined
+        ? usable
+        : savedWithJudge(usable, local.judgeRoute);
     if (local.yes && saved !== undefined) {
       reporter.io.stdout(
         `Using the saved model route: ${routeFlags(routeOptions(saved, local))}\n`,
       );
     }
-    const route = local.yes
-      ? saved
-      : await promptForModelRoute({
-          input: runtime.stdin,
-          output: promptOutput(reporter.io, runtime.stdout.isTTY),
-          plans:
-            local.modebConfig === undefined
-              ? () =>
-                  detectPlanLogins(runtime.env, [
-                    ...apiKeyVariables,
-                    ...(saved?.api === undefined ? [] : [saved.api.apiKeyEnv]),
-                  ])
-              : undefined,
-          saved: saved && {
-            route: saved,
-            flags: routeFlags(routeOptions(saved, local)),
-          },
-          hasEnv: (name) => (runtime.env[name] ?? "") !== "",
-          priceList: DEFAULT_PLAN_PRICE_LIST,
-        });
+    const route =
+      local.yes || (local.judgeRoute !== undefined && saved === undefined)
+        ? saved
+        : await promptForModelRoute({
+            input: runtime.stdin,
+            output: promptOutput(reporter.io, runtime.stdout.isTTY),
+            plans:
+              local.modebConfig === undefined
+                ? () =>
+                    detectPlanLogins(runtime.env, [
+                      ...apiKeyVariables,
+                      ...(saved?.api === undefined
+                        ? []
+                        : [saved.api.apiKeyEnv]),
+                    ])
+                : undefined,
+            saved: saved && {
+              route: saved,
+              flags: routeFlags(routeOptions(saved, local)),
+            },
+            hasEnv: (name) => (runtime.env[name] ?? "") !== "",
+            priceList: DEFAULT_PLAN_PRICE_LIST,
+          });
     if (route !== undefined) {
       const chosen = routeOptions(route, local);
       if (route !== saved) {
@@ -1204,6 +1243,9 @@ async function guidedPipelineOptions(
         );
       }
       options = pipelineOptions(global, chosen, reporter);
+    } else if (local.judgeRoute !== undefined) {
+      // No candidates' route to put the judge on: the flag's own refusal.
+      options = pipelineOptions(global, given, reporter);
     }
   }
   if (local.traces !== undefined || local.plan || local.through === "scan") {
@@ -1241,6 +1283,19 @@ async function guidedPipelineOptions(
     options: traces === undefined ? options : { ...options, traces },
     candidates,
     ...(traces === undefined ? {} : { selectedDiscoveredTrace: traces }),
+  };
+}
+
+// The saved candidates' route with another judge. The API settings stay only
+// while a role still uses the API route.
+function savedWithJudge(saved: ModelRoute, judgeRoute: RouteKind): ModelRoute {
+  return {
+    route: saved.route,
+    judgeRoute,
+    ...(saved.api !== undefined &&
+    (saved.route === "api" || judgeRoute === "api")
+      ? { api: saved.api }
+      : {}),
   };
 }
 
@@ -1522,6 +1577,7 @@ const PIPELINE_ARG_OPTIONS = [
   { flag: "--api-key-env", key: "apiKeyEnv", kind: "value" },
   { flag: "--route", key: "route", kind: "value" },
   { flag: "--judge-route", key: "judgeRoute", kind: "value" },
+  { flag: "--judge", key: "judge", kind: "value" },
   { flag: "--max-cost-usd", key: "maxCostUsd", kind: "value" },
   { flag: "--max-concurrency", key: "maxConcurrency", kind: "value" },
   { flag: "--pricing-file", key: "pricingFile", kind: "path" },

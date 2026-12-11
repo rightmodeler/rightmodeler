@@ -87,6 +87,15 @@ Options:
                                       claude-login or codex-login; use a vendor
                                       other than the candidates' (choices:
                                       "api", "claude-login", "codex-login")
+  --judge <source>                    choose the judge: codex judges through
+                                      your Codex login, claude-code through your
+                                      Claude Code login (the same as
+                                      --judge-route codex-login or
+                                      claude-login); without --route or
+                                      --base-url, init and estimate in a
+                                      terminal keep the candidates' route saved
+                                      for this repository (choices: "codex",
+                                      "claude-code")
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
                                       completes
@@ -175,6 +184,15 @@ Options:
                                       claude-login or codex-login; use a vendor
                                       other than the candidates' (choices:
                                       "api", "claude-login", "codex-login")
+  --judge <source>                    choose the judge: codex judges through
+                                      your Codex login, claude-code through your
+                                      Claude Code login (the same as
+                                      --judge-route codex-login or
+                                      claude-login); without --route or
+                                      --base-url, init and estimate in a
+                                      terminal keep the candidates' route saved
+                                      for this repository (choices: "codex",
+                                      "claude-code")
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
                                       completes
@@ -423,6 +441,15 @@ Options:
                                       claude-login or codex-login; use a vendor
                                       other than the candidates' (choices:
                                       "api", "claude-login", "codex-login")
+  --judge <source>                    choose the judge: codex judges through
+                                      your Codex login, claude-code through your
+                                      Claude Code login (the same as
+                                      --judge-route codex-login or
+                                      claude-login); without --route or
+                                      --base-url, init and estimate in a
+                                      terminal keep the candidates' route saved
+                                      for this repository (choices: "codex",
+                                      "claude-code")
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
                                       completes
@@ -538,6 +565,15 @@ Options:
                                       claude-login or codex-login; use a vendor
                                       other than the candidates' (choices:
                                       "api", "claude-login", "codex-login")
+  --judge <source>                    choose the judge: codex judges through
+                                      your Codex login, claude-code through your
+                                      Claude Code login (the same as
+                                      --judge-route codex-login or
+                                      claude-login); without --route or
+                                      --base-url, init and estimate in a
+                                      terminal keep the candidates' route saved
+                                      for this repository (choices: "codex",
+                                      "claude-code")
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
                                       completes

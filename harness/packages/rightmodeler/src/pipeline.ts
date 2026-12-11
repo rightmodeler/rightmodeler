@@ -400,6 +400,12 @@ const familyPlanSchema = z.strictObject({
     .optional(),
   binding: z.enum(["trace_key", "trace_match", "caller_key"]).optional(),
   leftOutCases: z.number().int().positive().optional(),
+  // Of leftOutCases, the tool and JSON cases the candidates' login route cannot
+  // send. The judge's route never leaves a case out.
+  extrasLeftOutByRoute: z.number().int().nonnegative().optional(),
+  // Of leftOutCases, the cases with more than one turn, which the candidates'
+  // login route sends as one user turn.
+  multiTurnLeftOutByRoute: z.number().int().nonnegative().optional(),
 });
 const replayPlanSchema = z.strictObject({
   top: z.number().int().positive(),
@@ -1233,7 +1239,12 @@ export async function estimateReplay(options: PipelineOptions): Promise<
           ),
           emptiedByWindow: new Set<string>(),
         };
-  const candidates = dropJudgeVendorCandidates(context, selection.shortlists);
+  const candidates = dropJudgeVendorCandidates(
+    context,
+    plan,
+    known,
+    selection.shortlists,
+  );
   await reportShortlistAbstentions(context, plan, candidates);
   assertPricedCandidates(routes.candidates.label, candidates);
   reportCandidateSelection(
@@ -1251,6 +1262,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
   );
   if (context.evaluator === undefined) {
     assertNeutralJudges(
+      context.routes?.judge,
       plan,
       known,
       judgeCatalog,
@@ -3418,9 +3430,9 @@ async function planFamilies(
     const reasons = familyCases.map((corpusCase, index) =>
       unsendableReason(corpusCase, requests[index]!),
     );
-    // A login route sends neither tools nor a response schema, so such cases
-    // stay out before binding and the family's other steps keep their
-    // candidates.
+    // A login route for the candidates sends neither tools nor a response
+    // schema, so such cases stay out before binding and the family's other
+    // steps keep their candidates. The judge's route does not matter here.
     const routeExtraCases = familyCases.map(
       (_, index) =>
         candidateRoute !== undefined &&
@@ -3531,6 +3543,15 @@ async function planFamilies(
             ? { binding: familyBinding(family, "trace_key") }
             : {}),
         ...(leftOutCases > 0 ? { leftOutCases } : {}),
+        // Written for every family when the candidates replay through a
+        // login, zero included, so a report can tell this plan from one an
+        // earlier version wrote.
+        ...(candidateRoute === undefined
+          ? {}
+          : {
+              extrasLeftOutByRoute: routeExtras,
+              multiTurnLeftOutByRoute: multiTurn,
+            }),
       },
       caseSteps: placement.caseSteps,
       requests: new Map(
@@ -4318,6 +4339,8 @@ function replayCandidates(
 
 function dropJudgeVendorCandidates(
   context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  known: readonly ModelCatalogEntry[],
   candidates: StepShortlist[],
 ): StepShortlist[] {
   const judgeKind = context.routes?.judge;
@@ -4337,17 +4360,22 @@ function dropJudgeVendorCandidates(
     ...assignment,
     candidates: assignment.candidates.filter(({ family }) => family !== vendor),
   }));
+  const vendors = [
+    vendor,
+    ...referenceFamiliesByStep(plan, candidates, known).values(),
+  ];
   context.reporter.warning(
     "judge_vendor_candidates_dropped",
-    `Candidates ${dropped.slice(0, 5).join(", ")}${dropped.length > 5 ? ` and ${dropped.length - 5} more` : ""} were left out: the judge runs through ${judgeKind} (${vendor}), and it must come from another vendor than the candidate.`,
+    `Candidates ${dropped.slice(0, 5).join(", ")}${dropped.length > 5 ? ` and ${dropped.length - 5} more` : ""} were left out: the judge runs through ${judgeKind} (${vendor}), and it must come from another vendor than the candidate. To keep them, ${lowerFirst(neutralJudgeRemedy(judgeKind, vendors))}`,
   );
   if (kept.every((assignment) => assignment.candidates.length === 0)) {
     throw new ProtocolError({
       exitCode: 2,
       code: "no_neutral_judge",
       message: `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, so no candidate can be judged neutrally.`,
-      remedy:
-        "Use a --judge-route from another vendor, or an api --route whose catalog lists other vendors.",
+      remedy: neutralJudgeRemedy(judgeKind, vendors, [
+        "replay the candidates through an api --route whose catalog lists other vendors",
+      ]),
     });
   }
   return kept;
@@ -4578,10 +4606,41 @@ function reportNewerAndPricierCandidates(
   }
 }
 
-const noNeutralJudgeRemedy =
-  "List or price a model from a third vendor (a multi-vendor gateway, --catalog-reference or --pricing-file), run the judge through another vendor's CLI you are signed in to with --judge-route, or grade with your own evaluator (--evaluator).";
+function lowerFirst(text: string): string {
+  return `${text[0]!.toLowerCase()}${text.slice(1)}`;
+}
+
+const judgeLogins = {
+  "codex-login": "judge through your Codex login (--judge codex)",
+  "claude-login": "judge through your Claude Code login (--judge claude-code)",
+} as const satisfies Record<PlanRouteKind, string>;
+
+// The ways to a neutral judge, offering a login only when its vendor is none of
+// the vendors the judge must differ from, and the API route only when the judge
+// is not already on it.
+function neutralJudgeRemedy(
+  judgeRoute: RouteKind | undefined,
+  vendors: readonly string[],
+  others: readonly string[] = [],
+): string {
+  const ways = [
+    judgeRoute === undefined || judgeRoute === "api"
+      ? "List or price a model from a third vendor (a multi-vendor gateway, --catalog-reference or --pricing-file)"
+      : "Judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor",
+    ...(Object.keys(judgeLogins) as PlanRouteKind[])
+      .filter(
+        (kind) =>
+          kind !== judgeRoute && !vendors.includes(planRouteVendors[kind]),
+      )
+      .map((kind) => judgeLogins[kind]),
+    ...others,
+    "grade with your own evaluator (--evaluator)",
+  ];
+  return `${ways.slice(0, -1).join(", ")}, or ${ways.at(-1)}.`;
+}
 
 function assertNeutralJudges(
+  judgeRoute: RouteKind | undefined,
   plan: z.infer<typeof replayPlanSchema>,
   known: readonly ModelCatalogEntry[],
   judgeCatalog: readonly ModelCatalogEntry[],
@@ -4632,7 +4691,10 @@ function assertNeutralJudges(
         exitCode: 2,
         code: "no_neutral_judge",
         message: `No judge is available: the candidates come from ${candidateFamily} and the recorded model from ${referenceFamily}, and the built-in judge must come from another vendor, but the catalog has no priced model from one.`,
-        remedy: noNeutralJudgeRemedy,
+        remedy: neutralJudgeRemedy(judgeRoute, [
+          candidateFamily,
+          referenceFamily,
+        ]),
       });
     }
   }
@@ -4738,7 +4800,12 @@ async function executeReplay(
           ),
           emptiedByWindow: new Set<string>(),
         };
-  const candidates = dropJudgeVendorCandidates(context, selection.shortlists);
+  const candidates = dropJudgeVendorCandidates(
+    context,
+    plan,
+    known,
+    selection.shortlists,
+  );
   await reportShortlistAbstentions(context, plan, candidates);
   assertPricedCandidates(routes.candidates.label, candidates);
   reportCandidateSelection(
@@ -4767,6 +4834,7 @@ async function executeReplay(
   }
   if (externalEvaluator === undefined) {
     assertNeutralJudges(
+      context.routes?.judge,
       plan,
       known,
       judgeCatalog,
@@ -7364,7 +7432,7 @@ function normalizePipelineError(
       exitCode: 2,
       code: "no_neutral_judge",
       message: error.message,
-      remedy: noNeutralJudgeRemedy,
+      remedy: neutralJudgeRemedy(context.routes?.judge, []),
     });
   }
   return error;
@@ -7443,6 +7511,9 @@ interface ReportData {
   // Present only when some family has tool or JSON cases with held-out
   // answers, so a report without them is unchanged.
   toolSteps?: ToolStepRow[];
+  // Present only when the plan counted what the candidates' login route left
+  // out: tool or JSON cases, and cases with more than one turn.
+  leftOutByRoute?: { extras: number; multiTurn: number };
 }
 
 interface ToolStepRow {
@@ -7563,7 +7634,9 @@ export function blockedFamilyDiagnosis(
   };
 }
 
-function spendSummary(spendEvents: readonly SpendEvent[]): ReportData["spend"] {
+export function spendSummary(
+  spendEvents: readonly SpendEvent[],
+): ReportData["spend"] {
   const byActor: Record<string, { events: number; costUsd: number }> = {};
   const routes = new Map<
     string,
@@ -7919,6 +7992,7 @@ async function buildReport(
     context.release.gate.passFraction,
   );
   const toolSteps = toolStepRows(plan, aggregationFacts);
+  const routeLeftOut = leftOutByRoute(plan.familyPlans);
   return {
     verdicts,
     families: decisionOutput.families,
@@ -7984,6 +8058,7 @@ async function buildReport(
     ...(callerKeyed.length === 0 ? {} : { callerKeySites: callerKeyed }),
     ...(candidates === undefined ? {} : { candidates }),
     ...(toolSteps.length === 0 ? {} : { toolSteps }),
+    ...(routeLeftOut === undefined ? {} : { leftOutByRoute: routeLeftOut }),
   };
 }
 
@@ -8201,7 +8276,7 @@ function renderReport(report: ReportData): string {
     "",
     ...(report.spend.routes === undefined
       ? []
-      : modelRoutesSection(report.spend.routes)),
+      : modelRoutesSection(report.spend.routes, report.leftOutByRoute)),
     "## Stratum weights (corpus_only)",
     "",
     "| Family | Corpus share | Traffic share |",
@@ -8503,9 +8578,50 @@ function preferenceCases(readout: PreferenceReadout | undefined): string {
     .join("; ");
 }
 
-function modelRoutesSection(
+// What the candidates' login route left out, or undefined for a plan an earlier
+// version wrote: this version writes both counts on every family plan, zero
+// included, whenever the candidates replay through a login route, and never
+// otherwise.
+export function leftOutByRoute(
+  familyPlans: readonly Pick<
+    FamilyPlan,
+    "extrasLeftOutByRoute" | "multiTurnLeftOutByRoute"
+  >[],
+): { extras: number; multiTurn: number } | undefined {
+  const counted = familyPlans.filter(
+    ({ extrasLeftOutByRoute, multiTurnLeftOutByRoute }) =>
+      extrasLeftOutByRoute !== undefined ||
+      multiTurnLeftOutByRoute !== undefined,
+  );
+  if (counted.length === 0) return undefined;
+  return {
+    extras: counted.reduce(
+      (total, { extrasLeftOutByRoute }) => total + (extrasLeftOutByRoute ?? 0),
+      0,
+    ),
+    multiTurn: counted.reduce(
+      (total, { multiTurnLeftOutByRoute }) =>
+        total + (multiTurnLeftOutByRoute ?? 0),
+      0,
+    ),
+  };
+}
+
+export function modelRoutesSection(
   routes: NonNullable<ReportData["spend"]["routes"]>,
+  counted: { extras: number; multiTurn: number } | undefined,
 ): string[] {
+  // A plan an earlier version wrote has no counts: with login candidates the
+  // report keeps that version's sentence, and with only the judge on a login
+  // it says nothing about left-out cases, because none were left out.
+  const earlierLoginCandidates =
+    counted === undefined &&
+    routes.some(
+      ({ actor, provider }) =>
+        actor === "replay-driver" && isPlanRouteKind(provider),
+    );
+  const multiTurn = counted?.multiTurn ?? 0;
+  const extras = counted?.extras ?? 0;
   const cost = (plan: boolean) =>
     routes
       .filter(({ provider }) => isPlanRouteKind(provider) === plan)
@@ -8522,7 +8638,7 @@ function modelRoutesSection(
         `| ${actor === "replay-driver" ? "candidates" : actor} | ${provider === "configured-provider" ? "api" : provider} | ${events} | ${costUsd.toFixed(8)}${isPlanRouteKind(provider) ? " (list-price equivalent)" : ""} |`,
     ),
     "",
-    `Calls through a plan route were measured through a coding CLI, not the API your application calls: the CLI adds its own instructions to each call and cannot set temperature or an output limit, and recorded cases with more than one turn, or that need tools or a response schema, were left out.${routes.some(({ provider }) => provider === "claude-login") ? " Their latency is the API time the CLI reports." : ""} Run \`rightmodeler docs model-routes\` for details.`,
+    `Calls through a plan route were measured through a coding CLI, not the API your application calls: the CLI adds its own instructions to each call and cannot set temperature or an output limit${earlierLoginCandidates ? ", and recorded cases with more than one turn were left out" : ""}.${multiTurn === 0 ? "" : ` ${multiTurn === 1 ? "1 recorded case with more than one turn was" : `${multiTurn} recorded cases with more than one turn were`} left out because the candidates replay through a login route, which sends one user turn.`}${extras === 0 ? "" : ` ${extras === 1 ? "1 recorded case that needs tools or a response schema was" : `${extras} recorded cases that need tools or a response schema were`} left out because the candidates replay through a login route, which sends neither.`}${routes.some(({ provider }) => provider === "claude-login") ? " Their latency is the API time the CLI reports." : ""} Run \`rightmodeler docs model-routes\` for details.`,
     "",
     ...(routes.some(({ provider }) => provider === "codex-login")
       ? [
