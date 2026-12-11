@@ -121,17 +121,19 @@ the answer for the repository.
   confirmation.
 - **A plan you already have**, through the `claude` or `codex` CLI signed in on this
   machine (`--route claude-login` or `--route codex-login` for the candidates,
-  `--judge-route claude-login` or `--judge-route codex-login` for the judge).
-  rightmodeler runs your own installed CLI under the login it already holds, never
-  reads that login, and keeps API key variables away from it. The calls use your
-  plan's usage limits, and your recorded prompts go to that vendor under your plan's
-  data settings.
+  `--judge claude-code` or `--judge codex` for the judge, the same as
+  `--judge-route claude-login` or `--judge-route codex-login`). rightmodeler runs
+  your own installed CLI under the login it already holds, never reads that login,
+  and keeps API key variables away from it. The calls use your plan's usage limits,
+  and your recorded prompts go to that vendor under your plan's data settings.
 
 The judge must come from a vendor other than the models it grades, so a plan `--route`
-always names its judge route too, such as `--route codex-login --judge-route
-claude-login`. A candidate on a plan route replays text steps only, because the CLI
-cannot send tool definitions or a response schema; a judge on a plan route grades every
-kind of step. `npx rightmodeler docs model-routes` covers both ways, what a plan
+always names its judge too, such as `--route codex-login --judge claude-code`, or
+`--judge-route api` with your endpoint's flags. In a terminal, `init` and `estimate`
+given a judge flag alone keep the saved answer's candidates and replace only its judge,
+for that run; the saved answer does not change. A candidate on a plan route replays
+text steps only, because the CLI cannot send tool definitions or a response schema; a
+judge on a plan route grades every kind of step. `npx rightmodeler docs model-routes` covers both ways, what a plan
 route measures and its limits.
 
 ## The key

@@ -103,7 +103,11 @@ test("the Codex and Claude Code pages replay through their own CLI and judge thr
   const planRoutes = (slug) =>
     readPage(`${slug}.json`).setup.commands.flatMap(({ command }) => {
       const route = command.match(/(?:^|\s)--route (\S+)/u)?.[1];
-      const judgeRoute = command.match(/(?:^|\s)--judge-route (\S+)/u)?.[1];
+      // --judge codex and --judge claude-code are the CLI's synonyms for the two login judge routes.
+      const judgeSource = command.match(/(?:^|\s)--judge (\S+)/u)?.[1];
+      const judgeRoute =
+        command.match(/(?:^|\s)--judge-route (\S+)/u)?.[1] ??
+        { codex: "codex-login", "claude-code": "claude-login" }[judgeSource];
       if (route === undefined) return [];
       assert.ok(
         !command.includes("--max-cost-usd"),

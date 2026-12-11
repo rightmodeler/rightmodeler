@@ -49,7 +49,7 @@
       },
       {
         "comment": "# or replay on your ChatGPT plan, judged through your Claude plan",
-        "command": "npx rightmodeler init --traces ~/.codex/sessions/2026/08/14 --route codex-login --judge-route claude-login"
+        "command": "npx rightmodeler init --traces ~/.codex/sessions/2026/08/14 --route codex-login --judge claude-code"
       },
       {
         "comment": "# what a plan route does, and what it cannot do",
@@ -103,7 +103,7 @@
     },
     {
       "title": "Replay through your plan",
-      "body": "No API key needed: --route codex-login replays candidates through the codex CLI you are signed in to, and --judge-route claude-login has the claude CLI you are signed in to judge them, because the judge must come from a vendor other than both the candidates' and the recorded model's (an API key for a multi-vendor gateway can judge instead). The calls count against your plans' usage limits, the same limits as your own sessions: when one is reached the run stops and names the reset time, and rerunning the same command after the reset picks up where the run stopped. These calls write no session files, so they never turn up in the rollouts you read next."
+      "body": "No API key needed: --route codex-login replays candidates through the codex CLI you are signed in to, and --judge claude-code (the same as --judge-route claude-login) has the claude CLI you are signed in to judge them, because the judge must come from a vendor other than both the candidates' and the recorded model's (an API key for a multi-vendor gateway can judge instead). In a terminal, init and estimate given --judge alone keep the candidates' route saved for this repository and change only the judge, for that run. The calls count against your plans' usage limits, the same limits as your own sessions: when one is reached the run stops and names the reset time, and rerunning the same command after the reset picks up where the run stopped. These calls write no session files, so they never turn up in the rollouts you read next."
     }
   ],
   "limits": [
@@ -127,7 +127,7 @@
     },
     {
       "q": "Do I need to export anything before a validation run?",
-      "a": "No. Codex already writes its rollouts to local disk, so there is no dashboard to visit and no export API to call. Replay needs either the key for an OpenAI-compatible endpoint you replay through, or no key at all with --route codex-login --judge-route claude-login, which run through the codex and claude CLIs you are signed in to. The judge runs on the other CLI because it must come from a vendor other than both the candidates' and the recorded model's. When a plan reaches its usage limit, the run stops and names the reset time, and the same command picks up where it stopped after the reset. npx rightmodeler docs model-routes prints the full guide to both routes."
+      "a": "No. Codex already writes its rollouts to local disk, so there is no dashboard to visit and no export API to call. Replay needs either the key for an OpenAI-compatible endpoint you replay through, or no key at all with --route codex-login --judge claude-code, which run through the codex and claude CLIs you are signed in to. The judge runs on the other CLI because it must come from a vendor other than both the candidates' and the recorded model's. When a plan reaches its usage limit, the run stops and names the reset time, and the same command picks up where it stopped after the reset. npx rightmodeler docs model-routes prints the full guide to both routes."
     },
     {
       "q": "Does rightmodeler change which model Codex uses?",

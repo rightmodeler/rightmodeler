@@ -49,7 +49,7 @@
       },
       {
         "comment": "# or replay on your Claude plan, judged through your ChatGPT plan",
-        "command": "npx rightmodeler init --traces ~/.claude/projects/<project>/<session>.jsonl --route claude-login --judge-route codex-login"
+        "command": "npx rightmodeler init --traces ~/.claude/projects/<project>/<session>.jsonl --route claude-login --judge codex"
       },
       {
         "comment": "# what a plan route does, and what it cannot do",
@@ -107,7 +107,7 @@
     },
     {
       "title": "Replay through your plan",
-      "body": "No API key needed: --route claude-login replays candidates through the claude CLI you are signed in to, and --judge-route codex-login has the codex CLI you are signed in to judge them, because the judge must come from a vendor other than both the candidates' and the recorded model's (an API key for a multi-vendor gateway can judge instead). The calls count against your plans' usage limits, the same limits as your own sessions: when one is reached the run stops and names the reset time, and rerunning the same command after the reset picks up where the run stopped. These calls write no session files, so they never turn up in ~/.claude/projects as traces."
+      "body": "No API key needed: --route claude-login replays candidates through the claude CLI you are signed in to, and --judge codex (the same as --judge-route codex-login) has the codex CLI you are signed in to judge them, because the judge must come from a vendor other than both the candidates' and the recorded model's (an API key for a multi-vendor gateway can judge instead). In a terminal, init and estimate given --judge alone keep the candidates' route saved for this repository and change only the judge, for that run. The calls count against your plans' usage limits, the same limits as your own sessions: when one is reached the run stops and names the reset time, and rerunning the same command after the reset picks up where the run stopped. These calls write no session files, so they never turn up in ~/.claude/projects as traces."
     }
   ],
   "limits": [
@@ -129,7 +129,7 @@
     },
     {
       "q": "Do I need to export my traces first?",
-      "a": "No, there is no export step. rightmodeler is installed as a Claude Code skill, so it runs inside the tool that wrote the logs and reads them straight off disk. Replay needs either the key for an OpenAI-compatible endpoint you replay through, or no key at all with --route claude-login --judge-route codex-login, which run through the claude and codex CLIs you are signed in to. The judge runs on the other CLI because it must come from a vendor other than both the candidates' and the recorded model's. When a plan reaches its usage limit, the run stops and names the reset time, and the same command picks up where it stopped after the reset. npx rightmodeler docs model-routes prints the full guide to both routes."
+      "a": "No, there is no export step. rightmodeler is installed as a Claude Code skill, so it runs inside the tool that wrote the logs and reads them straight off disk. Replay needs either the key for an OpenAI-compatible endpoint you replay through, or no key at all with --route claude-login --judge codex, which run through the claude and codex CLIs you are signed in to. The judge runs on the other CLI because it must come from a vendor other than both the candidates' and the recorded model's. When a plan reaches its usage limit, the run stops and names the reset time, and the same command picks up where it stopped after the reset. npx rightmodeler docs model-routes prints the full guide to both routes."
     },
     {
       "q": "How does it turn a transcript into steps?",
