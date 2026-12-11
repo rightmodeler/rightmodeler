@@ -95,7 +95,9 @@ never used. Cases that cannot be tied to a call site of the family alone are lef
 replay sample, and a family with none abstains before any spend, with
 `ambiguous_call_site_binding` or `unmatched_call_site_binding`, or with
 `bound_call_sites_not_replayable` when none was ambiguous and some were left out because their call
-site needs tool definitions, a tool choice or a response schema that their trace did not record. A case that carries
+site needs tool definitions, a tool choice or a response schema that their stored traces lack:
+either the trace did not record it, or the runs were read by an earlier rightmodeler, which kept no
+tool definitions or response schemas (for those, run `init` again with `--traces <file>`). A case that carries
 tool definitions may also sit on a call site the scanner did not flag. Nothing is assigned by path
 order.
 
