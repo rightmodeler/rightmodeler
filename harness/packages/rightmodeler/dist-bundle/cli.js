@@ -54598,7 +54598,7 @@ var pythonEngineFiles = [
   "scripts/orchestrate.py",
   "scripts/run_pipeline.py"
 ];
-var reinstall = "npx skills add elm-os/rightmodeler --skill rightmodeler";
+var reinstall = "npx skills add rightmodeler/rightmodeler --skill rightmodeler";
 var unquote2 = (value) => /^(["']).*\1$/u.test(value) ? value.slice(1, -1) : value;
 function readSkillFrontmatter(text) {
   const lines = text.replace(/^﻿/u, "").split(/\r?\n/u);
