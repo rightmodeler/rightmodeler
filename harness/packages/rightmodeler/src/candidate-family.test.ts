@@ -340,3 +340,70 @@ describe("candidates a family's held-out cases can carry (exhaustive)", () => {
     });
   }
 });
+
+describe("candidates with the judge on a login, refilled (exhaustive)", () => {
+  // The judge vendor's models among the three cheapest {0, 1, 2, 3} x other
+  // vendors' cheaper models after them {0, 2} x judge route.
+  const vendors = { "codex-login": "openai", "claude-login": "anthropic" };
+  for (const judge of ["api", "codex-login", "claude-login"] as const) {
+    for (const count of [0, 1, 2, 3]) {
+      it(`judge ${judge}, ${count} of the three cheapest from the login's vendor`, () => {
+        for (const others of [0, 2]) {
+          const vendor = judge === "api" ? "openai" : vendors[judge];
+          const catalog = judgeVendorCatalog(vendor, count, others);
+          const routerPlan = plan([{ family: "router", needs: "text" }]);
+          const { context, warnings } = judgeContext(judge);
+          const selection = replayCandidates(
+            routerPlan,
+            catalog,
+            undefined,
+            window,
+            judge === "api" ? undefined : vendor,
+          );
+          let ids: string[] = [];
+          let code: unknown;
+          try {
+            ids = candidateIds(
+              dropJudgeVendorCandidates(
+                context,
+                routerPlan,
+                catalog,
+                selection.shortlists,
+                [model(`${vendor}/judge-1`, 20)],
+                selection.judgeVendorShortlists,
+              ),
+            )[0]!;
+          } catch (error) {
+            code = (error as { code?: unknown }).code;
+          }
+          const ranked = catalog.slice(1).map(({ id }) => id);
+          const judgeVendorIds = ranked.filter((id) =>
+            id.startsWith(`${vendor}/`),
+          );
+          const expected =
+            judge === "api"
+              ? ranked.slice(0, 3)
+              : ranked.filter((id) => !id.startsWith(`${vendor}/`)).slice(0, 3);
+          const cell = `${others} other cheaper models`;
+          expect(ids, cell).toEqual(expected.length === 0 ? [] : expected);
+          expect(code, cell).toBe(
+            expected.length === 0 ? "no_neutral_judge" : undefined,
+          );
+          expect(
+            warnings.map(({ code }) => code),
+            cell,
+          ).toEqual(
+            judge !== "api" && count > 0
+              ? ["judge_vendor_candidates_dropped"]
+              : [],
+          );
+          if (judge !== "api" && count > 0) {
+            expect(warnings[0]!.message, cell).toMatch(
+              `Candidates ${judgeVendorIds.join(", ")} were left out: the judge runs through ${judge} (${vendor}), and it must come from another vendor than the candidate. To keep them, `,
+            );
+          }
+        }
+      });
+    }
+  }
+});

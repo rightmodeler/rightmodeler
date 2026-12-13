@@ -1240,7 +1240,13 @@ export async function estimateReplay(options: PipelineOptions): Promise<
   const window = candidateReleaseWindow(context, plan, known);
   const selection =
     context.approvedRunSpecDigest === undefined
-      ? replayCandidates(plan, known, callable, window)
+      ? replayCandidates(
+          plan,
+          known,
+          callable,
+          window,
+          loginJudgeVendor(context),
+        )
       : {
           shortlists: await approvedReplayCandidates(
             context,
@@ -1256,6 +1262,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     known,
     cutForHoldout(context, plan, selection.shortlists),
     judgeCatalog,
+    selection.judgeVendorShortlists,
   );
   await reportShortlistAbstentions(context, plan, candidates);
   assertPricedCandidates(routes.candidates.label, candidates);
@@ -4267,10 +4274,37 @@ export function replayCandidates(
   catalog: readonly ModelCatalogEntry[],
   callable: readonly ModelCatalogEntry[] | undefined,
   window: ReleaseWindow | undefined,
+  judgeVendor?: string,
 ): {
   readonly shortlists: StepShortlist[];
   readonly emptiedByWindow: ReadonlySet<string>;
+  // The lists before a login judge's vendor was left out, which its warning
+  // names.
+  readonly judgeVendorShortlists?: StepShortlist[];
 } {
+  // A login judge's vendor is never a candidate, so its models are left out
+  // before the shortlist is cut and other models take their places. Named
+  // models are not cut, and are left out after, as before.
+  if (judgeVendor !== undefined && plan.namedCandidates.length === 0) {
+    return {
+      ...replayCandidates(
+        {
+          ...plan,
+          denyModels: [
+            ...plan.denyModels,
+            ...catalog
+              .filter(({ family }) => family === judgeVendor)
+              .map(({ id }) => id),
+          ],
+        },
+        catalog,
+        callable,
+        window,
+      ),
+      judgeVendorShortlists: replayCandidates(plan, catalog, callable, window)
+        .shortlists,
+    };
+  }
   const callableById = new Map(
     (callable ?? []).map((model) => [model.id, model] as const),
   );
@@ -4420,12 +4454,26 @@ export function replayCandidates(
   return { shortlists, emptiedByWindow };
 }
 
+// The vendor of a login judge, whose models are never candidates unless
+// --allow-same-vendor-judge lets them stay.
+function loginJudgeVendor(context: PipelineContext): string | undefined {
+  const judge = context.routes?.judge;
+  return judge === undefined ||
+    judge === "api" ||
+    context.sameVendorJudge !== undefined
+    ? undefined
+    : planRouteVendors[judge];
+}
+
 export function dropJudgeVendorCandidates(
   context: PipelineContext,
   plan: z.infer<typeof replayPlanSchema>,
   known: readonly ModelCatalogEntry[],
   candidates: StepShortlist[],
   judgeCatalog: readonly ModelCatalogEntry[],
+  // The lists before the judge vendor's models were left out, which the
+  // warning and the way out are about.
+  shortlisted: StepShortlist[] = candidates,
 ): StepShortlist[] {
   const judgeKind = context.routes?.judge;
   if (judgeKind === undefined || judgeKind === "api") return candidates;
@@ -4433,12 +4481,12 @@ export function dropJudgeVendorCandidates(
   // Under the opt-in, a candidate of the judge's vendor stays unless the login
   // offers no model besides the two compared.
   const sameVendor = context.sameVendorJudge !== undefined;
-  const comparison = judgeComparisons(context, plan, candidates, known);
+  const comparison = judgeComparisons(context, plan, shortlisted, known);
   // The opt-in is named as a way out only where it would keep a candidate.
-  const wouldJudge = offeredSameVendor(context, plan, candidates, known);
+  const wouldJudge = offeredSameVendor(context, plan, shortlisted, known);
   const offer =
     wouldJudge !== undefined &&
-    candidates.some((assignment) =>
+    shortlisted.some((assignment) =>
       assignment.candidates.some(
         (candidate) =>
           candidate.family === vendor &&
@@ -4450,7 +4498,7 @@ export function dropJudgeVendorCandidates(
     (!sameVendor || !hasJudge(judgeCatalog, comparison(stepId, candidate)));
   const dropped = [
     ...new Set(
-      candidates.flatMap((assignment) =>
+      shortlisted.flatMap((assignment) =>
         assignment.candidates.flatMap((candidate) =>
           leftOut(assignment.stepId, candidate) ? [candidate.id] : [],
         ),
@@ -4468,7 +4516,7 @@ export function dropJudgeVendorCandidates(
   }));
   const vendors = [
     vendor,
-    ...referenceFamiliesByStep(plan, candidates, known).values(),
+    ...referenceFamiliesByStep(plan, shortlisted, known).values(),
   ];
   context.reporter.warning(
     "judge_vendor_candidates_dropped",
@@ -5035,7 +5083,13 @@ async function executeReplay(
   const window = candidateReleaseWindow(context, plan, known);
   const selection =
     context.approvedRunSpecDigest === undefined
-      ? replayCandidates(plan, known, callable, window)
+      ? replayCandidates(
+          plan,
+          known,
+          callable,
+          window,
+          loginJudgeVendor(context),
+        )
       : {
           shortlists: await approvedReplayCandidates(
             context,
@@ -5051,6 +5105,7 @@ async function executeReplay(
     known,
     cutForHoldout(context, plan, selection.shortlists),
     judgeCatalog,
+    selection.judgeVendorShortlists,
   );
   await reportShortlistAbstentions(context, plan, candidates);
   assertPricedCandidates(routes.candidates.label, candidates);

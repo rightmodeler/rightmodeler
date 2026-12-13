@@ -226,7 +226,8 @@ stands in for an unreachable external evaluator: a candidate or recorded model w
 names no vendor stops the run with exit 2 `judge_family_unknown`, and no eligible third-vendor
 judge stops it with exit 2 `no_neutral_judge`. When the judge runs through a plan route
 (`claude-login` or `codex-login`), candidates from the judge's vendor are left out with a
-`judge_vendor_candidates_dropped` warning. With `--allow-same-vendor-judge` and the judge on a
+`judge_vendor_candidates_dropped` warning; they are left out before the shortlist is cut, so
+other models take their places. With `--allow-same-vendor-judge` and the judge on a
 login, those candidates stay and a recorded model from the judge's vendor does not stop the
 run: the judge is ranked among the login's other models and is never the candidate's own model
 nor the recorded model, under any spelling of their ids: a model of the same vendor counts as
