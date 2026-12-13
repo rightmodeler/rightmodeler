@@ -1766,133 +1766,163 @@ describe("built CLI pipeline", () => {
   });
 
   it("swaps only the model literal inside a provider call", async () => {
-    const root = await mkdtemp(join(tmpdir(), "rightmodeler-apply-wrapped-"));
-    temporaryDirectories.push(root);
-    const repo = join(root, "app");
-    const source = [
-      'import { gateway, generateText } from "ai";',
-      "",
-      "export async function routeMessage(prompt: string): Promise<string> {",
-      "  const { text } = await generateText({",
-      '    model: gateway("acme/large-1"),',
-      "    system:",
-      '      "Route the message to billing, shipping, account or other. Answer with the route only.",',
-      "    prompt,",
-      '    telemetry: { functionId: "router" },',
-      "  });",
-      "  return text.trim();",
-      "}",
-      "",
-    ].join("\n");
-    await mkdir(join(repo, "src"), { recursive: true });
-    await writeFile(join(repo, "src", "router.ts"), source);
-    await initializeFixtureRepository(repo);
-    const cases = join(root, "cases.jsonl");
-    await writeFile(
-      cases,
-      (await readFile(lookupTableCasesPath, "utf8"))
-        .split("\n")
-        .filter((line) => line.includes('"name":"router"'))
-        .join("\n") + "\n",
+    const { dryRun, written, source } = await applyRouterCall(
+      'gateway("acme/large-1")',
+      ['import { gateway, generateText } from "ai";'],
     );
-    const provider = await startStub();
-    const githubToken = "github-e2e-token";
-    const github = await startGithubStub(githubToken);
-    const githubBaseUrl = `http://127.0.0.1:${github.port}`;
-    const authorization = { authorization: `Bearer ${githubToken}` };
-    const env = {
-      RIGHTMODELER_E2E_API_KEY: secret,
-      RIGHTMODELER_GITHUB_E2E_TOKEN: githubToken,
-    };
-    const applyArgs = [
-      "apply",
-      "--owner",
-      "acme",
-      "--github-repo",
-      "demo-app",
-      "--github-base-url",
-      githubBaseUrl,
-      "--github-token-env",
-      "RIGHTMODELER_GITHUB_E2E_TOKEN",
-      "--output",
-      "json",
-      "--repo",
-      repo,
-    ];
-    try {
-      const seeded = await fetch(`${githubBaseUrl}/__test/seed`, {
-        method: "POST",
-        headers: { ...authorization, "content-type": "application/json" },
-        body: JSON.stringify({
-          owner: "acme",
-          repo: "demo-app",
-          defaultBranch: "main",
-          sha: (
-            await execFileAsync("git", ["-C", repo, "rev-parse", "HEAD"], {
-              encoding: "utf8",
-            })
-          ).stdout.trim(),
-          tree: { src: { "router.ts": source } },
-        }),
-      });
-      expect(seeded.status).toBe(201);
-      const initialized = await runCli(
-        [
-          "init",
-          "--through",
-          "report",
-          "--traces",
-          cases,
-          "--base-url",
-          `http://127.0.0.1:${provider.port}/v1`,
-          "--api-key-env",
-          "RIGHTMODELER_E2E_API_KEY",
-          "--output",
-          "json",
-          "--repo",
-          repo,
-        ],
-        { env },
-      );
-      expect(initialized.code, initialized.stderr).toBe(1);
-      expect(jsonOutput(initialized)).toMatchObject({
-        verdicts: [
-          {
-            familyId: "router",
-            decision: "recommend",
-            candidateId: "acme/lite-1",
-          },
-        ],
-      });
 
-      const dryRun = await runCli([...applyArgs, "--dry-run"], { env });
-      expect(dryRun.code, dryRun.stdout).toBe(0);
-      expect(jsonOutput(dryRun)).toMatchObject({
-        status: "dry_run",
-        files: ["src/router.ts"],
-      });
-      expect(String(jsonOutput(dryRun).body)).toContain(
-        "| `acme/large-1` | `acme/lite-1` |",
-      );
+    expect(dryRun.code, dryRun.stdout).toBe(0);
+    expect(jsonOutput(dryRun)).toMatchObject({
+      status: "dry_run",
+      files: ["src/router.ts"],
+    });
+    expect(String(jsonOutput(dryRun).body)).toContain(
+      "| `acme/large-1` | `acme/lite-1` |",
+    );
+    expect(written).toBe(
+      source.replace(
+        'model: gateway("acme/large-1"),',
+        'model: gateway("acme/lite-1"),',
+      ),
+    );
+  });
 
-      // The dry run names the file; the stub's branch holds the text it would write.
-      const applied = await runCli(applyArgs, { env });
-      expect(applied.code, applied.stdout).toBe(0);
-      const { branch } = jsonOutput(applied) as { branch: string };
-      const written = (await (
-        await fetch(
-          `${githubBaseUrl}/repos/acme/demo-app/contents/src/router.ts?ref=${encodeURIComponent(branch)}`,
-          { headers: authorization },
-        )
-      ).json()) as { content: string };
-      expect(Buffer.from(written.content, "base64").toString("utf8")).toBe(
-        source.replace(
-          'model: gateway("acme/large-1"),',
-          'model: gateway("acme/lite-1"),',
-        ),
-      );
-    } finally {
-      await Promise.all([provider.close(), github.close()]);
-    }
+  // A plain literal that the catalog lists under another spelling is rewritten to the
+  // candidate's catalog id, as in 0.7.0.
+  it("rewrites a plain model literal that the catalog lists under another spelling", async () => {
+    const { dryRun, written, source } = await applyRouterCall('"large-1"', [
+      'import { generateText } from "ai";',
+    ]);
+
+    expect(dryRun.code, dryRun.stdout).toBe(0);
+    expect(written).toBe(
+      source.replace('model: "large-1",', 'model: "acme/lite-1",'),
+    );
   });
 });
+
+// Runs init on a one-file app whose router call writes its model as `model`, then
+// apply --dry-run, and apply against the GitHub stub when the dry run passes.
+async function applyRouterCall(model: string, imports: readonly string[]) {
+  const root = await mkdtemp(join(tmpdir(), "rightmodeler-apply-wrapped-"));
+  temporaryDirectories.push(root);
+  const repo = join(root, "app");
+  const source = [
+    ...imports,
+    "",
+    "export async function routeMessage(prompt: string): Promise<string> {",
+    "  const { text } = await generateText({",
+    `    model: ${model},`,
+    "    system:",
+    '      "Route the message to billing, shipping, account or other. Answer with the route only.",',
+    "    prompt,",
+    '    telemetry: { functionId: "router" },',
+    "  });",
+    "  return text.trim();",
+    "}",
+    "",
+  ].join("\n");
+  await mkdir(join(repo, "src"), { recursive: true });
+  await writeFile(join(repo, "src", "router.ts"), source);
+  await initializeFixtureRepository(repo);
+  const cases = join(root, "cases.jsonl");
+  await writeFile(
+    cases,
+    (await readFile(lookupTableCasesPath, "utf8"))
+      .split("\n")
+      .filter((line) => line.includes('"name":"router"'))
+      .join("\n") + "\n",
+  );
+  const provider = await startStub();
+  const githubToken = "github-e2e-token";
+  const github = await startGithubStub(githubToken);
+  const githubBaseUrl = `http://127.0.0.1:${github.port}`;
+  const authorization = { authorization: `Bearer ${githubToken}` };
+  const env = {
+    RIGHTMODELER_E2E_API_KEY: secret,
+    RIGHTMODELER_GITHUB_E2E_TOKEN: githubToken,
+  };
+  const applyArgs = [
+    "apply",
+    "--owner",
+    "acme",
+    "--github-repo",
+    "demo-app",
+    "--github-base-url",
+    githubBaseUrl,
+    "--github-token-env",
+    "RIGHTMODELER_GITHUB_E2E_TOKEN",
+    "--output",
+    "json",
+    "--repo",
+    repo,
+  ];
+  try {
+    const seeded = await fetch(`${githubBaseUrl}/__test/seed`, {
+      method: "POST",
+      headers: { ...authorization, "content-type": "application/json" },
+      body: JSON.stringify({
+        owner: "acme",
+        repo: "demo-app",
+        defaultBranch: "main",
+        sha: (
+          await execFileAsync("git", ["-C", repo, "rev-parse", "HEAD"], {
+            encoding: "utf8",
+          })
+        ).stdout.trim(),
+        tree: { src: { "router.ts": source } },
+      }),
+    });
+    expect(seeded.status).toBe(201);
+    const initialized = await runCli(
+      [
+        "init",
+        "--through",
+        "report",
+        "--traces",
+        cases,
+        "--base-url",
+        `http://127.0.0.1:${provider.port}/v1`,
+        "--api-key-env",
+        "RIGHTMODELER_E2E_API_KEY",
+        "--output",
+        "json",
+        "--repo",
+        repo,
+      ],
+      { env },
+    );
+    expect(initialized.code, initialized.stderr).toBe(1);
+    // A model written in another spelling than the catalog's warns on stderr.
+    expect(JSON.parse(initialized.stdout)).toMatchObject({
+      verdicts: [
+        {
+          familyId: "router",
+          decision: "recommend",
+          candidateId: "acme/lite-1",
+        },
+      ],
+    });
+
+    const dryRun = await runCli([...applyArgs, "--dry-run"], { env });
+    if (dryRun.code !== 0) return { dryRun, written: undefined, source };
+
+    // The dry run names the file; the stub's branch holds the text it would write.
+    const applied = await runCli(applyArgs, { env });
+    expect(applied.code, applied.stdout).toBe(0);
+    const { branch } = jsonOutput(applied) as { branch: string };
+    const file = (await (
+      await fetch(
+        `${githubBaseUrl}/repos/acme/demo-app/contents/src/router.ts?ref=${encodeURIComponent(branch)}`,
+        { headers: authorization },
+      )
+    ).json()) as { content: string };
+    return {
+      dryRun,
+      written: Buffer.from(file.content, "base64").toString("utf8"),
+      source,
+    };
+  } finally {
+    await Promise.all([provider.close(), github.close()]);
+  }
+}
