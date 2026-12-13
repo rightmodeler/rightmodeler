@@ -27,8 +27,9 @@ changes.
 Everyone should be on 0.8.1 or later. Versions 0.1.0 to 0.8.0 have a provider key exposure
 in Docker sandbox confirmation (`--modeb-config` with the Docker backend): while a
 confirmation run lasted, a machine on the same network that reached the listener's port
-could send requests that were forwarded to the provider with your key. 0.8.1 fixed it; the
-release notes for v0.8.1 say who should consider rotating a key.
+could send requests that were forwarded to the provider with your key. 0.8.1 fixed it. If
+you ran Docker sandbox confirmation with an earlier version on a network you do not fully
+trust, consider rotating the provider key that run used.
 
 ## Scope
 
