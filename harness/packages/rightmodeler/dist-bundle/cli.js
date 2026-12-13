@@ -34861,9 +34861,11 @@ function pickJudges(catalog, options) {
   }
   const rawSignals = eligible.map((model) => ({
     id: model.id,
+    family: model.family,
     recency: model.releasedAt ?? 0,
     context: model.contextLength,
     price: (model.pricing?.input ?? 0) + (model.pricing?.output ?? 0),
+    blended: blendedPrice(model) ?? 0,
     requiresReasoning: model.requiresReasoning === true
   }));
   const recencies = rawSignals.map((signals2) => signals2.recency);
@@ -34874,10 +34876,24 @@ function pickJudges(catalog, options) {
     strength: signalPercentile(item.recency, recencies) + signalPercentile(item.context, contexts) + signalPercentile(item.price, prices)
   }));
   const sorted = signals.sort((left, right) => compareSignals(right, left));
-  return [
+  return withSuccessors([
     ...sorted.filter((item) => !item.requiresReasoning),
     ...sorted.filter((item) => item.requiresReasoning)
-  ].map(({ id }) => id);
+  ]).map(({ id }) => id);
+}
+function withSuccessors(ranked) {
+  const placed = /* @__PURE__ */ new Set();
+  const order = [];
+  for (const item of ranked) {
+    if (placed.has(item.id))
+      continue;
+    const floor = Number((0.6 * item.blended).toPrecision(12));
+    const successor = ranked.filter((other) => !placed.has(other.id) && other.family === item.family && other.requiresReasoning === item.requiresReasoning && other.recency > item.recency && other.blended >= floor && other.context >= item.context).sort((left, right) => right.recency - left.recency || compareSignals(right, left))[0];
+    const chosen = successor ?? item;
+    placed.add(chosen.id);
+    order.push(chosen);
+  }
+  return [...order, ...ranked.filter(({ id }) => !placed.has(id))];
 }
 function isModel(model, family, modelId) {
   return model.family === family && canonicalModelName(model.id) === canonicalModelName(modelId);

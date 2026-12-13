@@ -239,7 +239,10 @@ context length, and prompt-plus-completion price. Missing signals score zero. Wh
 the gateway declares counts only when the reference gives none. Break equal sums by
 higher raw recency, then context, then price, then lexicographically larger model ID. Malformed or
 non-finite numeric catalog signals fail loudly. Preserve the full strongest-first ranking for
-run-level fallback.
+run-level fallback. Then walk that ranking from the top and, at each place, put the newest model
+not yet placed from the same vendor that costs at least 60% as much as the model there (blended
+price), reads at least as much context and has the same reasoning requirement; models left over
+follow in the same order, so a newer model priced below its predecessor still takes its place.
 
 The judge runs two calls with reference and candidate positions swapped, at temperature zero
 except on a plan route, whose CLI cannot set temperature. It must return exactly `verdict`,

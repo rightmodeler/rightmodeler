@@ -1,4 +1,5 @@
 import {
+  blendedPrice,
   canonicalModelName,
   withoutFastTiers,
   type Assessment,
@@ -56,9 +57,11 @@ interface JudgeOutput {
 
 interface JudgeSignals {
   readonly id: string;
+  readonly family: string;
   readonly recency: number;
   readonly context: number;
   readonly price: number;
+  readonly blended: number;
   readonly requiresReasoning: boolean;
   readonly strength: number;
 }
@@ -173,9 +176,11 @@ export function pickJudges(
 
   const rawSignals = eligible.map((model) => ({
     id: model.id,
+    family: model.family,
     recency: model.releasedAt ?? 0,
     context: model.contextLength,
     price: (model.pricing?.input ?? 0) + (model.pricing?.output ?? 0),
+    blended: blendedPrice(model) ?? 0,
     requiresReasoning: model.requiresReasoning === true,
   }));
   const recencies = rawSignals.map((signals) => signals.recency);
@@ -190,10 +195,42 @@ export function pickJudges(
   }));
 
   const sorted = signals.sort((left, right) => compareSignals(right, left));
-  return [
+  return withSuccessors([
     ...sorted.filter((item) => !item.requiresReasoning),
     ...sorted.filter((item) => item.requiresReasoning),
-  ].map(({ id }) => id);
+  ]).map(({ id }) => id);
+}
+
+// Price stands in for size in the sum above, so a newer model priced below its
+// predecessor would lose to it. At each place, the newest model not yet placed
+// from the same vendor that costs at least 60% as much as the model there,
+// reads at least as much context and has the same reasoning requirement takes
+// the place; models left over follow in the order above.
+function withSuccessors(ranked: readonly JudgeSignals[]): JudgeSignals[] {
+  const placed = new Set<string>();
+  const order: JudgeSignals[] = [];
+  for (const item of ranked) {
+    if (placed.has(item.id)) continue;
+    const floor = Number((0.6 * item.blended).toPrecision(12));
+    const successor = ranked
+      .filter(
+        (other) =>
+          !placed.has(other.id) &&
+          other.family === item.family &&
+          other.requiresReasoning === item.requiresReasoning &&
+          other.recency > item.recency &&
+          other.blended >= floor &&
+          other.context >= item.context,
+      )
+      .sort(
+        (left, right) =>
+          right.recency - left.recency || compareSignals(right, left),
+      )[0];
+    const chosen = successor ?? item;
+    placed.add(chosen.id);
+    order.push(chosen);
+  }
+  return [...order, ...ranked.filter(({ id }) => !placed.has(id))];
 }
 
 // The same model under another route's id: the same vendor and the same last

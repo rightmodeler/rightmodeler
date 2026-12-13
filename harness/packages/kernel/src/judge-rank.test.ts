@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { ModelCatalogEntry } from "@rightmodeler/core";
+import { blendedPrice, type ModelCatalogEntry } from "@rightmodeler/core";
 
 import { pickJudges } from "./judge.js";
 import { sumOrder } from "./test-utils/judge-order.js";
@@ -39,9 +39,49 @@ const claudeLogin = [
 
 const pair = { candidateFamily: "openai", referenceFamily: "google" };
 
+const newer = date("2026-11-01");
+const opus55 = claudeLogin[0]!;
+const withModel = (added: ModelCatalogEntry) => [...claudeLogin, added];
+
 describe("judge ranking on a Claude login", () => {
-  it("ranks the list by the sum of the three percentiles", () => {
-    expect(pickJudges(claudeLogin, pair)[0]).toBe("anthropic/claude-opus-5");
+  it("picks Claude Opus 5.5, though it costs less than Claude Opus 5", () => {
+    expect(sumOrder(claudeLogin)[0]).toBe("anthropic/claude-opus-5");
+    expect(pickJudges(claudeLogin, pair)[0]).toBe("anthropic/claude-opus-5.5");
+  });
+
+  it("picks a newer flagship that costs 20% less", () => {
+    const added = model("anthropic/x-flagship", [3.2, 16], newer);
+    expect(pickJudges(withModel(added), pair)[0]).toBe(added.id);
+  });
+
+  it("keeps a newer model at half the price below the flagship", () => {
+    const added = model("anthropic/x-mid", [2, 10], newer);
+    expect(pickJudges(withModel(added), pair)[0]).toBe(opus55.id);
+  });
+
+  it("does not let a newer model with less context take the place", () => {
+    const added = model("anthropic/x-short", [4, 20], newer, 200_000);
+    expect(pickJudges(withModel(added), pair)[0]).toBe(opus55.id);
+  });
+
+  it("never picks a newer small model at 10% of the price", () => {
+    const added = model("anthropic/x-small", [0.4, 2], newer);
+    expect(pickJudges(withModel(added), pair)[0]).toBe(opus55.id);
+  });
+
+  it("never picks a model with no release date", () => {
+    const added = model("anthropic/x-undated", [4, 20], null);
+    expect(pickJudges(withModel(added), pair)[0]).toBe(opus55.id);
+  });
+
+  it("does not let another vendor's newer model take a place", () => {
+    const added = model("acme/x-flagship", [3.2, 16], newer);
+    const order = pickJudges(withModel(added), pair);
+    expect(order[0]).toBe(opus55.id);
+    // It moves up only by the places a successor left behind.
+    expect(order.indexOf(added.id)).toBeLessThanOrEqual(
+      sumOrder(withModel(added)).indexOf(added.id),
+    );
   });
 });
 
@@ -93,14 +133,53 @@ async function forEachCatalog(
   return count;
 }
 
+// Whether `next` may take the place of `model` under the rule: same vendor,
+// newer, at least 60% of its price, at least its context.
+function succeeds(next: ModelCatalogEntry, model: ModelCatalogEntry): boolean {
+  return (
+    next.family === model.family &&
+    (next.releasedAt ?? 0) > (model.releasedAt ?? 0) &&
+    blendedPrice(next)! >= 0.6 * blendedPrice(model)! &&
+    next.contextLength >= model.contextLength
+  );
+}
+
+function checkRule(catalog: readonly ModelCatalogEntry[]): void {
+  const today = sumOrder(catalog);
+  const order = pickJudges(catalog, {
+    candidateFamily: "c",
+    referenceFamily: "r",
+  });
+  const byId = new Map(catalog.map((entry) => [entry.id, entry]));
+  expect([...order].sort()).toEqual([...today].sort());
+  if (new Set(catalog.map((entry) => blendedPrice(entry))).size === 1) {
+    expect(order).toEqual(today);
+  }
+  // A model falls below one it was above only when it was itself displaced by
+  // a successor, or when the model now above it is the successor of a model
+  // ranked at or above it.
+  for (const [upper, above] of today.entries()) {
+    for (const below of today.slice(upper + 1)) {
+      if (order.indexOf(below) > order.indexOf(above)) continue;
+      const lower = byId.get(below)!;
+      const displaced = catalog.some((entry) =>
+        succeeds(entry, byId.get(above)!),
+      );
+      const tookPlace = today
+        .slice(0, upper + 1)
+        .some((id) => succeeds(lower, byId.get(id)!));
+      expect(displaced || tookPlace).toBe(true);
+    }
+  }
+  const [pick, todayPick] = [byId.get(order[0]!)!, byId.get(today[0]!)!];
+  expect(pick.family).toBe(todayPick.family);
+  expect(pick.id === todayPick.id || succeeds(pick, todayPick)).toBe(true);
+}
+
 describe("judge ranking (exhaustive)", () => {
   for (const sizeA of [1, 2, 3]) {
-    it(`matches the sum of percentiles with ${sizeA} model(s) from vendor a`, async () => {
-      const count = await forEachCatalog(sizeA, (catalog) => {
-        expect(
-          pickJudges(catalog, { candidateFamily: "c", referenceFamily: "r" }),
-        ).toEqual(sumOrder(catalog));
-      });
+    it(`reorders the sum of percentiles only by the successor rule, with ${sizeA} model(s) from vendor a`, async () => {
+      const count = await forEachCatalog(sizeA, checkRule);
       expect(count).toBe(multisets(sizeA).length * 19);
     });
   }
