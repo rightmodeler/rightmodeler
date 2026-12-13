@@ -96,6 +96,20 @@ Options:
                                       terminal keep the candidates' route saved
                                       for this repository (choices: "codex",
                                       "claude-code")
+  --allow-same-vendor-judge           let the judge on your Codex or Claude Code
+                                      login also grade candidates and recorded
+                                      models from its own vendor; it is never
+                                      one of the two models compared, and its
+                                      grades are kept apart from other evidence
+                                      and labelled
+  --judge-model <id>                  choose the judge model: an id the judge's
+                                      route lists (vendor/model, or the model
+                                      alone); it alone judges, and the run stops
+                                      when a judge rule excludes it. Without it,
+                                      a judge on your Codex or Claude Code login
+                                      is the model you have set up as that CLI's
+                                      default, and an API judge is the top of
+                                      rightmodeler's ranking
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
                                       completes
@@ -193,6 +207,20 @@ Options:
                                       terminal keep the candidates' route saved
                                       for this repository (choices: "codex",
                                       "claude-code")
+  --allow-same-vendor-judge           let the judge on your Codex or Claude Code
+                                      login also grade candidates and recorded
+                                      models from its own vendor; it is never
+                                      one of the two models compared, and its
+                                      grades are kept apart from other evidence
+                                      and labelled
+  --judge-model <id>                  choose the judge model: an id the judge's
+                                      route lists (vendor/model, or the model
+                                      alone); it alone judges, and the run stops
+                                      when a judge rule excludes it. Without it,
+                                      a judge on your Codex or Claude Code login
+                                      is the model you have set up as that CLI's
+                                      default, and an API judge is the top of
+                                      rightmodeler's ranking
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
                                       completes
@@ -450,6 +478,20 @@ Options:
                                       terminal keep the candidates' route saved
                                       for this repository (choices: "codex",
                                       "claude-code")
+  --allow-same-vendor-judge           let the judge on your Codex or Claude Code
+                                      login also grade candidates and recorded
+                                      models from its own vendor; it is never
+                                      one of the two models compared, and its
+                                      grades are kept apart from other evidence
+                                      and labelled
+  --judge-model <id>                  choose the judge model: an id the judge's
+                                      route lists (vendor/model, or the model
+                                      alone); it alone judges, and the run stops
+                                      when a judge rule excludes it. Without it,
+                                      a judge on your Codex or Claude Code login
+                                      is the model you have set up as that CLI's
+                                      default, and an API judge is the top of
+                                      rightmodeler's ranking
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
                                       completes
@@ -574,6 +616,20 @@ Options:
                                       terminal keep the candidates' route saved
                                       for this repository (choices: "codex",
                                       "claude-code")
+  --allow-same-vendor-judge           let the judge on your Codex or Claude Code
+                                      login also grade candidates and recorded
+                                      models from its own vendor; it is never
+                                      one of the two models compared, and its
+                                      grades are kept apart from other evidence
+                                      and labelled
+  --judge-model <id>                  choose the judge model: an id the judge's
+                                      route lists (vendor/model, or the model
+                                      alone); it alone judges, and the run stops
+                                      when a judge rule excludes it. Without it,
+                                      a judge on your Codex or Claude Code login
+                                      is the model you have set up as that CLI's
+                                      default, and an API judge is the top of
+                                      rightmodeler's ranking
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
                                       completes

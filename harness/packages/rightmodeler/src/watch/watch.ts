@@ -38,6 +38,7 @@ import {
 } from "../github/index.js";
 import { escapeCell, percent } from "../report/format.js";
 import { putContractArtifact } from "../contract-validation.js";
+import { sameVendorGrading } from "../protocol.js";
 import {
   derivePrState,
   readPrLifecycleEvents,
@@ -195,7 +196,7 @@ async function appendLifecycleEvent(
 
 function evidenceReply(verdicts: readonly ApplyVerdict[]): string {
   return verdicts
-    .map(({ verdict, caps }) => {
+    .map(({ verdict, caps, sameVendorJudge }) => {
       const cases = verdict.caseIds.filter((caseId) =>
         caseIdPattern.test(caseId),
       );
@@ -217,6 +218,12 @@ function evidenceReply(verdicts: readonly ApplyVerdict[]): string {
         ),
         "",
         `Caps: ${caps.map(({ name, value }) => `${name} ${value}`).join(", ") || "none"}`,
+        ...(sameVendorJudge === undefined
+          ? []
+          : [
+              "",
+              `This decision was ${sameVendorGrading(sameVendorJudge)}, allowed with \`--allow-same-vendor-judge\`. That judge is never one of the two models compared.`,
+            ]),
       ];
       return table.join("\n");
     })

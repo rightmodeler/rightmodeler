@@ -18,6 +18,8 @@ export interface RouteHandle {
   readonly provider: ProviderClient;
   callable(): Promise<ModelCatalogEntry[]>;
   known(): Promise<ModelCatalogEntry[]>;
+  // On a login: the model the user has set up as the CLI's default.
+  defaultModel?(): Promise<string | undefined>;
 }
 
 export function apiRoute(
@@ -48,5 +50,6 @@ export function planRoute(
     provider,
     callable: () => provider.listModels(),
     known: () => provider.knownModels(),
+    defaultModel: () => provider.defaultModel(),
   };
 }

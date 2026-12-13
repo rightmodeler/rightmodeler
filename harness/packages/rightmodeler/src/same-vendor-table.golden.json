@@ -1,0 +1,146 @@
+{
+  "api x claude-login x recorded judge x candidate judge (anthropic/lite-1) x opt-in off": {
+    "outcome": "stopped",
+    "code": "no_neutral_judge",
+    "warnings": ["judge_vendor_candidates_dropped"],
+    "kept": []
+  },
+  "api x claude-login x recorded judge x candidate other (acme/small-1) x opt-in off": {
+    "outcome": "stopped",
+    "code": "no_neutral_judge",
+    "warnings": [],
+    "kept": []
+  },
+  "api x claude-login x recorded other x candidate judge (anthropic/lite-1) x opt-in off": {
+    "outcome": "stopped",
+    "code": "no_neutral_judge",
+    "warnings": ["judge_vendor_candidates_dropped"],
+    "kept": []
+  },
+  "api x claude-login x recorded other x candidate other (acme/small-1) x opt-in off": {
+    "outcome": "judged",
+    "warnings": [],
+    "kept": ["acme/small-1"],
+    "judgeCalls": 168
+  },
+  "api x codex-login x recorded judge x candidate judge (openai/lite-1) x opt-in off": {
+    "outcome": "stopped",
+    "code": "no_neutral_judge",
+    "warnings": ["judge_vendor_candidates_dropped"],
+    "kept": []
+  },
+  "api x codex-login x recorded judge x candidate other (acme/small-1) x opt-in off": {
+    "outcome": "stopped",
+    "code": "no_neutral_judge",
+    "warnings": [],
+    "kept": []
+  },
+  "api x codex-login x recorded other x candidate judge (openai/lite-1) x opt-in off": {
+    "outcome": "stopped",
+    "code": "no_neutral_judge",
+    "warnings": ["judge_vendor_candidates_dropped"],
+    "kept": []
+  },
+  "api x codex-login x recorded other x candidate other (acme/small-1) x opt-in off": {
+    "outcome": "judged",
+    "warnings": [],
+    "kept": ["acme/small-1"],
+    "judgeCalls": 168
+  },
+  "other-login x claude-login x recorded judge x candidate judge (anthropic/claude-haiku-4.5) x opt-in off": {
+    "outcome": "error",
+    "code": "named_candidates_ineligible",
+    "warnings": ["shortlist_candidate_left_out"],
+    "kept": []
+  },
+  "other-login x claude-login x recorded judge x candidate other (openai/gpt-5.6-luna) x opt-in off": {
+    "outcome": "stopped",
+    "code": "no_neutral_judge",
+    "warnings": [],
+    "kept": []
+  },
+  "other-login x claude-login x recorded other x candidate judge (anthropic/claude-haiku-4.5) x opt-in off": {
+    "outcome": "error",
+    "code": "named_candidates_ineligible",
+    "warnings": ["shortlist_candidate_left_out"],
+    "kept": []
+  },
+  "other-login x claude-login x recorded other x candidate other (openai/gpt-5.6-luna) x opt-in off": {
+    "outcome": "judged",
+    "warnings": [],
+    "kept": ["openai/gpt-5.6-luna"],
+    "judgeCalls": 168
+  },
+  "other-login x codex-login x recorded judge x candidate judge (openai/gpt-5.6-luna) x opt-in off": {
+    "outcome": "error",
+    "code": "named_candidates_ineligible",
+    "warnings": ["shortlist_candidate_left_out"],
+    "kept": []
+  },
+  "other-login x codex-login x recorded judge x candidate other (anthropic/claude-haiku-4.5) x opt-in off": {
+    "outcome": "stopped",
+    "code": "no_neutral_judge",
+    "warnings": [],
+    "kept": []
+  },
+  "other-login x codex-login x recorded other x candidate judge (openai/gpt-5.6-luna) x opt-in off": {
+    "outcome": "error",
+    "code": "named_candidates_ineligible",
+    "warnings": ["shortlist_candidate_left_out"],
+    "kept": []
+  },
+  "other-login x codex-login x recorded other x candidate other (anthropic/claude-haiku-4.5) x opt-in off": {
+    "outcome": "judged",
+    "warnings": [],
+    "kept": ["anthropic/claude-haiku-4.5"],
+    "judgeCalls": 168
+  },
+  "same-login x claude-login x recorded judge x candidate judge (anthropic/claude-haiku-4.5) x opt-in off": {
+    "outcome": "stopped",
+    "code": "no_neutral_judge",
+    "warnings": ["judge_vendor_candidates_dropped"],
+    "kept": []
+  },
+  "same-login x claude-login x recorded judge x candidate other (acme/small-1) x opt-in off": {
+    "outcome": "error",
+    "code": "unknown_candidate",
+    "warnings": [],
+    "kept": []
+  },
+  "same-login x claude-login x recorded other x candidate judge (anthropic/claude-haiku-4.5) x opt-in off": {
+    "outcome": "stopped",
+    "code": "no_neutral_judge",
+    "warnings": ["judge_vendor_candidates_dropped"],
+    "kept": []
+  },
+  "same-login x claude-login x recorded other x candidate other (acme/small-1) x opt-in off": {
+    "outcome": "error",
+    "code": "unknown_candidate",
+    "warnings": [],
+    "kept": []
+  },
+  "same-login x codex-login x recorded judge x candidate judge (openai/gpt-5.6-luna) x opt-in off": {
+    "outcome": "stopped",
+    "code": "no_neutral_judge",
+    "warnings": ["judge_vendor_candidates_dropped"],
+    "kept": []
+  },
+  "same-login x codex-login x recorded judge x candidate other (acme/small-1) x opt-in off": {
+    "outcome": "error",
+    "code": "unknown_candidate",
+    "warnings": [],
+    "kept": []
+  },
+  "same-login x codex-login x recorded other x candidate judge (openai/gpt-5.6-luna) x opt-in off": {
+    "outcome": "stopped",
+    "code": "no_neutral_judge",
+    "warnings": ["judge_vendor_candidates_dropped"],
+    "kept": []
+  },
+  "same-login x codex-login x recorded other x candidate other (acme/small-1) x opt-in off": {
+    "outcome": "error",
+    "code": "unknown_candidate",
+    "warnings": [],
+    "kept": []
+  }
+}

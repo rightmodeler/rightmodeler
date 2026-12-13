@@ -223,7 +223,14 @@ stands in for an unreachable external evaluator: a candidate or recorded model w
 names no vendor stops the run with exit 2 `judge_family_unknown`, and no eligible third-vendor
 judge stops it with exit 2 `no_neutral_judge`. When the judge runs through a plan route
 (`claude-login` or `codex-login`), candidates from the judge's vendor are left out with a
-`judge_vendor_candidates_dropped` warning. When the catalog publishes no prices, price at least
+`judge_vendor_candidates_dropped` warning. With `--allow-same-vendor-judge` and the judge on a
+login, those candidates stay and a recorded model from the judge's vendor does not stop the
+run: the judge is ranked among the login's other models and is never the candidate's own model
+nor the recorded model, under any spelling of their ids: a model of the same vendor counts as
+one of them when its name matches the way catalogs match names (ignoring case, a dated snapshot
+suffix, and dots for dashes). Its grades carry
+`sameVendorJudge` in the assessment's `artifactRef`, and the warning `same_vendor_judge` names
+what it grades. When the catalog publishes no prices, price at least
 one third-family model with `--pricing-file` or `--catalog-reference`.
 
 Rank eligible judges by the sum of equal-weight percentile signals for release/creation recency,
@@ -232,7 +239,14 @@ context length, and prompt-plus-completion price. Missing signals score zero. Wh
 the gateway declares counts only when the reference gives none. Break equal sums by
 higher raw recency, then context, then price, then lexicographically larger model ID. Malformed or
 non-finite numeric catalog signals fail loudly. Preserve the full strongest-first ranking for
-run-level fallback.
+run-level fallback. Then walk that ranking from the top and, at each place, put the newest model
+not yet placed from the same vendor that costs at least 60% as much as the model there (blended
+price), reads at least as much context and has the same reasoning requirement; models left over
+follow in the same order, so a newer model priced below its predecessor still takes its place.
+`--judge-model <id>` chooses the judge model instead: it judges alone, and a rule that excludes
+it stops the run with `no_neutral_judge`. Without it, a judge on a login is the model the user
+has set up as that CLI's default, ahead of the ranking, except where a rule excludes it
+(`judge_default_model_unused`).
 
 The judge runs two calls with reference and candidate positions swapped, at temperature zero
 except on a plan route, whose CLI cannot set temperature. It must return exactly `verdict`,

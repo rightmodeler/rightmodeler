@@ -462,6 +462,38 @@ describe("watchOnce", () => {
     expect((await watchOnce(watchInput(harness))).status).toBe("quiet");
   });
 
+  it("keeps the same-vendor label in its evidence reply, and only where the verdict carries it", async () => {
+    for (const sameVendorJudge of [undefined, ["candidate"] as const]) {
+      const harness = await createHarness();
+      await control(harness.stub, "/__test/reviews", {
+        ...repository,
+        pullNumber: harness.prNumber,
+        user: "owner",
+        state: "COMMENTED",
+        body: "Open question: what evidence supports summarize?",
+      });
+      await watchOnce({
+        ...watchInput(harness),
+        verdicts: harness.verdicts.map((verdict) =>
+          sameVendorJudge === undefined
+            ? verdict
+            : { ...verdict, sameVendorJudge },
+        ),
+      });
+      const [comment] = postedComments(harness.stub, harness.prNumber);
+      const body = String(
+        (comment?.body as Record<string, unknown> | undefined)?.body,
+      );
+      if (sameVendorJudge === undefined) {
+        expect(body).not.toContain("same vendor");
+      } else {
+        expect(body).toContain(
+          "This decision was graded by a judge from the same vendor as the candidate, allowed with `--allow-same-vendor-judge`. That judge is never one of the two models compared.",
+        );
+      }
+    }
+  });
+
   it("answers an unhandled human issue comment without magic wording", async () => {
     const harness = await createHarness();
     await control(harness.stub, "/__test/issue-comments", {

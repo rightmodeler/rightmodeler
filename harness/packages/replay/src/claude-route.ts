@@ -1,4 +1,5 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 import type { Substitution } from "@rightmodeler/core";
@@ -76,6 +77,29 @@ function count(usage: JsonObject | undefined, key: string): number {
   return typeof value === "number" ? value : 0;
 }
 
+// The model the user has set up for Claude Code, in its own order: the
+// ANTHROPIC_MODEL variable, the model setting in the user settings file, the
+// ANTHROPIC_DEFAULT_MODEL variable, else the account's default. Calls run
+// with --setting-sources "" and without ANTHROPIC_* variables, so claude
+// itself never reads these there.
+async function configuredModel(env: NodeJS.ProcessEnv): Promise<string> {
+  const settingsFile = join(
+    env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"),
+    "settings.json",
+  );
+  const settings = object(
+    await readFile(settingsFile, "utf8").then(
+      (text) => JSON.parse(text) as unknown,
+      () => undefined,
+    ),
+  );
+  return (
+    [env.ANTHROPIC_MODEL, settings?.model, env.ANTHROPIC_DEFAULT_MODEL].find(
+      (value): value is string => typeof value === "string" && value !== "",
+    ) ?? "default"
+  );
+}
+
 function unreportedPayment(): PlanRouteUnavailableError {
   return new PlanRouteUnavailableError(
     "claude did not report how the call was paid for, so this claude version changed a shape rightmodeler relies on.",
@@ -149,7 +173,7 @@ export const claudeAdapter: PlanAdapter = {
     }
   },
 
-  async listModels(run) {
+  async listModels(run, env) {
     const result = await run(
       [
         "-p",
@@ -183,6 +207,12 @@ export const claudeAdapter: PlanAdapter = {
         updateRemedy,
       );
     }
+    const setting = await configuredModel(env);
+    const chosen = models
+      .map((model) => object(model))
+      .find(
+        (model) => model?.value === setting || model?.resolvedModel === setting,
+      )?.resolvedModel;
     const cliModels = new Set<string>();
     for (const model of models) {
       const value = object(model)?.value;
@@ -198,7 +228,10 @@ export const claudeAdapter: PlanAdapter = {
       }
       cliModels.add(resolvedModel);
     }
-    return [...cliModels].map((cliModel) => ({ cliModel }));
+    return [...cliModels].map((cliModel) => ({
+      cliModel,
+      ...(cliModel === chosen ? { isDefault: true } : {}),
+    }));
   },
 
   async call(run, input): Promise<PlanCallResult> {
