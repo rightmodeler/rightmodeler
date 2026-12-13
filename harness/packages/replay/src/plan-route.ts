@@ -74,9 +74,18 @@ export interface PlanProviderOptions {
 
 export interface PlanProvider extends ProviderClient {
   knownModels(): Promise<ModelCatalogEntry[]>;
-  // The listed, priced model the user has set up as the CLI's default, when
-  // rightmodeler can tell which one it is.
-  defaultModel(): Promise<string | undefined>;
+  // The model the user has set up as the CLI's default, when rightmodeler can
+  // tell: its name, its catalog id when the route lists and prices it, and
+  // otherwise why the route leaves it out.
+  defaultModel(): Promise<PlanDefaultModel | undefined>;
+  // Why the route leaves out a model the CLI knows by this name, if it does.
+  leftOutReason(name: string): Promise<string | undefined>;
+}
+
+export interface PlanDefaultModel {
+  readonly name: string;
+  readonly id?: string;
+  readonly leftOut?: string;
 }
 
 export interface RunCliResult {
@@ -127,7 +136,8 @@ export interface PlanAdapter {
   childEnv(stripped: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
   checkLogin(run: RunCli): Promise<void>;
   // isDefault marks the model the user has set up as the CLI's default, read
-  // from the CLI's own settings without a model call.
+  // from the CLI's own settings without a model call; leftOut gives why the
+  // route never calls a model the CLI knows.
   listModels(
     run: RunCli,
     env: NodeJS.ProcessEnv,
@@ -136,6 +146,7 @@ export interface PlanAdapter {
       readonly cliModel: string;
       readonly contextWindow?: number;
       readonly isDefault?: boolean;
+      readonly leftOut?: string;
     }>
   >;
   call(
@@ -399,7 +410,8 @@ export function createPlanProvider(
   let preflight: Promise<RunCli> | undefined;
   let known: Promise<ModelCatalogEntry[]> | undefined;
   let callable: Promise<ModelCatalogEntry[]> | undefined;
-  let defaultId: string | undefined;
+  let defaultChoice: PlanDefaultModel | undefined;
+  const leftOutByName = new Map<string, string>();
   let latch:
     BlockedError | PlanLoginError | PlanRouteUnavailableError | undefined;
 
@@ -459,7 +471,12 @@ export function createPlanProvider(
       const priced = await knownModels();
       const entries: ModelCatalogEntry[] = [];
       const unpriced: string[] = [];
-      for (const { cliModel, contextWindow, isDefault } of listed) {
+      for (const { cliModel, contextWindow, isDefault, leftOut } of listed) {
+        if (leftOut !== undefined) {
+          leftOutByName.set(cliModel, leftOut);
+          if (isDefault === true) defaultChoice = { name: cliModel, leftOut };
+          continue;
+        }
         const canonical = priced.filter(
           ({ id, family }) =>
             family === vendor &&
@@ -470,9 +487,15 @@ export function createPlanProvider(
           (canonical.length === 1 ? canonical[0] : undefined);
         if (match === undefined || match.pricing === null) {
           unpriced.push(cliModel);
+          const reason = `the price list ${options.priceList} has no price for it`;
+          leftOutByName.set(cliModel, reason);
+          if (isDefault === true) {
+            defaultChoice = { name: cliModel, leftOut: reason };
+          }
           continue;
         }
-        if (isDefault === true) defaultId = match.id;
+        if (isDefault === true)
+          defaultChoice = { name: cliModel, id: match.id };
         if (cliModelById.has(match.id)) continue;
         cliModelById.set(match.id, cliModel);
         entries.push({
@@ -592,9 +615,21 @@ export function createPlanProvider(
     });
   }
 
-  async function defaultModel(): Promise<string | undefined> {
+  async function defaultModel(): Promise<PlanDefaultModel | undefined> {
     await listModels();
-    return defaultId;
+    return defaultChoice;
+  }
+
+  async function leftOutReason(name: string): Promise<string | undefined> {
+    await listModels();
+    const bare = name.startsWith(`${vendor}/`)
+      ? name.slice(vendor.length + 1)
+      : name;
+    return [...leftOutByName].find(
+      ([cliModel]) =>
+        cliModel === bare ||
+        canonicalModelName(cliModel) === canonicalModelName(bare),
+    )?.[1];
   }
 
   return {
@@ -602,6 +637,7 @@ export function createPlanProvider(
     listModels,
     knownModels,
     defaultModel,
+    leftOutReason,
     chat,
   };
 }

@@ -7148,9 +7148,36 @@ async function chooseJudgeModel(
 ): Promise<void> {
   const name = context.judgeModel;
   if (name !== undefined) {
-    const entry =
-      judgeCatalog.find(({ id }) => id === name) ??
-      judgeCatalog.find(({ id }) => id.slice(id.indexOf("/") + 1) === name);
+    const exact = judgeCatalog.filter(({ id }) => id === name);
+    const matches =
+      exact.length > 0
+        ? exact
+        : judgeCatalog.filter(
+            ({ id }) => id.slice(id.indexOf("/") + 1) === name,
+          );
+    if (matches.length > 1) {
+      throw new ProtocolError({
+        exitCode: 2,
+        code: "invalid_option",
+        message: `--judge-model ${name} names more than one model the judge's route offers: ${matches
+          .map(({ id }) => id)
+          .sort(compareText)
+          .join(", ")}.`,
+        remedy: "Pass the full id (vendor/model) to --judge-model.",
+      });
+    }
+    const entry = matches[0];
+    const leftOut =
+      entry === undefined ? await route.leftOutReason?.(name) : undefined;
+    if (leftOut !== undefined) {
+      throw new ProtocolError({
+        exitCode: 2,
+        code: "invalid_option",
+        message: `--judge-model ${name} is a model the ${context.routes!.judge} route leaves out: ${leftOut}.`,
+        remedy:
+          "Pass a model the route lists to --judge-model, or leave it out to let rightmodeler choose the judge.",
+      });
+    }
     if (entry === undefined) {
       throw new ProtocolError({
         exitCode: 2,
@@ -7169,15 +7196,17 @@ async function chooseJudgeModel(
   if (route.defaultModel === undefined || context.existingRunId !== undefined) {
     return;
   }
-  const id = await route.defaultModel();
-  if (id === undefined) {
+  const chosen = await route.defaultModel();
+  if (chosen?.id === undefined) {
     context.reporter.warning(
       "judge_default_model_unused",
-      `rightmodeler could not tell which listed model you have set up as the default for the ${context.routes!.judge} judge, so the judge is the top of its ranking. Choose the judge model with --judge-model <id>.`,
+      chosen === undefined
+        ? `rightmodeler could not tell which model you have set up as the default for the ${context.routes!.judge} judge, so the judge is the top of its ranking. Choose the judge model with --judge-model <id>.`
+        : `${chosen.name}, the model you have set up as the default for the ${context.routes!.judge} judge, is left out: ${chosen.leftOut}. The judge is the top of its ranking instead. Choose the judge model with --judge-model <id>.`,
     );
     return;
   }
-  context.judgeChoice = { id, named: false };
+  context.judgeChoice = { id: chosen.id, named: false };
 }
 
 type JudgeComparison = (

@@ -87,17 +87,41 @@ async function configuredModel(env: NodeJS.ProcessEnv): Promise<string> {
     env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"),
     "settings.json",
   );
-  const settings = object(
-    await readFile(settingsFile, "utf8").then(
-      (text) => JSON.parse(text) as unknown,
-      () => undefined,
-    ),
-  );
+  // A settings file that cannot be read or parsed sets up nothing here; it is
+  // never a reason to stop the route.
+  let settings: JsonObject | undefined;
+  try {
+    settings = object(
+      JSON.parse(
+        (await readFile(settingsFile, "utf8")).replace(/^﻿/u, ""),
+      ) as unknown,
+    );
+  } catch {
+    settings = undefined;
+  }
   return (
     [env.ANTHROPIC_MODEL, settings?.model, env.ANTHROPIC_DEFAULT_MODEL].find(
       (value): value is string => typeof value === "string" && value !== "",
     ) ?? "default"
   );
+}
+
+// Why the route leaves a model of the initialize answer out: in non-interactive
+// mode Claude Code can bill these to usage credits without asking.
+function excludedReason(
+  value: unknown,
+  resolvedModel: string,
+): string | undefined {
+  if (resolvedModel.startsWith("claude-fable")) {
+    return "Claude Code can bill a Fable model to usage credits without asking in non-interactive mode";
+  }
+  if (
+    resolvedModel.includes("[1m]") ||
+    (typeof value === "string" && value.includes("[1m]"))
+  ) {
+    return "Claude Code can bill a 1M-context variant to usage credits without asking in non-interactive mode";
+  }
+  return undefined;
 }
 
 function unreportedPayment(): PlanRouteUnavailableError {
@@ -212,26 +236,47 @@ export const claudeAdapter: PlanAdapter = {
       .map((model) => object(model))
       .find(
         (model) => model?.value === setting || model?.resolvedModel === setting,
-      )?.resolvedModel;
-    const cliModels = new Set<string>();
+      );
+    const kept = new Set<string>();
+    const leftOut = new Map<string, string>();
     for (const model of models) {
       const value = object(model)?.value;
       const resolvedModel = object(model)?.resolvedModel;
-      if (
-        typeof resolvedModel !== "string" ||
-        resolvedModel.length === 0 ||
-        (typeof value === "string" && value.includes("[1m]")) ||
-        resolvedModel.includes("[1m]") ||
-        resolvedModel.startsWith("claude-fable")
-      ) {
+      if (typeof resolvedModel !== "string" || resolvedModel.length === 0) {
         continue;
       }
-      cliModels.add(resolvedModel);
+      const reason = excludedReason(value, resolvedModel);
+      if (reason === undefined) kept.add(resolvedModel);
+      else leftOut.set(resolvedModel, reason);
     }
-    return [...cliModels].map((cliModel) => ({
-      cliModel,
-      ...(cliModel === chosen ? { isDefault: true } : {}),
-    }));
+    const chosenModel =
+      typeof chosen?.resolvedModel === "string"
+        ? chosen.resolvedModel
+        : undefined;
+    const chosenReason =
+      chosen === undefined
+        ? "claude does not list it"
+        : excludedReason(chosen.value, chosenModel ?? "");
+    return [
+      ...[...kept].map((cliModel) => ({
+        cliModel,
+        ...(cliModel === chosenModel && chosenReason === undefined
+          ? { isDefault: true }
+          : {}),
+      })),
+      ...[...leftOut]
+        .filter(([cliModel]) => !kept.has(cliModel))
+        .map(([cliModel, reason]) => ({ cliModel, leftOut: reason })),
+      ...(chosenReason === undefined
+        ? []
+        : [
+            {
+              cliModel: chosenModel ?? setting,
+              isDefault: true,
+              leftOut: chosenReason,
+            },
+          ]),
+    ];
   },
 
   async call(run, input): Promise<PlanCallResult> {

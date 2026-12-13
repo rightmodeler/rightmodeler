@@ -4,6 +4,7 @@ import {
   createProvider,
   type CreateProviderOptions,
   type ModelCatalogEntry,
+  type PlanDefaultModel,
   type PlanProviderOptions,
   type PlanRouteKind,
   type ProviderClient,
@@ -18,8 +19,10 @@ export interface RouteHandle {
   readonly provider: ProviderClient;
   callable(): Promise<ModelCatalogEntry[]>;
   known(): Promise<ModelCatalogEntry[]>;
-  // On a login: the model the user has set up as the CLI's default.
-  defaultModel?(): Promise<string | undefined>;
+  // On a login: the model the user has set up as the CLI's default, and why
+  // the route leaves out a model the CLI knows.
+  defaultModel?(): Promise<PlanDefaultModel | undefined>;
+  leftOutReason?(name: string): Promise<string | undefined>;
 }
 
 export function apiRoute(
@@ -51,5 +54,6 @@ export function planRoute(
     callable: () => provider.listModels(),
     known: () => provider.knownModels(),
     defaultModel: () => provider.defaultModel(),
+    leftOutReason: (name) => provider.leftOutReason(name),
   };
 }

@@ -275,7 +275,7 @@ export function createCodexAdapter(
           updateRemedy,
         );
       }
-      return models.flatMap((model) => {
+      const listed = models.flatMap((model) => {
         const entry = object(model)!;
         if (entry.visibility !== "list") return [];
         return [
@@ -288,6 +288,17 @@ export function createCodexAdapter(
           },
         ];
       });
+      return configured === undefined ||
+        listed.some(({ cliModel }) => cliModel === configured)
+        ? listed
+        : [
+            ...listed,
+            {
+              cliModel: configured,
+              isDefault: true,
+              leftOut: "codex does not list it",
+            },
+          ];
     },
 
     async call(run, input): Promise<PlanCallResult> {

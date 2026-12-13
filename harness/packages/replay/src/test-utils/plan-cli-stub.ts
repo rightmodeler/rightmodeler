@@ -73,7 +73,7 @@ export async function planStubHarness(
     readonly priceList?: string;
     readonly callTimeoutMs?: number;
     // Written to the Claude Code user settings file the harness points at.
-    readonly settings?: Readonly<Record<string, unknown>>;
+    readonly settings?: Readonly<Record<string, unknown>> | string;
   } = {},
 ): Promise<PlanStubHarness> {
   const root = await mkdtemp(join(tmpdir(), "rightmodeler-stub-harness-"));
@@ -84,7 +84,9 @@ export async function planStubHarness(
   if (options.settings !== undefined) {
     await writeFile(
       join(claudeConfig, "settings.json"),
-      JSON.stringify(options.settings),
+      typeof options.settings === "string"
+        ? options.settings
+        : JSON.stringify(options.settings),
     );
   }
   const env: NodeJS.ProcessEnv = { ...process.env };

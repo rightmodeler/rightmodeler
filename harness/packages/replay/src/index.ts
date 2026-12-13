@@ -24,6 +24,7 @@ export {
   PlanLoginError,
   planRouteVendors,
   PlanRouteUnavailableError,
+  type PlanDefaultModel,
   type PlanProvider,
   type PlanProviderOptions,
   type PlanRouteKind,

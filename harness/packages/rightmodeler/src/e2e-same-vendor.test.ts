@@ -669,6 +669,68 @@ describe("built CLI with a judge from the same vendor", () => {
         }),
       );
       expect(judges).toEqual(new Set(["openai/gpt-7-nova"]));
+      // No Codex default is set up in this CODEX_HOME, so the ranking picks.
+      expect(
+        warningMessages(result.stderr, "judge_default_model_unused"),
+      ).toHaveLength(1);
+    } finally {
+      await stub.close();
+    }
+  });
+
+  // The model set up as the Codex default is the candidate itself: a judge
+  // from the same vendor is never one of the two models compared, so the
+  // ranking judges that comparison and the warning says so, once.
+  it("judges with the ranking where the Codex default is the candidate, and warns once", async () => {
+    const { root, repo } = await fixtureCopy("same-vendor-default-candidate");
+    const traces = await narrowDemoFixtureForApply(root, repo);
+    const stub = await startRenamedCatalogStub({
+      "acme/small-1": "openai/gpt-5.6-sol",
+    });
+    try {
+      const env = await codexEnv(root, "default-candidate");
+      await writeFile(
+        join(env.CODEX_HOME, "config.toml"),
+        'model = "gpt-5.6-sol"\n',
+      );
+      const result = await runCli(
+        [
+          "init",
+          "--traces",
+          traces,
+          "--base-url",
+          `http://127.0.0.1:${stub.port}/v1`,
+          "--api-key-env",
+          apiKeyEnv,
+          "--judge",
+          "codex",
+          "--allow-same-vendor-judge",
+          "--candidate",
+          "openai/gpt-5.6-sol",
+          "--catalog-reference",
+          planPrices,
+          "--output",
+          "json",
+          "--repo",
+          repo,
+        ],
+        { env },
+      );
+      expect([0, 1], result.stderr).toContain(result.code);
+      const judges = new Set(
+        (
+          await readLedger(new FsStore(join(repo, ".rightmodeler")), "project")
+        ).assessments.flatMap(({ artifactRef }) => {
+          const ref = artifactRef as { judgeModel?: string };
+          return ref.judgeModel === undefined ? [] : [ref.judgeModel];
+        }),
+      );
+      expect(judges).toEqual(new Set(["openai/gpt-6-astra"]));
+      expect(
+        warningMessages(result.stderr, "judge_default_model_unused"),
+      ).toEqual([
+        "openai/gpt-5.6-sol, the model you have set up as the default for the codex-login judge, does not judge every comparison: the judge is never one of the two models compared, so where openai/gpt-5.6-sol is one of them, the judge is the top of the ranking instead. Choose the judge model with --judge-model <id>.",
+      ]);
     } finally {
       await stub.close();
     }

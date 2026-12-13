@@ -2068,31 +2068,87 @@ describe("built CLI through plan routes", () => {
     return { result, judges: await judgesOf(run.repo) };
   }
 
-  it("judges with the model you have set up as the Codex default, and follows a change to it with no code change", async () => {
-    for (const slug of ["gpt-5.6-sol", "gpt-5.6-terra"]) {
-      const { result, judges } = await codexJudgeRun(
-        `codex-default-${slug}`,
-        `model = "${slug}"\n`,
-      );
-      expect(judges).toEqual([`openai/${slug}`]);
-      expect(
-        warningMessages(result.stderr, "judge_default_model_unused"),
-      ).toEqual([]);
-    }
+  it("judges with the model you have set up as the Codex default", async () => {
+    const { result, judges } = await codexJudgeRun(
+      "codex-default-sol",
+      'model = "gpt-5.6-sol"\n',
+    );
+
+    expect(judges).toEqual(["openai/gpt-5.6-sol"]);
+    expect(
+      warningMessages(result.stderr, "judge_default_model_unused"),
+    ).toEqual([]);
   }, 180_000);
 
-  it("falls back to the ranking with judge_default_model_unused when no Codex default can be read", async () => {
+  it("follows a change to the Codex default with no code change", async () => {
+    const { judges } = await codexJudgeRun(
+      "codex-default-terra",
+      'model = "gpt-5.6-terra"\n',
+    );
+
+    expect(judges).toEqual(["openai/gpt-5.6-terra"]);
+  }, 180_000);
+
+  it("falls back to the ranking with one judge_default_model_unused when no Codex default can be read", async () => {
     const { result, judges } = await codexJudgeRun(
       "codex-no-default",
       undefined,
     );
 
     expect(judges).toEqual(["openai/gpt-6-astra"]);
-    expect([
-      ...new Set(warningMessages(result.stderr, "judge_default_model_unused")),
-    ]).toEqual([
-      "rightmodeler could not tell which listed model you have set up as the default for the codex-login judge, so the judge is the top of its ranking. Choose the judge model with --judge-model <id>.",
+    expect(
+      warningMessages(result.stderr, "judge_default_model_unused"),
+    ).toEqual([
+      "rightmodeler could not tell which model you have set up as the default for the codex-login judge, so the judge is the top of its ranking. Choose the judge model with --judge-model <id>.",
     ]);
+  }, 180_000);
+
+  // A claude judge for codex candidates, estimated only, with the Claude Code
+  // user settings holding `settings`.
+  async function claudeJudgeEstimate(
+    label: string,
+    settings: Record<string, unknown>,
+    extra: readonly string[] = [],
+  ) {
+    const run = await codexRouteRun(label, "codex-login", "claude-login");
+    const configDir = join(run.root, "claude-config");
+    await mkdir(configDir, { recursive: true });
+    await writeFile(join(configDir, "settings.json"), JSON.stringify(settings));
+    const result = await runCli(run.args("estimate", extra), {
+      env: await codexEnv(run.root, label, { CLAUDE_CONFIG_DIR: configDir }),
+    });
+    return { result, records: await stubRecords(run.root, label) };
+  }
+
+  it("never judges with a Claude default the route leaves out, and says why", async () => {
+    const { result, records } = await claudeJudgeEstimate(
+      "claude-fable-default",
+      { model: "claude-fable-5-1" },
+    );
+
+    expect(result.code, result.stderr).toBe(0);
+    expect(
+      warningMessages(result.stderr, "judge_default_model_unused"),
+    ).toEqual([
+      "claude-fable-5-1, the model you have set up as the default for the claude-login judge, is left out: Claude Code can bill a Fable model to usage credits without asking in non-interactive mode. The judge is the top of its ranking instead. Choose the judge model with --judge-model <id>.",
+    ]);
+    expect(modelCalls(records)).toEqual([]);
+  }, 180_000);
+
+  it("refuses --judge-model with a model the route leaves out, with the reason", async () => {
+    const { result, records } = await claudeJudgeEstimate(
+      "claude-fable-named",
+      {},
+      ["--judge-model", "claude-fable-5-1"],
+    );
+
+    expect(result.code).toBe(2);
+    expect(lastStderrEvent(result)).toMatchObject({
+      code: "invalid_option",
+      message:
+        "--judge-model claude-fable-5-1 is a model the claude-login route leaves out: Claude Code can bill a Fable model to usage credits without asking in non-interactive mode.",
+    });
+    expect(modelCalls(records)).toEqual([]);
   }, 180_000);
 
   it("judges with the model named by --judge-model on a login, over the default", async () => {
@@ -2106,9 +2162,14 @@ describe("built CLI through plan routes", () => {
   }, 180_000);
 
   describe("--judge-model on an API route", () => {
-    async function apiRun(label: string, judgeModel: string, command: string) {
+    async function apiRun(
+      label: string,
+      judgeModel: string,
+      command: string,
+      renames: Readonly<Record<string, string>> = {},
+    ) {
       const { root, repo } = await fixtureCopy(label);
-      const stub = await startStub();
+      const stub = await startRenamedCatalogStub(renames);
       try {
         const result = await runCli(
           [
@@ -2130,11 +2191,28 @@ describe("built CLI through plan routes", () => {
           ],
           { env: planEnv(root, label) },
         );
-        return { result, repo, chats: chatModels(stub) };
+        return { result, repo, chats: chatModels(stub.upstream) };
       } finally {
         await stub.close();
       }
     }
+
+    it("refuses a model name that matches more than one listed id", async () => {
+      const { result, chats } = await apiRun(
+        "api-ambiguous-judge",
+        "judge-1",
+        "estimate",
+        { "yotta/judge-2": "yotta/judge-1" },
+      );
+
+      expect(result.code).toBe(2);
+      expect(lastStderrEvent(result)).toMatchObject({
+        code: "invalid_option",
+        message:
+          "--judge-model judge-1 names more than one model the judge's route offers: yotta/judge-1, zeta/judge-1.",
+      });
+      expect(chats).toEqual([]);
+    }, 180_000);
 
     it("judges with the named model only", async () => {
       const { result, repo, chats } = await apiRun(

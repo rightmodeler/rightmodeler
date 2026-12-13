@@ -597,10 +597,14 @@ describe("claude-login adapter", () => {
       options: Parameters<typeof planStubHarness>[0] = {},
     ) => {
       const harness = await planStubHarness(options);
-      const id = await harness.provider.defaultModel();
+      const chosen = await harness.provider.defaultModel();
       expect(await modelCallCount(harness)).toBe(0);
-      return id;
+      return chosen?.id ?? chosen?.leftOut;
     };
+    const fable =
+      "Claude Code can bill a Fable model to usage credits without asking in non-interactive mode";
+    const million =
+      "Claude Code can bill a 1M-context variant to usage credits without asking in non-interactive mode";
 
     // Nothing set up: the account's default, the initialize answer's "default".
     expect(await defaultOf()).toBe("anthropic/claude-opus-5.5");
@@ -620,15 +624,37 @@ describe("claude-login adapter", () => {
     expect(
       await defaultOf({ env: { ANTHROPIC_DEFAULT_MODEL: "claude-opus-4-8" } }),
     ).toBe("anthropic/claude-opus-4.8");
-    // Fable, a 1M-context variant or an unknown name is no default.
-    expect(
-      await defaultOf({ settings: { model: "claude-fable-5-1" } }),
-    ).toBeUndefined();
+    // A model the route leaves out is never the default; the reason is kept.
+    expect(await defaultOf({ settings: { model: "claude-fable-5-1" } })).toBe(
+      fable,
+    );
     expect(
       await defaultOf({ settings: { model: "opus[1m]" }, fault: "with-1m" }),
-    ).toBeUndefined();
+    ).toBe(million);
+    expect(await defaultOf({ settings: { model: "no-such-model" } })).toBe(
+      "claude does not list it",
+    );
+    // A byte order mark is read past; a file that is not JSON sets up nothing.
+    expect(await defaultOf({ settings: '﻿{"model":"sonnet"}' })).toBe(
+      "anthropic/claude-sonnet-5",
+    );
     expect(
-      await defaultOf({ settings: { model: "no-such-model" } }),
+      await defaultOf({ settings: '{\n  // mine\n  "model": "sonnet",\n}' }),
+    ).toBe("anthropic/claude-opus-5.5");
+  });
+
+  it("names why a model it leaves out is not callable", async () => {
+    const harness = await planStubHarness({ fault: "with-1m" });
+
+    expect(await harness.provider.leftOutReason("claude-fable-5-1")).toMatch(
+      /Fable model/u,
+    );
+    expect(
+      await harness.provider.leftOutReason("anthropic/claude-opus-4-6[1m]"),
+    ).toMatch(/1M-context variant/u);
+    expect(
+      await harness.provider.leftOutReason("claude-opus-5-5"),
     ).toBeUndefined();
+    expect(await modelCallCount(harness)).toBe(0);
   });
 });

@@ -832,7 +832,10 @@ describe("codex-login adapter", () => {
     const configured = (
       await codexHarness({ ...newer, config: 'model = "gpt-5.6-sol"\n' })
     ).provider;
-    const judgeModel = { id: (await configured.defaultModel())!, named: false };
+    const judgeModel = {
+      id: (await configured.defaultModel())!.id!,
+      named: false,
+    };
     expect(judgeModel.id).toBe("openai/gpt-5.6-sol");
     expect(
       pickJudges(await configured.listModels(), { ...families, judgeModel })[0],
@@ -845,11 +848,12 @@ describe("codex-login adapter", () => {
         await codexHarness(config === undefined ? {} : { config })
       ).provider.defaultModel();
 
-    expect(await defaultOf('model = "gpt-5.6-sol"\n')).toBe(
-      "openai/gpt-5.6-sol",
-    );
+    expect(await defaultOf('model = "gpt-5.6-sol"\n')).toEqual({
+      name: "gpt-5.6-sol",
+      id: "openai/gpt-5.6-sol",
+    });
     expect(
-      await defaultOf("# mine\r\nmodel = 'gpt-5.6-terra' # comment\r\n"),
+      (await defaultOf("# mine\r\nmodel = 'gpt-5.6-terra' # comment\r\n"))?.id,
     ).toBe("openai/gpt-5.6-terra");
     // Only top-level keys count, and a top-level profile can choose another model.
     expect(
@@ -858,9 +862,15 @@ describe("codex-login adapter", () => {
     expect(
       await defaultOf('model = "gpt-5.6-sol"\nprofile = "fast"\n'),
     ).toBeUndefined();
-    // A model codex hides, or one the price list does not price, is no default.
-    expect(await defaultOf('model = "gpt-reserve"\n')).toBeUndefined();
-    expect(await defaultOf('model = "no-such-model"\n')).toBeUndefined();
+    // A model codex hides or does not know is named, with why it is not used.
+    expect(await defaultOf('model = "gpt-reserve"\n')).toEqual({
+      name: "gpt-reserve",
+      leftOut: "codex does not list it",
+    });
+    expect(await defaultOf('model = "no-such-model"\n')).toEqual({
+      name: "no-such-model",
+      leftOut: "codex does not list it",
+    });
     expect(await defaultOf()).toBeUndefined();
   });
 

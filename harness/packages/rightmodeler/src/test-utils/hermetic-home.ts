@@ -11,6 +11,9 @@ process.env.HOME = home;
 process.env.USERPROFILE = home;
 process.env.CLAUDE_CONFIG_DIR = join(home, ".claude");
 process.env.XDG_CONFIG_HOME = join(home, ".config");
+// A model chosen for Claude Code on this machine must not choose the judge.
+delete process.env.ANTHROPIC_MODEL;
+delete process.env.ANTHROPIC_DEFAULT_MODEL;
 process.once("exit", () => {
   rmSync(home, { recursive: true, force: true });
 });
