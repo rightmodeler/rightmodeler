@@ -7,25 +7,25 @@
   "verdict": "complement",
   "verdictLabel": "Complement · better context, then a right-sized model",
   "title": "rightmodeler vs Mirrors: the context vs the model",
-  "description": "Mirrors finds the mistakes your agent repeats and delivers the rules you write where they apply. rightmodeler validates cheaper or newer models per step. Two levers that stack.",
+  "description": "Mirrors spots the mistakes an agent makes again and again, and delivers the rules you write where they apply. rightmodeler validates cheaper or newer models per step. Two levers that stack.",
   "h1": "rightmodeler vs Mirrors",
-  "lede": "Mirrors improves what your agent is told: it surfaces the mistakes your agent keeps making, and delivers the rules you write only in the situations where they apply. rightmodeler leaves the context alone and changes one thing, the model each step calls: when a swap clears every gate, it opens a draft pull request you review.",
+  "lede": "Mirrors improves what your agent is told: it points out where your agent errs the same way over and over, and delivers the rules you write only in the situations where they apply. rightmodeler leaves the context alone and changes one thing, the model each step calls: when a swap clears every gate, it opens a draft pull request you review.",
   "integrationSlug": "",
   "related": ["codag", "langsmith", "braintrust"],
   "cta": "github",
   "blocks": [
     {
       "type": "tldr",
-      "body": "Complements, with one ordering rule. As of 2026-12-13, Mirrors, a Y Combinator Fall 2026 company, calls itself a guidance system for production AI agents: per its site, it surfaces the mistakes your agent repeats across real runs, you or your coding agent write a rule and preview where it would apply, Mirrors delivers that rule when its trigger matches, and a holdout lets you compare outcomes with and without it. rightmodeler, a free MIT-licensed CLI, works the other lever: it replays your recorded traces through cheaper or newer models from your provider's live catalog, grades each against the output you accepted, and, when a swap clears every release gate, opens a draft pull request that changes only model identifiers. Better context and a right-sized model are different levers, so the two can stack. The rule: if a context change alters what a step receives, validate the model decision on traces recorded after that change."
+      "body": "Complements, with one ordering rule. As of 2026-12-13, Mirrors, a Y Combinator Fall 2026 company, calls itself a guidance system for production AI agents: per its site, it shows the errors your agent makes repeatedly in real runs, you or your coding agent write a rule and preview where it would apply, Mirrors delivers that rule when its trigger matches, and a holdout lets you compare outcomes with and without it. rightmodeler, a free MIT-licensed CLI, works the other lever: it replays your recorded traces through cheaper or newer models from your provider's live catalog, grades each against the output you accepted, and, when a swap clears every release gate, opens a draft pull request that changes only model identifiers. Better context and a right-sized model are different levers, so the two can stack. The rule: if a context change alters what a step receives, validate the model decision on traces recorded after that change."
     },
     {
       "type": "positioning",
       "left": {
         "heading": "What Mirrors changes",
         "items": [
-          "What the model is told. Per its docs, Mirrors returns the rules that apply as text, and your code appends that text to the system prompt of the next model request. Your app keeps its own model calls, tools and prompts, and its pages say a confusing tool is fixed in the tool itself.",
+          "What the model is told. Per its docs, Mirrors returns the rules that apply as text, and your code appends that text to the system prompt of the next model request. The model calls, the provider and the tool loop stay in your harness, and its pages say a confusing tool is fixed in the tool itself.",
           "When a rule applies. A trigger decides which conversations receive a rule, and you preview the stored conversations it would have reached, exclusions and conflicts included, before you activate it. Per its FAQ, the agent asks once per user turn and runs without the rules when the answer is late.",
-          "How it measures the change. A holdout keeps a share of matching conversations without the rule, so outcomes with and without it can be compared on the metrics your team tracks, and shadow, active and off modes control whether rules are delivered at all."
+          "How it measures the change. Some matching conversations are held back from a rule as a holdout, so you can see whether outcomes differ with it and without it on measures your team already follows; shadow, active and off modes decide whether rules go out at all."
         ]
       },
       "right": {
@@ -64,7 +64,7 @@
       "heading": "Order matters when they stack",
       "paragraphs": [
         "A rightmodeler verdict is evidence about one exact set of inputs: the recorded inputs of each step, and the outputs you accepted for them. Mirrors changes those inputs on purpose, in the conversations whose trigger matches. A cheaper model that matched your accepted outputs without a delivered rule earned that verdict on a conversation production no longer sends, and the reverse can happen too: a small model that missed a step may hold it once the right guidance arrives.",
-        "So once a context change goes live, record fresh traces and run rightmodeler on those before any model decision, and check that your traces record what the model actually received, delivered rules included: Mirrors' docs keep its rules out of the history your app sends to Mirrors, so record the outgoing request. When a rule is edited or deactivated, or delivery is switched off, the inputs shift again, so rerun it on traces recorded after the change. rightmodeler does not detect a context layer for you. The same care runs the other way: if you swap a model first, run rightmodeler again once a new context change is live."
+        "So once a context change goes live, record fresh traces and run rightmodeler on those before any model decision, and check that your traces record what the model actually received, delivered rules included: Mirrors's docs keep its rules out of the history your app sends to Mirrors, so record the outgoing request. When a rule is changed, or the agent's mode moves between shadow, active and off, the inputs shift again, so rerun it on traces recorded after the change. rightmodeler does not detect a context layer for you. The same care runs the other way: if you swap a model first, run rightmodeler again once a new context change is live."
       ]
     },
     {
@@ -73,7 +73,7 @@
       "paragraphs": [
         "Mirrors works live, once per user turn before the model call, and measures each rule against a holdout on the metrics your team tracks. rightmodeler works after the fact on recorded traces and never sees a live session, by design.",
         "Mirrors works on what a model swap does not touch: an instruction the agent needs in one situation and never saw, lost in a long prompt or in a skill the model did not open. rightmodeler changes which model reads the context and nothing else, so a mistake that comes from what the agent is told is outside its reach.",
-        "rightmodeler replays a tool step only when its trace records the tool definitions the call was sent with, and it runs no tool: a case with tool calls or tool results and no tool definitions to send them with is left out of the replay sample, and so is a case whose call needs tools or a schema its trace does not record. Per its docs, Mirrors adds its rules before the turn's first model call, and later tool steps keep the base prompt unless your app asks again, so in one turn some recorded steps carry a rule and others do not, and rightmodeler judges each on the input its trace recorded.",
+        "rightmodeler replays a tool step only when its trace records the tool definitions the call was sent with, and it runs no tool: a case with tool calls or tool results and no tool definitions to send them with is left out of the replay sample, and so is a case whose call needs tools or a schema its trace does not record. Per its docs, Mirrors adds its rules before the turn's first model call, and later tool steps keep the base prompt unless your app asks again, so in one turn some recorded steps carry a rule and others do not, and rightmodeler replays each with the input its trace recorded.",
         "rightmodeler's verdicts measure agreement with the output you shipped, not ground-truth correctness, and where the evidence is thin it abstains instead of guessing."
       ]
     },
@@ -83,7 +83,7 @@
       "terms": [
         {
           "term": "correction",
-          "def": "Mirrors's docs term for a rule: a short instruction aimed at one recurring mistake, with a trigger that decides when it reaches the agent, so conversations the trigger does not match run on the original prompt. It changes the input, not the model."
+          "def": "The name Mirrors's docs give a rule: guidance written for one mistake that keeps coming back, plus a trigger that decides when the agent receives it; where the trigger does not match, the agent gets its usual prompt. It changes the input, not the model."
         },
         {
           "term": "holdout",
@@ -116,7 +116,7 @@
       "items": [
         {
           "q": "Does Mirrors change which model my agent uses?",
-          "a": "Its current pages describe changes to what the agent is told: per its docs, Mirrors returns rules your app appends to the system prompt, and your app keeps its own model calls, tools and prompts, with any agent framework and any model. rightmodeler changes only the model identifier, so the two work different levers."
+          "a": "Its current pages describe changes to what the agent is told: per its docs, Mirrors returns rules your app appends to the system prompt, while the model calls and tools stay in your own code, with any agent framework and any model. rightmodeler changes only the model identifier, so the two work different levers."
         },
         {
           "q": "Can I run both on the same agent?",
@@ -132,7 +132,7 @@
         },
         {
           "q": "Where does my data go?",
-          "a": "Per its docs, your app sends each conversation to Mirrors and asks it for the rules before a user turn; if no answer arrives in time, the agent continues without them, and Mirrors never calls your model provider. rightmodeler has no server, account, or telemetry, but its replays send each step's recorded inputs to the model provider you configure, under your own key."
+          "a": "Per its docs, your app sends each conversation to Mirrors and asks it for the rules before a user turn; if no answer arrives in time, the agent continues without them. rightmodeler has no server, account, or telemetry, but its replays send each step's recorded inputs to the model provider you configure, under your own key."
         }
       ]
     }
