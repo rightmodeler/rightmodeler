@@ -92,6 +92,7 @@ interface PipelineCommandOptions {
   route?: RouteKind;
   judgeRoute?: RouteKind;
   judge?: keyof typeof judgeSources;
+  allowSameVendorJudge?: boolean;
   evaluator?: "braintrust" | "langfuse" | "langsmith" | "promptfoo";
   evaluatorBaseUrl?: string;
   evaluatorApiKeyEnv?: string;
@@ -819,6 +820,10 @@ function addPipelineOptions(
         ).choices(Object.keys(judgeSources)),
       )
       .option(
+        "--allow-same-vendor-judge",
+        "let the judge on your Codex or Claude Code login also grade candidates and recorded models from its own vendor; it is never one of the two models compared, and its grades are kept apart from other evidence and labelled",
+      )
+      .option(
         "--max-cost-usd <amount>",
         "optional hard spend cap in USD; omit to run uncapped so every case and judge cell completes",
       )
@@ -1117,6 +1122,16 @@ function pipelineOptions(
       "--base-url, --api-key-env and --header configure the api route, which neither --route nor --judge-route uses",
     );
   }
+  if (local.allowSameVendorJudge === true && !planJudge) {
+    throw invalidOption(
+      "--allow-same-vendor-judge applies only to a judge on a subscription login (--judge codex or --judge claude-code); a judge on the API route always comes from another vendor than the candidate and the recorded model",
+    );
+  }
+  if (local.allowSameVendorJudge === true && local.approvedRun !== undefined) {
+    throw invalidOption(
+      "--approved-run replays a merged swap, and an approval does not record a judge from the same vendor; remove --allow-same-vendor-judge",
+    );
+  }
   if (local.detach && (planCandidates || planJudge)) {
     throw invalidOption(
       "--detach runs only on the api route; plan routes run in the foreground",
@@ -1136,6 +1151,9 @@ function pipelineOptions(
     apiKeyEnv: local.apiKeyEnv,
     route: local.route,
     judgeRoute: local.judgeRoute,
+    ...(local.allowSameVendorJudge === true
+      ? { allowSameVendorJudge: true }
+      : {}),
     maxCostUsd,
     maxConcurrency,
     pricingFilePath: local.pricingFile,
@@ -1192,7 +1210,9 @@ async function guidedPipelineOptions(
   // A judge flag alone takes the candidates' side from the saved route below.
   let options = pipelineOptions(
     global,
-    readsSaved ? { ...local, judgeRoute: undefined } : given,
+    readsSaved
+      ? { ...local, judgeRoute: undefined, allowSameVendorJudge: undefined }
+      : given,
     reporter,
   );
   if (readsSaved) {
@@ -1243,7 +1263,10 @@ async function guidedPipelineOptions(
         );
       }
       options = pipelineOptions(global, chosen, reporter);
-    } else if (local.judgeRoute !== undefined) {
+    } else if (
+      local.judgeRoute !== undefined ||
+      local.allowSameVendorJudge === true
+    ) {
       // No candidates' route to put the judge on: the flag's own refusal.
       options = pipelineOptions(global, given, reporter);
     }
@@ -1578,6 +1601,11 @@ const PIPELINE_ARG_OPTIONS = [
   { flag: "--route", key: "route", kind: "value" },
   { flag: "--judge-route", key: "judgeRoute", kind: "value" },
   { flag: "--judge", key: "judge", kind: "value" },
+  {
+    flag: "--allow-same-vendor-judge",
+    key: "allowSameVendorJudge",
+    kind: "flag",
+  },
   { flag: "--max-cost-usd", key: "maxCostUsd", kind: "value" },
   { flag: "--max-concurrency", key: "maxConcurrency", kind: "value" },
   { flag: "--pricing-file", key: "pricingFile", kind: "path" },

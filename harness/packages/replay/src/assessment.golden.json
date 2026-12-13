@@ -1,0 +1,20 @@
+{
+  "assessmentId": "<assessment id>",
+  "executionId": "<execution id>",
+  "evaluatorId": "openai/gpt-a",
+  "metricName": "replacement-quality",
+  "score": 1,
+  "passed": true,
+  "rubricVersion": "position-swap-v1",
+  "artifactRef": {
+    "evidence": {
+      "judgeModel": "openai/gpt-a",
+      "positionSwapVerdicts": ["equivalent", "equivalent"]
+    },
+    "verdict": "equivalent",
+    "justification": "Same answer.",
+    "judgeModel": "openai/gpt-a",
+    "judgeProvider": "codex-login",
+    "orderConsistent": true
+  }
+}

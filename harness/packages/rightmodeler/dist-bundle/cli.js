@@ -34840,7 +34840,7 @@ function pickJudges(catalog, options) {
   if (!options.candidateFamily || !options.referenceFamily || options.candidateFamily === "unknown" || options.referenceFamily === "unknown") {
     throw new Error("Candidate and reference model families must be known");
   }
-  const eligible = withoutFastTiers(catalog).filter((model) => {
+  const usable = withoutFastTiers(catalog).filter((model) => {
     if (model.id.includes(":"))
       return false;
     if (!model.id.includes("/") && model.family === model.id)
@@ -34851,8 +34851,11 @@ function pickJudges(catalog, options) {
     }
     if (model.pricing === null)
       return false;
-    return Boolean(model.family) && model.family !== "unknown" && model.family !== options.candidateFamily && model.family !== options.referenceFamily;
+    return Boolean(model.family) && model.family !== "unknown";
   });
+  const neutral = usable.filter((model) => model.family !== options.candidateFamily && model.family !== options.referenceFamily);
+  const sameVendor = options.sameVendor;
+  const eligible = neutral.length > 0 || sameVendor === void 0 ? neutral : usable.filter((model) => !isModel(model, options.candidateFamily, sameVendor.candidateModel) && !isModel(model, options.referenceFamily, sameVendor.referenceModel));
   if (eligible.length === 0) {
     throw new NoNeutralJudgeError("No neutral third-family judge is available: the catalog needs a priced model from a family other than the candidate's and the reference's");
   }
@@ -34875,6 +34878,9 @@ function pickJudges(catalog, options) {
     ...sorted.filter((item) => !item.requiresReasoning),
     ...sorted.filter((item) => item.requiresReasoning)
   ].map(({ id }) => id);
+}
+function isModel(model, family, modelId) {
+  return model.family === family && canonicalModelName(model.id) === canonicalModelName(modelId);
 }
 async function judgeExecution(input2) {
   const [firstOutcome, secondOutcome] = await Promise.allSettled([
@@ -36709,9 +36715,14 @@ async function replayModeA(input2) {
         justification: judged.justification,
         judgeModel: judged.judgeModel,
         judgeProvider: judgeProviderId,
-        orderConsistent: judged.orderConsistent
+        orderConsistent: judged.orderConsistent,
+        ...sameVendorMarker(judged.judgeModel)
       }
     }));
+  }
+  function sameVendorMarker(judgeModel) {
+    const sides = judges.find((judge) => judge.judgeModel === judgeModel)?.sameVendorJudge;
+    return sides === void 0 || sides.length === 0 ? {} : { sameVendorJudge: [...sides] };
   }
   async function completeAsInvalid(job, invalid) {
     const assessmentId = mintAssessmentId();
@@ -44115,6 +44126,195 @@ import { readFile as readFile11 } from "node:fs/promises";
 import { join as join15 } from "node:path";
 import { promisify as promisify4 } from "node:util";
 
+// src/protocol.ts
+var processIo = {
+  stdout: (text) => process.stdout.write(text),
+  stderr: (text) => process.stderr.write(text)
+};
+var ProtocolError = class extends Error {
+  exitCode;
+  code;
+  remedy;
+  constructor(input2) {
+    super(input2.message);
+    this.name = "ProtocolError";
+    this.exitCode = input2.exitCode;
+    this.code = input2.code;
+    this.remedy = input2.remedy;
+  }
+};
+var Reporter = class {
+  mode;
+  io;
+  events = [];
+  constructor(mode, io) {
+    this.mode = mode;
+    this.io = io;
+  }
+  event(value) {
+    this.events.push(value);
+    if (this.mode === "jsonl") {
+      this.io.stdout(`${JSON.stringify(value)}
+`);
+    } else if (this.mode === "human") {
+      const verb = value.event.replace("stage_", "");
+      this.io.stdout(`${value.stage}: ${verb}
+`);
+    }
+  }
+  warning(code, message2) {
+    const value = { event: "warning", code, message: message2 };
+    if (this.mode === "human") {
+      this.io.stderr(`WARNING: ${message2}
+`);
+    } else if (this.mode === "jsonl") {
+      this.io.stdout(`${JSON.stringify(value)}
+`);
+    } else {
+      this.io.stderr(`${JSON.stringify(value)}
+`);
+    }
+  }
+  result(value) {
+    if (this.mode === "json") {
+      this.io.stdout(`${JSON.stringify(value)}
+`);
+    } else if (this.mode === "jsonl") {
+      this.io.stdout(`${JSON.stringify({ event: "result", result: value })}
+`);
+    } else {
+      this.io.stdout(`${renderHuman(value)}
+`);
+    }
+  }
+  error(error62) {
+    const errorCode2 = typeof error62 === "object" && error62 !== null && "code" in error62 && typeof error62.code === "string" ? error62.code : void 0;
+    const protocol = error62 instanceof ProtocolError ? {
+      code: error62.code,
+      message: error62.message,
+      remedy: error62.remedy
+    } : {
+      code: errorCode2 ?? "runtime_error",
+      message: error62 instanceof Error ? error62.message : String(error62),
+      remedy: "Fix the error and rerun the command."
+    };
+    if (this.mode === "human") {
+      this.io.stderr(`${protocol.message} Remedy: ${protocol.remedy}
+`);
+    } else {
+      this.io.stderr(`${JSON.stringify(protocol)}
+`);
+    }
+    return error62 instanceof ProtocolError ? error62.exitCode : 10;
+  }
+};
+function sameVendorLabel(sides) {
+  if (!Array.isArray(sides) || sides.length === 0) return "";
+  return ` (${sameVendorGrading(sides)})`;
+}
+function sameVendorGrading(sides) {
+  const named = [
+    ...sides.includes("candidate") ? ["the candidate"] : [],
+    ...sides.includes("recorded") ? ["the recorded model"] : []
+  ];
+  return `graded by a judge from the same vendor as ${named.join(" and ")}`;
+}
+function renderHuman(value) {
+  if (typeof value === "string") return value;
+  const record2 = objectValue2(value);
+  const families = Array.isArray(record2?.families) ? record2.families : Array.isArray(record2?.familyOutcomes) ? record2.familyOutcomes : void 0;
+  if (families !== void 0) {
+    const lines = [
+      "Family | Decision | Evaluator rates | Availability | Worst-case bound | Abstain reason | Confirm | Action | Blocker",
+      "--- | --- | --- | --- | --- | --- | --- | --- | ---",
+      ...families.map(renderFamilyRow)
+    ];
+    const candidateErrors = Array.isArray(record2?.candidateErrors) ? record2.candidateErrors : [];
+    if (candidateErrors.length > 0) {
+      lines.push(
+        "",
+        "Candidate provider errors",
+        ...candidateErrors.map(renderCandidateError)
+      );
+    }
+    if (typeof record2?.reportPath === "string") {
+      lines.push("", `Report: ${record2.reportPath}`);
+    }
+    const apply = Array.isArray(record2?.apply) ? record2.apply : [];
+    if (apply.length > 0) {
+      lines.push(
+        "",
+        "Apply",
+        "Repository | Pull request | Families | State",
+        "--- | --- | --- | ---",
+        ...apply.map(renderApplyRow)
+      );
+    }
+    return lines.join("\n");
+  }
+  if (record2 !== void 0) {
+    return Object.entries(record2).map(([key, item]) => `${key}: ${renderValue(item)}`).join("\n");
+  }
+  return renderValue(value);
+}
+function renderCandidateError(value) {
+  const error62 = objectValue2(value);
+  return `[warn] ${String(error62?.candidateId ?? "unknown")} errored on ALL ${String(error62?.calls ?? 0)} calls. Sample: ${String(error62?.sampleExcerpt ?? "")}`;
+}
+function renderApplyRow(value) {
+  const apply = objectValue2(value);
+  const familyIds = Array.isArray(apply?.familyIds) ? apply.familyIds.map(String).join(", ") : "";
+  return [
+    String(apply?.repo ?? "unknown"),
+    String(apply?.prNumber ?? ""),
+    familyIds,
+    String(apply?.state ?? "unknown")
+  ].join(" | ");
+}
+function renderFamilyRow(value) {
+  const family = objectValue2(value);
+  const verdict = objectValue2(family?.verdict) ?? family;
+  const evaluatorKinds = Array.isArray(verdict?.evaluatorKinds) ? verdict.evaluatorKinds : [];
+  const rates = evaluatorKinds.map((value2) => {
+    const kind = objectValue2(value2);
+    return `${String(kind?.evaluatorKind ?? "unknown")}: ${String(kind?.passes ?? 0)}/${String(kind?.trials ?? 0)} (${formatRate(kind?.passRate)})`;
+  }).join("; ");
+  const availability = objectValue2(verdict?.availability);
+  const abstention2 = objectValue2(verdict?.abstainReason);
+  const confirmation = objectValue2(family?.confirmation);
+  const reason = abstention2 === void 0 ? "" : typeof abstention2.observed === "number" && typeof abstention2.required === "number" ? `${String(abstention2.reason)} (${formatNumber(abstention2.observed)} of ${formatNumber(abstention2.required)})` : String(abstention2.reason);
+  const action2 = typeof confirmation?.requiredMaxRunSets === "number" ? `raise to ${confirmation.requiredMaxRunSets}` : "";
+  return [
+    String(family?.familyId ?? verdict?.familyId ?? "unknown"),
+    `${String(family?.decisionDisplay ?? verdict?.decision ?? "unknown")}${sameVendorLabel(family?.sameVendorJudge)}`,
+    rates,
+    `${String(availability?.availableExecutions ?? 0)}/${String(availability?.executions ?? 0)} (${formatRate(availability?.rate)})`,
+    formatRate(verdict?.worstCaseBound),
+    reason,
+    String(confirmation?.status ?? "not run"),
+    action2,
+    String(confirmation?.blocker ?? "")
+  ].join(" | ");
+}
+function objectValue2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
+}
+function renderValue(value) {
+  if (value === null || value === void 0) return String(value);
+  if (Array.isArray(value)) return value.map(renderValue).join(", ");
+  const record2 = objectValue2(value);
+  if (record2 !== void 0) {
+    return Object.entries(record2).map(([key, item]) => `${key}=${renderValue(item)}`).join(", ");
+  }
+  return String(value);
+}
+function formatNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) ? Number.isInteger(value) ? String(value) : formatRate(value) : String(value ?? 0);
+}
+function formatRate(value) {
+  return typeof value === "number" && Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : "0.0%";
+}
+
 // src/code-graph/graph.ts
 import { constants as constants2 } from "node:buffer";
 import { createHash as createHash6 } from "node:crypto";
@@ -47868,6 +48068,11 @@ function evidenceBody(conventions, verdicts, codeContext) {
         )
       )
     ].sort().map((planRoute2) => planRouteLabels[planRoute2]),
+    ...verdicts.flatMap(
+      ({ verdict, sameVendorJudge }) => sameVendorJudge === void 0 ? [] : [
+        `${verdict.familyId}: ${sameVendorGrading(sameVendorJudge)}, allowed with \`--allow-same-vendor-judge\`. That judge is never one of the two models compared. Run \`rightmodeler docs model-routes\` for details.`
+      ]
+    ),
     ""
   ].join("\n");
   const template = conventions.prTemplate?.trimEnd();
@@ -48241,6 +48446,10 @@ async function applySwaps({
     );
   }
   const reportOnlyFamilies = reportOnly.map(({ verdict }) => verdict.familyId);
+  const sameVendorJudgeFamilies = selected.flatMap(
+    ({ verdict, sameVendorJudge }) => sameVendorJudge === void 0 ? [] : [verdict.familyId]
+  );
+  const sameVendorResult = sameVendorJudgeFamilies.length === 0 ? {} : { sameVendorJudgeFamilies };
   if (selected.length === 0) {
     return refusal(
       "no_confirmed_recommendation",
@@ -48326,7 +48535,8 @@ async function applySwaps({
       branch: existing.branch ?? branch,
       title: existing.title ?? title,
       ...requestedReviewers2,
-      reportOnlyFamilies
+      reportOnlyFamilies,
+      ...sameVendorResult
     };
   }
   const head = await gitOutput2(repoDir, ["rev-parse", "HEAD"]);
@@ -48460,7 +48670,8 @@ async function applySwaps({
       files: formatted.files.map(({ path }) => path),
       reviewers: reviewerSet.reviewers,
       teamReviewers: reviewerSet.teamReviewers,
-      reportOnlyFamilies
+      reportOnlyFamilies,
+      ...sameVendorResult
     };
   }
   const remediation = createAppliedRemediationLifecycleEvent({
@@ -48668,7 +48879,8 @@ async function applySwaps({
     branch,
     title,
     ...requestedReviewers,
-    reportOnlyFamilies
+    reportOnlyFamilies,
+    ...sameVendorResult
   };
 }
 
@@ -49954,18 +50166,18 @@ function redact3(value, apiKey) {
   return value.replaceAll(apiKey, "[redacted]");
 }
 function passDecision(metadata, metricName, metricCount) {
-  const decisions = objectValue2(metadata?.pass_decisions);
+  const decisions = objectValue3(metadata?.pass_decisions);
   const perMetric = decisions?.[metricName];
   if (typeof perMetric === "boolean") return perMetric;
   return metricCount === 1 && typeof metadata?.passed === "boolean" ? metadata.passed : null;
 }
 function rubric(metadata, metricName, metricCount) {
-  const versions = objectValue2(metadata?.rubric_versions);
+  const versions = objectValue3(metadata?.rubric_versions);
   const perMetric = versions?.[metricName];
   if (typeof perMetric === "string" && perMetric.length > 0) return perMetric;
   return metricCount === 1 && typeof metadata?.rubric_version === "string" && metadata.rubric_version.length > 0 ? metadata.rubric_version : void 0;
 }
-function objectValue2(value) {
+function objectValue3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
 }
 
@@ -50410,7 +50622,7 @@ function providerAuth(config2) {
   } : { headers: { "x-api-key": apiKey }, secrets: [apiKey] };
 }
 function importedContent(provider, item) {
-  const input2 = objectValue3(item.input);
+  const input2 = objectValue4(item.input);
   const messages = Array.isArray(input2?.messages) ? input2.messages.map((message2) => external_exports.json().parse(message2)) : [
     {
       role: "user",
@@ -50447,7 +50659,7 @@ function contentJson(content) {
     referenceItemId: content.referenceItemId
   };
 }
-function objectValue3(value) {
+function objectValue4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
 }
 function stringValue(value) {
@@ -52016,184 +52228,6 @@ function unit(label2, value) {
   return value === 1 ? label2 : `${label2}s`;
 }
 
-// src/protocol.ts
-var processIo = {
-  stdout: (text) => process.stdout.write(text),
-  stderr: (text) => process.stderr.write(text)
-};
-var ProtocolError = class extends Error {
-  exitCode;
-  code;
-  remedy;
-  constructor(input2) {
-    super(input2.message);
-    this.name = "ProtocolError";
-    this.exitCode = input2.exitCode;
-    this.code = input2.code;
-    this.remedy = input2.remedy;
-  }
-};
-var Reporter = class {
-  mode;
-  io;
-  events = [];
-  constructor(mode, io) {
-    this.mode = mode;
-    this.io = io;
-  }
-  event(value) {
-    this.events.push(value);
-    if (this.mode === "jsonl") {
-      this.io.stdout(`${JSON.stringify(value)}
-`);
-    } else if (this.mode === "human") {
-      const verb = value.event.replace("stage_", "");
-      this.io.stdout(`${value.stage}: ${verb}
-`);
-    }
-  }
-  warning(code, message2) {
-    const value = { event: "warning", code, message: message2 };
-    if (this.mode === "human") {
-      this.io.stderr(`WARNING: ${message2}
-`);
-    } else if (this.mode === "jsonl") {
-      this.io.stdout(`${JSON.stringify(value)}
-`);
-    } else {
-      this.io.stderr(`${JSON.stringify(value)}
-`);
-    }
-  }
-  result(value) {
-    if (this.mode === "json") {
-      this.io.stdout(`${JSON.stringify(value)}
-`);
-    } else if (this.mode === "jsonl") {
-      this.io.stdout(`${JSON.stringify({ event: "result", result: value })}
-`);
-    } else {
-      this.io.stdout(`${renderHuman(value)}
-`);
-    }
-  }
-  error(error62) {
-    const errorCode2 = typeof error62 === "object" && error62 !== null && "code" in error62 && typeof error62.code === "string" ? error62.code : void 0;
-    const protocol = error62 instanceof ProtocolError ? {
-      code: error62.code,
-      message: error62.message,
-      remedy: error62.remedy
-    } : {
-      code: errorCode2 ?? "runtime_error",
-      message: error62 instanceof Error ? error62.message : String(error62),
-      remedy: "Fix the error and rerun the command."
-    };
-    if (this.mode === "human") {
-      this.io.stderr(`${protocol.message} Remedy: ${protocol.remedy}
-`);
-    } else {
-      this.io.stderr(`${JSON.stringify(protocol)}
-`);
-    }
-    return error62 instanceof ProtocolError ? error62.exitCode : 10;
-  }
-};
-function renderHuman(value) {
-  if (typeof value === "string") return value;
-  const record2 = objectValue4(value);
-  const families = Array.isArray(record2?.families) ? record2.families : Array.isArray(record2?.familyOutcomes) ? record2.familyOutcomes : void 0;
-  if (families !== void 0) {
-    const lines = [
-      "Family | Decision | Evaluator rates | Availability | Worst-case bound | Abstain reason | Confirm | Action | Blocker",
-      "--- | --- | --- | --- | --- | --- | --- | --- | ---",
-      ...families.map(renderFamilyRow)
-    ];
-    const candidateErrors = Array.isArray(record2?.candidateErrors) ? record2.candidateErrors : [];
-    if (candidateErrors.length > 0) {
-      lines.push(
-        "",
-        "Candidate provider errors",
-        ...candidateErrors.map(renderCandidateError)
-      );
-    }
-    if (typeof record2?.reportPath === "string") {
-      lines.push("", `Report: ${record2.reportPath}`);
-    }
-    const apply = Array.isArray(record2?.apply) ? record2.apply : [];
-    if (apply.length > 0) {
-      lines.push(
-        "",
-        "Apply",
-        "Repository | Pull request | Families | State",
-        "--- | --- | --- | ---",
-        ...apply.map(renderApplyRow)
-      );
-    }
-    return lines.join("\n");
-  }
-  if (record2 !== void 0) {
-    return Object.entries(record2).map(([key, item]) => `${key}: ${renderValue(item)}`).join("\n");
-  }
-  return renderValue(value);
-}
-function renderCandidateError(value) {
-  const error62 = objectValue4(value);
-  return `[warn] ${String(error62?.candidateId ?? "unknown")} errored on ALL ${String(error62?.calls ?? 0)} calls. Sample: ${String(error62?.sampleExcerpt ?? "")}`;
-}
-function renderApplyRow(value) {
-  const apply = objectValue4(value);
-  const familyIds = Array.isArray(apply?.familyIds) ? apply.familyIds.map(String).join(", ") : "";
-  return [
-    String(apply?.repo ?? "unknown"),
-    String(apply?.prNumber ?? ""),
-    familyIds,
-    String(apply?.state ?? "unknown")
-  ].join(" | ");
-}
-function renderFamilyRow(value) {
-  const family = objectValue4(value);
-  const verdict = objectValue4(family?.verdict) ?? family;
-  const evaluatorKinds = Array.isArray(verdict?.evaluatorKinds) ? verdict.evaluatorKinds : [];
-  const rates = evaluatorKinds.map((value2) => {
-    const kind = objectValue4(value2);
-    return `${String(kind?.evaluatorKind ?? "unknown")}: ${String(kind?.passes ?? 0)}/${String(kind?.trials ?? 0)} (${formatRate(kind?.passRate)})`;
-  }).join("; ");
-  const availability = objectValue4(verdict?.availability);
-  const abstention2 = objectValue4(verdict?.abstainReason);
-  const confirmation = objectValue4(family?.confirmation);
-  const reason = abstention2 === void 0 ? "" : typeof abstention2.observed === "number" && typeof abstention2.required === "number" ? `${String(abstention2.reason)} (${formatNumber(abstention2.observed)} of ${formatNumber(abstention2.required)})` : String(abstention2.reason);
-  const action2 = typeof confirmation?.requiredMaxRunSets === "number" ? `raise to ${confirmation.requiredMaxRunSets}` : "";
-  return [
-    String(family?.familyId ?? verdict?.familyId ?? "unknown"),
-    String(family?.decisionDisplay ?? verdict?.decision ?? "unknown"),
-    rates,
-    `${String(availability?.availableExecutions ?? 0)}/${String(availability?.executions ?? 0)} (${formatRate(availability?.rate)})`,
-    formatRate(verdict?.worstCaseBound),
-    reason,
-    String(confirmation?.status ?? "not run"),
-    action2,
-    String(confirmation?.blocker ?? "")
-  ].join(" | ");
-}
-function objectValue4(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
-}
-function renderValue(value) {
-  if (value === null || value === void 0) return String(value);
-  if (Array.isArray(value)) return value.map(renderValue).join(", ");
-  const record2 = objectValue4(value);
-  if (record2 !== void 0) {
-    return Object.entries(record2).map(([key, item]) => `${key}=${renderValue(item)}`).join(", ");
-  }
-  return String(value);
-}
-function formatNumber(value) {
-  return typeof value === "number" && Number.isFinite(value) ? Number.isInteger(value) ? String(value) : formatRate(value) : String(value ?? 0);
-}
-function formatRate(value) {
-  return typeof value === "number" && Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : "0.0%";
-}
-
 // src/schema-check.ts
 var import__2 = __toESM(require__(), 1);
 var ajv2 = new import__2.Ajv2020({
@@ -52445,7 +52479,7 @@ async function appendLifecycleEvent2(store, context2, kind, detail) {
   return event;
 }
 function evidenceReply(verdicts) {
-  return verdicts.map(({ verdict, caps }) => {
+  return verdicts.map(({ verdict, caps, sameVendorJudge }) => {
     const cases = verdict.caseIds.filter(
       (caseId) => caseIdPattern2.test(caseId)
     );
@@ -52465,7 +52499,11 @@ function evidenceReply(verdicts) {
         (evaluator) => `| ${verdict.decision} | ${escapeCell(evaluator.evaluatorKind)} | ${evaluator.passes} | ${evaluator.trials} | ${percent(evaluator.passRate)} | ${percent(evaluator.worstCaseBound)} | ${renderedCases.join(", ")} |`
       ),
       "",
-      `Caps: ${caps.map(({ name, value }) => `${name} ${value}`).join(", ") || "none"}`
+      `Caps: ${caps.map(({ name, value }) => `${name} ${value}`).join(", ") || "none"}`,
+      ...sameVendorJudge === void 0 ? [] : [
+        "",
+        `This decision was ${sameVendorGrading(sameVendorJudge)}, allowed with \`--allow-same-vendor-judge\`. That judge is never one of the two models compared.`
+      ]
     ];
     return table.join("\n");
   }).join("\n\n");
@@ -53498,7 +53536,7 @@ var preferenceReadoutSchema = external_exports.discriminatedUnion("status", [
   }),
   external_exports.strictObject({
     status: external_exports.literal("not_measured"),
-    reason: external_exports.literal("external_evaluator")
+    reason: external_exports.enum(["external_evaluator", "same_vendor_judge"])
   })
 ]);
 var screeningRowSchema = external_exports.strictObject({
@@ -53535,6 +53573,9 @@ var familyOutcomeSchema = external_exports.strictObject({
   }).optional(),
   screening: external_exports.array(screeningRowSchema).optional(),
   preference: preferenceReadoutSchema.optional(),
+  // Present only when a judge from the same vendor graded the verdict's
+  // candidate, from the marker on its grades.
+  sameVendorJudge: external_exports.array(external_exports.enum(["candidate", "recorded"])).min(1).optional(),
   confirmation: external_exports.strictObject({
     status: external_exports.enum([
       "not_required",
@@ -53833,7 +53874,8 @@ async function estimateReplay(options) {
     context2,
     plan,
     known,
-    selection.shortlists
+    selection.shortlists,
+    judgeCatalog
   );
   await reportShortlistAbstentions(context2, plan, candidates);
   assertPricedCandidates(routes.candidates.label, candidates);
@@ -53850,6 +53892,7 @@ async function estimateReplay(options) {
     candidates,
     known
   );
+  const comparison = judgeComparisons(context2, plan, candidates, known);
   if (context2.evaluator === void 0) {
     assertNeutralJudges(
       context2.routes?.judge,
@@ -53857,19 +53900,18 @@ async function estimateReplay(options) {
       known,
       judgeCatalog,
       candidates,
-      referenceFamilyByStepId
+      referenceFamilyByStepId,
+      comparison,
+      offeredSameVendor(context2, plan, candidates, known)
     );
   }
   const judges = /* @__PURE__ */ new Map();
   const judge = context2.evaluator !== void 0 ? void 0 : (stepId, candidate) => {
-    const referenceFamily = referenceFamilyByStepId.get(stepId);
-    const key = JSON.stringify([candidate.family, referenceFamily]);
+    const options2 = comparison(stepId, candidate);
+    const key = JSON.stringify(options2);
     const cached2 = judges.get(key);
     if (cached2 !== void 0) return cached2;
-    const modelId = pickJudges(judgeCatalog, {
-      candidateFamily: candidate.family,
-      referenceFamily
-    })[0];
+    const modelId = pickJudges(judgeCatalog, options2)[0];
     const selected = { modelId, ...judgeLimits(judgeCatalog, modelId) };
     judges.set(key, selected);
     return selected;
@@ -53879,9 +53921,15 @@ async function estimateReplay(options) {
     cases: plan.cases,
     candidates,
     judge,
-    pricier: pricierCandidatesByFamily(
+    pricier: withoutSameVendorPreference(
+      context2,
       plan,
-      withCurrentPricing(plan, known, candidates)
+      candidates,
+      referenceFamilyByStepId,
+      pricierCandidatesByFamily(
+        plan,
+        withCurrentPricing(plan, known, candidates)
+      )
     )
   });
   const derivedFamilies = new Map(
@@ -54553,6 +54601,7 @@ async function prepareApply(context2) {
         winnerLatencyP50Ms: null
       },
       ...measuredRoute === void 0 ? {} : { planRoute: measuredRoute },
+      ...family.sameVendorJudge === void 0 ? {} : { sameVendorJudge: family.sameVendorJudge },
       listPrices: applyListPrices(
         pricing.candidateId,
         pricing.candidate,
@@ -54635,6 +54684,7 @@ function createContext(options) {
         judge: options.judgeRoute ?? candidateRoute
       }
     },
+    ...options.allowSameVendorJudge === true && options.judgeRoute !== void 0 && isPlanRouteKind(options.judgeRoute) ? { sameVendorJudge: planRouteVendors[options.judgeRoute] } : {},
     ...policyFilePath === void 0 ? {} : { policyFilePath },
     ...options.matchersPath === void 0 ? {} : {
       matchersPath: resolve10(options.matchersPath),
@@ -54785,11 +54835,17 @@ function loadMatchers(path) {
   return compilation.matchers;
 }
 function evaluatorPlan(context2) {
-  return context2.evaluator === void 0 ? { evaluatorKind: "judge", gateMetric: "replacement-quality" } : {
+  const sameVendor = context2.sameVendorJudge === void 0 ? {} : { allowSameVendorJudge: true };
+  return context2.evaluator === void 0 ? {
+    evaluatorKind: "judge",
+    gateMetric: "replacement-quality",
+    ...sameVendor
+  } : {
     evaluatorKind: context2.evaluator.provider,
     scorers: [...context2.evaluator.scorers],
     gateMetric: context2.evaluator.gateMetric,
-    gateThreshold: context2.evaluator.gateThreshold ?? null
+    gateThreshold: context2.evaluator.gateThreshold ?? null,
+    ...sameVendor
   };
 }
 function stagesThrough(through) {
@@ -56096,23 +56152,36 @@ function replayCandidates(plan, catalog, callable, window) {
   });
   return { shortlists, emptiedByWindow };
 }
-function dropJudgeVendorCandidates(context2, plan, known, candidates) {
+function dropJudgeVendorCandidates(context2, plan, known, candidates, judgeCatalog) {
   const judgeKind = context2.routes?.judge;
   if (judgeKind === void 0 || judgeKind === "api") return candidates;
   const vendor = planRouteVendors[judgeKind];
+  const sameVendor = context2.sameVendorJudge !== void 0;
+  const comparison = judgeComparisons(context2, plan, candidates, known);
+  const wouldJudge = offeredSameVendor(context2, plan, candidates, known);
+  const offer = wouldJudge !== void 0 && candidates.some(
+    (assignment) => assignment.candidates.some(
+      (candidate) => candidate.family === vendor && hasJudge(judgeCatalog, wouldJudge(assignment.stepId, candidate))
+    )
+  );
+  const leftOut = (stepId, candidate) => candidate.family === vendor && (!sameVendor || !hasJudge(judgeCatalog, comparison(stepId, candidate)));
   const dropped = [
     ...new Set(
       candidates.flatMap(
         (assignment) => assignment.candidates.flatMap(
-          ({ id, family }) => family === vendor ? [id] : []
+          (candidate) => leftOut(assignment.stepId, candidate) ? [candidate.id] : []
         )
       )
     )
   ].sort(compareText);
-  if (dropped.length === 0) return candidates;
+  if (dropped.length === 0) {
+    return warnSameVendorJudge(context2, plan, known, candidates);
+  }
   const kept = candidates.map((assignment) => ({
     ...assignment,
-    candidates: assignment.candidates.filter(({ family }) => family !== vendor)
+    candidates: assignment.candidates.filter(
+      (candidate) => !leftOut(assignment.stepId, candidate)
+    )
   }));
   const vendors = [
     vendor,
@@ -56120,19 +56189,66 @@ function dropJudgeVendorCandidates(context2, plan, known, candidates) {
   ];
   context2.reporter.warning(
     "judge_vendor_candidates_dropped",
-    `Candidates ${dropped.slice(0, 5).join(", ")}${dropped.length > 5 ? ` and ${dropped.length - 5} more` : ""} were left out: the judge runs through ${judgeKind} (${vendor}), and it must come from another vendor than the candidate. To keep them, ${lowerFirst(neutralJudgeRemedy(judgeKind, vendors))}`
+    `Candidates ${dropped.slice(0, 5).join(", ")}${dropped.length > 5 ? ` and ${dropped.length - 5} more` : ""} were left out: the judge runs through ${judgeKind} (${vendor}), and ${sameVendor ? "a judge from the same vendor is never one of the two models compared, and the login offers no other model" : "it must come from another vendor than the candidate"}. To keep them, ${lowerFirst(neutralJudgeRemedy(judgeKind, vendors, [], offer))}`
   );
   if (kept.every((assignment) => assignment.candidates.length === 0)) {
     throw new ProtocolError({
       exitCode: 2,
       code: "no_neutral_judge",
-      message: `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, so no candidate can be judged neutrally.`,
-      remedy: neutralJudgeRemedy(judgeKind, vendors, [
-        "replay the candidates through an api --route whose catalog lists other vendors"
-      ])
+      message: sameVendor ? `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, and the login offers no model besides the candidate and the recorded model, so no candidate can be judged.` : `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, so no candidate can be judged neutrally.`,
+      remedy: neutralJudgeRemedy(
+        judgeKind,
+        vendors,
+        [
+          "replay the candidates through an api --route whose catalog lists other vendors"
+        ],
+        offer
+      )
     });
   }
-  return kept;
+  return warnSameVendorJudge(context2, plan, known, kept);
+}
+function warnSameVendorJudge(context2, plan, known, candidates) {
+  const vendor = context2.sameVendorJudge;
+  if (vendor === void 0) return candidates;
+  const references = referenceFamiliesByStep(plan, candidates, known);
+  const ids = [
+    ...new Set(
+      candidates.flatMap(
+        ({ candidates: stepCandidates }) => stepCandidates.flatMap(
+          ({ id, family }) => family === vendor ? [id] : []
+        )
+      )
+    )
+  ].sort(compareText);
+  const families = [
+    ...new Set(
+      candidates.flatMap(
+        ({ stepId, candidates: stepCandidates }) => stepCandidates.length > 0 && references.get(stepId) === vendor ? [plan.steps.find((step) => step.stepId === stepId).family] : []
+      )
+    )
+  ].sort(compareText);
+  if (ids.length === 0 && families.length === 0) return candidates;
+  const listed = (names) => `${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}`;
+  const graded = [
+    ...ids.length === 0 ? [] : [`candidates from ${vendor} (${listed(ids)})`],
+    ...families.length === 0 ? [] : [`families recorded on ${vendor} (${listed(families)})`]
+  ].join(" and ");
+  context2.reporter.warning(
+    "same_vendor_judge",
+    `The judge runs through ${context2.routes.judge} (${vendor}) and, with --allow-same-vendor-judge, grades ${graded}. These grades come from a judge from the same vendor, never one of the two models compared; they are kept apart from other evidence and labelled in the report, and the judge's preference on candidates that cost more is not asked of it.`
+  );
+  return candidates;
+}
+function offeredSameVendor(context2, plan, candidates, known) {
+  const judge = context2.routes?.judge;
+  return context2.sameVendorJudge === void 0 && context2.approvedRunSpecDigest === void 0 && judge !== void 0 && isPlanRouteKind(judge) ? judgeComparisons(
+    context2,
+    plan,
+    candidates,
+    known,
+    planRouteVendors[judge]
+  ) : void 0;
 }
 async function reportShortlistAbstentions(context2, plan, candidates) {
   const records = candidates.some(
@@ -56282,18 +56398,19 @@ var judgeLogins = {
   "codex-login": "judge through your Codex login (--judge codex)",
   "claude-login": "judge through your Claude Code login (--judge claude-code)"
 };
-function neutralJudgeRemedy(judgeRoute, vendors, others = []) {
+function neutralJudgeRemedy(judgeRoute, vendors, others = [], sameVendor = false) {
   const ways = [
     judgeRoute === void 0 || judgeRoute === "api" ? "List or price a model from a third vendor (a multi-vendor gateway, --catalog-reference or --pricing-file)" : "Judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor",
     ...Object.keys(judgeLogins).filter(
       (kind) => kind !== judgeRoute && !vendors.includes(planRouteVendors[kind])
     ).map((kind) => judgeLogins[kind]),
     ...others,
+    ...sameVendor ? ["allow a judge from the same vendor (--allow-same-vendor-judge)"] : [],
     "grade with your own evaluator (--evaluator)"
   ];
   return `${ways.slice(0, -1).join(", ")}, or ${ways.at(-1)}.`;
 }
-function assertNeutralJudges(judgeRoute, plan, known, judgeCatalog, candidates, referenceFamilyByStepId) {
+function assertNeutralJudges(judgeRoute, plan, known, judgeCatalog, candidates, referenceFamilyByStepId, comparison, wouldJudge) {
   const vendorless = /* @__PURE__ */ new Set();
   const pairs = /* @__PURE__ */ new Map();
   for (const { stepId, candidates: stepCandidates } of candidates) {
@@ -56307,11 +56424,9 @@ function assertNeutralJudges(judgeRoute, plan, known, judgeCatalog, candidates, 
     ]) {
       if (!id.includes("/") && family === id) vendorless.add(id);
     }
-    for (const { family: candidateFamily } of stepCandidates) {
-      pairs.set(JSON.stringify([candidateFamily, referenceFamily]), {
-        candidateFamily,
-        referenceFamily
-      });
+    for (const candidate of stepCandidates) {
+      const options = comparison(stepId, candidate);
+      pairs.set(JSON.stringify(options), { options, stepId, candidate });
     }
   }
   if (vendorless.size > 0) {
@@ -56323,19 +56438,22 @@ function assertNeutralJudges(judgeRoute, plan, known, judgeCatalog, candidates, 
       remedy: "Use a gateway whose model ids carry their vendor (vendor/model), or grade with your own evaluator (--evaluator)."
     });
   }
-  for (const { candidateFamily, referenceFamily } of pairs.values()) {
+  for (const { options, stepId, candidate } of pairs.values()) {
+    const { candidateFamily, referenceFamily, sameVendor } = options;
     try {
-      pickJudges(judgeCatalog, { candidateFamily, referenceFamily });
+      pickJudges(judgeCatalog, options);
     } catch (error62) {
       if (!(error62 instanceof NoNeutralJudgeError)) throw error62;
       throw new ProtocolError({
         exitCode: 2,
         code: "no_neutral_judge",
-        message: `No judge is available: the candidates come from ${candidateFamily} and the recorded model from ${referenceFamily}, and the built-in judge must come from another vendor, but the catalog has no priced model from one.`,
-        remedy: neutralJudgeRemedy(judgeRoute, [
-          candidateFamily,
-          referenceFamily
-        ])
+        message: sameVendor === void 0 ? `No judge is available: the candidates come from ${candidateFamily} and the recorded model from ${referenceFamily}, and the built-in judge must come from another vendor, but the catalog has no priced model from one.` : `No judge is available for ${sameVendor.candidateModel} against the recorded model ${sameVendor.referenceModel}: a judge from the same vendor is never one of the two models compared, and the login offers no other priced model.`,
+        remedy: neutralJudgeRemedy(
+          judgeRoute,
+          [candidateFamily, referenceFamily],
+          [],
+          wouldJudge !== void 0 && hasJudge(judgeCatalog, wouldJudge(stepId, candidate))
+        )
       });
     }
   }
@@ -56411,7 +56529,8 @@ async function executeReplay(context2, inputDigestValue, runId) {
     context2,
     plan,
     known,
-    selection.shortlists
+    selection.shortlists,
+    judgeCatalog
   );
   await reportShortlistAbstentions(context2, plan, candidates);
   assertPricedCandidates(routes.candidates.label, candidates);
@@ -56428,6 +56547,7 @@ async function executeReplay(context2, inputDigestValue, runId) {
     candidates,
     known
   );
+  const comparison = judgeComparisons(context2, plan, candidates, known);
   const storedCandidates = withCurrentPricing(plan, known, candidates);
   let externalEvaluator;
   let evaluatorIdentity;
@@ -56446,7 +56566,9 @@ async function executeReplay(context2, inputDigestValue, runId) {
       known,
       judgeCatalog,
       candidates,
-      referenceFamilyByStepId
+      referenceFamilyByStepId,
+      comparison,
+      offeredSameVendor(context2, plan, candidates, known)
     );
   }
   const assessmentAbsences = /* @__PURE__ */ new Map();
@@ -56462,11 +56584,12 @@ async function executeReplay(context2, inputDigestValue, runId) {
     runId,
     authorizedTotalUsd: context2.maxCostUsd
   });
-  const groupJudge = (candidateFamily, referenceFamily) => ({
-    rankedModels: pickJudges(judgeCatalog, {
-      candidateFamily,
-      referenceFamily
-    }).map((judgeModel) => ({
+  const groupJudge = (options) => ({
+    rankedModels: pickJudges(judgeCatalog, options).map((judgeModel) => ({
+      ...sameVendorSides(
+        options,
+        judgeCatalog.find(({ id }) => id === judgeModel).family
+      ),
       judgeModel,
       supportsStructuredOutput: isPlanRouteKind(routes.judge.provider.providerId) || judgeCatalog.find(({ id }) => id === judgeModel).supportsStructuredOutput,
       ...judgeLimits(judgeCatalog, judgeModel)
@@ -56480,27 +56603,25 @@ async function executeReplay(context2, inputDigestValue, runId) {
   const substituted = [];
   const blockedCellsByFamily = /* @__PURE__ */ new Map();
   const runCells = async (split, assignments) => {
+    const groupOf = (stepId, candidate) => externalEvaluator === void 0 ? comparison(stepId, candidate) : { candidateFamily: candidate.family };
     const groups = /* @__PURE__ */ new Map();
     for (const { stepId, candidates: candidates2 } of assignments) {
-      for (const { family: candidateFamily } of candidates2) {
-        const group = externalEvaluator === void 0 ? {
-          candidateFamily,
-          referenceFamily: referenceFamilyByStepId.get(stepId)
-        } : { candidateFamily };
+      for (const candidate of candidates2) {
+        const group = groupOf(stepId, candidate);
         groups.set(JSON.stringify(group), group);
       }
     }
-    for (const { candidateFamily, referenceFamily } of groups.values()) {
+    for (const [key2, group] of groups) {
       const familyAssignments = assignments.map((assignment) => ({
         ...assignment,
-        candidates: referenceFamily === void 0 || referenceFamilyByStepId.get(assignment.stepId) === referenceFamily ? assignment.candidates.filter(
-          ({ family }) => family === candidateFamily
-        ) : []
+        candidates: assignment.candidates.filter(
+          (candidate) => JSON.stringify(groupOf(assignment.stepId, candidate)) === key2
+        )
       }));
       const stepIds = new Set(
         familyAssignments.filter(({ candidates: candidates2 }) => candidates2.length > 0).map(({ stepId }) => stepId)
       );
-      const judge = referenceFamily === void 0 ? void 0 : groupJudge(candidateFamily, referenceFamily);
+      const judge = group.referenceFamily === void 0 ? void 0 : groupJudge(group);
       const result2 = await replayModeA({
         steps: replaySteps(split),
         cases: plan.cases,
@@ -56564,7 +56685,13 @@ async function executeReplay(context2, inputDigestValue, runId) {
     }
   };
   const runPreferences = async () => {
-    const pricierByFamily = pricierCandidatesByFamily(plan, storedCandidates);
+    const pricierByFamily = withoutSameVendorPreference(
+      context2,
+      plan,
+      candidates,
+      referenceFamilyByStepId,
+      pricierCandidatesByFamily(plan, storedCandidates)
+    );
     const groups = /* @__PURE__ */ new Map();
     for (const { stepId, candidates: stepCandidates } of candidates) {
       const familyId = plan.steps.find(
@@ -56599,7 +56726,7 @@ async function executeReplay(context2, inputDigestValue, runId) {
         steps: replaySteps("holdout"),
         cases: plan.cases,
         pricier,
-        judge: groupJudge(candidateFamily, referenceFamily),
+        judge: groupJudge({ candidateFamily, referenceFamily }),
         store: context2.store,
         budget
       });
@@ -56712,7 +56839,15 @@ async function familyOutcomesFromLedger(ledger, plan, replay, ceilings, policy) 
     ceilings,
     policy
   ).map((family) => {
-    const readout = (candidateId3, split) => replay.evaluation.evaluatorKind === "judge" ? preferenceReadout(ledger, plan, family.familyId, candidateId3, split) : { status: "not_measured", reason: "external_evaluator" };
+    const graded = (candidateId3) => sameVendorGraded(ledger, plan, family.familyId, candidateId3);
+    const readout = (candidateId3, split) => replay.evaluation.evaluatorKind !== "judge" ? { status: "not_measured", reason: "external_evaluator" } : graded(candidateId3) !== void 0 ? { status: "not_measured", reason: "same_vendor_judge" } : preferenceReadout(
+      ledger,
+      plan,
+      family.familyId,
+      candidateId3,
+      split
+    );
+    const sameVendorJudge = graded(family.verdict.candidateId);
     const costsMore = (candidateId3) => reportOnlyFor(
       familyListPricing(
         plan,
@@ -56732,10 +56867,31 @@ async function familyOutcomesFromLedger(ledger, plan, replay, ceilings, policy) 
     return {
       ...family,
       ...screening === void 0 ? {} : { screening },
-      ...winner !== void 0 && costsMore(winner) ? { preference: readout(winner, "holdout") } : {}
+      ...winner !== void 0 && costsMore(winner) ? { preference: readout(winner, "holdout") } : {},
+      ...sameVendorJudge === void 0 ? {} : { sameVendorJudge }
     };
   });
   return { allVerdicts, families };
+}
+function sameVendorGraded(ledger, plan, familyId, candidateId3) {
+  const questions2 = new Set(
+    plan.steps.filter(({ family }) => family === familyId).map(({ evidenceQuestionId: evidenceQuestionId2 }) => evidenceQuestionId2)
+  );
+  const executions = new Set(
+    ledger.executions.filter(
+      (execution) => execution.candidateId === candidateId3 && questions2.has(execution.evidenceQuestionId)
+    ).map(({ executionId }) => executionId)
+  );
+  const sides = /* @__PURE__ */ new Set();
+  for (const { executionId, artifactRef } of ledger.assessments) {
+    if (!executions.has(executionId)) continue;
+    const marker = typeof artifactRef === "object" && artifactRef !== null && !Array.isArray(artifactRef) ? artifactRef.sameVendorJudge : void 0;
+    if (Array.isArray(marker)) for (const side of marker) sides.add(side);
+  }
+  const named = ["candidate", "recorded"].filter(
+    (side) => sides.has(side)
+  );
+  return named.length === 0 ? void 0 : named;
 }
 function screeningRows(plan, candidates, allVerdicts, family, preference) {
   if (plan.namedCandidates.length === 0 && !plan.includeNewer || family.verdict.caseIds.length === 0) {
@@ -57922,6 +58078,71 @@ function referenceFamiliesByStep(plan, candidates, catalog) {
     })
   );
 }
+function judgeComparisons(context2, plan, candidates, catalog, vendor = context2.sameVendorJudge) {
+  const families = referenceFamiliesByStep(plan, candidates, catalog);
+  const resolvedByStepId = new Map(
+    candidates.map(({ stepId, resolvedCurrentModelId }) => [
+      stepId,
+      resolvedCurrentModelId
+    ])
+  );
+  return (stepId, candidate) => {
+    const referenceFamily = families.get(stepId);
+    const referenceModel = resolvedByStepId.get(stepId) ?? plan.steps.find((step) => step.stepId === stepId).currentModel;
+    return {
+      candidateFamily: candidate.family,
+      referenceFamily,
+      ...vendor !== void 0 && referenceModel !== null && (candidate.family === vendor || referenceFamily === vendor) ? {
+        sameVendor: {
+          candidateModel: candidate.id,
+          referenceModel
+        }
+      } : {}
+    };
+  };
+}
+function sameVendorSides(options, judgeFamily) {
+  if (options.sameVendor === void 0) return {};
+  const sides = [
+    ...options.candidateFamily === judgeFamily ? ["candidate"] : [],
+    ...options.referenceFamily === judgeFamily ? ["recorded"] : []
+  ];
+  return sides.length === 0 ? {} : { sameVendorJudge: sides };
+}
+function hasJudge(judgeCatalog, options) {
+  if (options.sameVendor === void 0 || options.candidateFamily === "unknown" || options.referenceFamily === "unknown") {
+    return false;
+  }
+  try {
+    pickJudges(judgeCatalog, options);
+    return true;
+  } catch (error62) {
+    if (error62 instanceof NoNeutralJudgeError) return false;
+    throw error62;
+  }
+}
+function withoutSameVendorPreference(context2, plan, candidates, referenceFamilyByStepId, pricier) {
+  const vendor = context2.sameVendorJudge;
+  if (vendor === void 0) return pricier;
+  const familyOf2 = new Map(
+    candidates.flatMap(
+      ({ candidates: stepCandidates }) => stepCandidates.map(({ id, family }) => [id, family])
+    )
+  );
+  return new Map(
+    [...pricier].map(([familyId, ids]) => {
+      const recordedOnVendor = plan.steps.some(
+        ({ stepId, family }) => family === familyId && referenceFamilyByStepId.get(stepId) === vendor
+      );
+      return [
+        familyId,
+        new Set(
+          recordedOnVendor ? [] : [...ids].filter((id) => familyOf2.get(id) !== vendor)
+        )
+      ];
+    })
+  );
+}
 function modelFamily(modelId) {
   return modelId === null ? "unknown" : catalogFamily(modelId);
 }
@@ -58340,7 +58561,12 @@ function normalizePipelineError(error62, context2) {
       exitCode: 2,
       code: "no_neutral_judge",
       message: error62.message,
-      remedy: neutralJudgeRemedy(context2.routes?.judge, [])
+      remedy: neutralJudgeRemedy(
+        context2.routes?.judge,
+        [],
+        [],
+        context2.sameVendorJudge === void 0 && context2.approvedRunSpecDigest === void 0 && context2.routes !== void 0 && isPlanRouteKind(context2.routes.judge)
+      )
     });
   }
   return error62;
@@ -58521,11 +58747,11 @@ function familyReceipts(ledger, plan, replay, corpus, verdicts) {
   });
 }
 function familyWinnerExecutions(ledger, plan, verdict) {
-  const familyStepIds = new Set(
-    plan.steps.filter(({ family }) => family === verdict.familyId).map(({ stepId }) => stepId)
+  const evidenceQuestionByStep = new Map(
+    plan.steps.filter(({ family }) => family === verdict.familyId).map(({ stepId, evidenceQuestionId: evidenceQuestionId2 }) => [stepId, evidenceQuestionId2])
   );
   return ledger.executions.filter(
-    (execution) => familyStepIds.has(execution.stepId) && execution.candidateId === verdict.candidateId && execution.terminalOutcome === "success" && execution.attribution === "ok" && (execution.selectionStage === "shortlist" || execution.selectionStage === "holdout")
+    (execution) => evidenceQuestionByStep.get(execution.stepId) === execution.evidenceQuestionId && execution.candidateId === verdict.candidateId && execution.terminalOutcome === "success" && execution.attribution === "ok" && (execution.selectionStage === "shortlist" || execution.selectionStage === "holdout")
   ).sort((left, right) => compareText(left.executionId, right.executionId));
 }
 function planRouteOfWinner(ledger, plan, verdict) {
@@ -58588,12 +58814,22 @@ function candidateErrorReport(ledger, plan, replay) {
 async function buildReport(context2, ledger) {
   const decisionOutput = await loadDecisionOutput(context2);
   const verdicts = decisionOutput.families.map(({ verdict }) => verdict);
+  const corpus = await loadCorpusSummary(context2);
+  const plan = await loadReplayPlan(context2);
+  const evidenceQuestionIds = new Set(
+    plan.steps.map(({ evidenceQuestionId: evidenceQuestionId2 }) => evidenceQuestionId2)
+  );
+  const executionsById = new Map(
+    ledger.executions.map((execution) => [execution.executionId, execution])
+  );
   const consistency = ledger.assessments.flatMap((assessment) => {
+    const execution = executionsById.get(assessment.executionId);
+    if (execution !== void 0 && (execution.selectionStage === "shortlist" || execution.selectionStage === "holdout") && !evidenceQuestionIds.has(execution.evidenceQuestionId)) {
+      return [];
+    }
     const metadata = judgeMetadata(assessment);
     return metadata === void 0 ? [] : [metadata.orderConsistent];
   });
-  const corpus = await loadCorpusSummary(context2);
-  const plan = await loadReplayPlan(context2);
   const replay = await loadReplayOutput(context2);
   const replayedCorpus = await resolveCheckpointedPipelineCorpus(context2);
   const aggregationFacts = await materializeAggregationFacts(
@@ -58768,7 +59004,24 @@ function renderReport(report) {
     ).join("; ");
     const confidence11 = verdict.naiveInterval ? `${formatRate2(verdict.naiveInterval.lower)} to ${formatRate2(verdict.naiveInterval.upper)}` : `${formatRate2(verdict.clusterBootstrapLow ?? 0)} lower`;
     lines.push(
-      `| ${verdict.familyId} | ${family.decisionDisplay} | ${evaluatorRates} | ${verdict.availability.availableExecutions}/${verdict.availability.executions} (${formatRate2(verdict.availability.rate)}) | ${verdict.excludedExecutions}/${verdict.nExecutions} (${formatRate2(verdict.excludedFraction)}) | ${formatRate2(verdict.worstCaseBound)} | ${confidence11} | ${verdict.abstainReason === void 0 ? "" : formatAbstention(verdict.abstainReason)} |`
+      `| ${verdict.familyId} | ${family.decisionDisplay}${sameVendorLabel(family.sameVendorJudge)} | ${evaluatorRates} | ${verdict.availability.availableExecutions}/${verdict.availability.executions} (${formatRate2(verdict.availability.rate)}) | ${verdict.excludedExecutions}/${verdict.nExecutions} (${formatRate2(verdict.excludedFraction)}) | ${formatRate2(verdict.worstCaseBound)} | ${confidence11} | ${verdict.abstainReason === void 0 ? "" : formatAbstention(verdict.abstainReason)} |`
+    );
+  }
+  const sameVendorFamilies = report.families.filter(
+    ({ sameVendorJudge }) => sameVendorJudge !== void 0
+  );
+  if (sameVendorFamilies.length > 0) {
+    lines.push(
+      "",
+      "## Grades from a judge from the same vendor",
+      "",
+      "These verdicts rest on grades from a judge from the same vendor as the candidate or the recorded model, allowed with --allow-same-vendor-judge. That judge is never one of the two models compared, the grades are kept apart from evidence graded by a judge from another vendor, and the judge's preference on candidates that cost more is not asked of it.",
+      "",
+      "| Family | Candidate | Same vendor as |",
+      "| --- | --- | --- |",
+      ...sameVendorFamilies.map(
+        ({ familyId, verdict, sameVendorJudge }) => `| ${familyId} | ${verdict.candidateId} | ${sameVendorJudge.map((side) => side === "candidate" ? "the candidate" : "the recorded model").join(", ")} |`
+      )
     );
   }
   if (report.callerKeySites !== void 0) {
@@ -59023,9 +59276,14 @@ var PREFERENCE_NOT_ON_TOOL_CALLS = "The judge's preference is not asked on tool-
 function noneAsked(readout) {
   return readout.toolCasesNotAsked === void 0 ? "no differing cases" : PREFERENCE_NOT_ON_TOOL_CALLS;
 }
-var PREFERENCE_NOT_MEASURED = "not measured: an external evaluator grades this run";
+var PREFERENCE_NOT_MEASURED = {
+  external_evaluator: "not measured: an external evaluator grades this run",
+  same_vendor_judge: "not asked: the judge is from the same vendor"
+};
 function formatPreferenceCell(readout) {
-  if (readout.status === "not_measured") return PREFERENCE_NOT_MEASURED;
+  if (readout.status === "not_measured") {
+    return PREFERENCE_NOT_MEASURED[readout.reason];
+  }
   if (readout.asked === 0) return noneAsked(readout);
   const decisive = readout.candidate + readout.accepted;
   const interval = readout.interval;
@@ -59041,12 +59299,16 @@ function preferenceCell(readout) {
 }
 function preferenceJudges(readout) {
   if (readout === void 0) return "";
-  if (readout.status === "not_measured") return "external evaluator";
+  if (readout.status === "not_measured") {
+    return readout.reason === "external_evaluator" ? "external evaluator" : "";
+  }
   return readout.judgeModels.length === 0 ? "none" : readout.judgeModels.join(", ");
 }
 function preferenceCases(readout) {
   if (readout === void 0) return "";
-  if (readout.status === "not_measured") return PREFERENCE_NOT_MEASURED;
+  if (readout.status === "not_measured") {
+    return PREFERENCE_NOT_MEASURED[readout.reason];
+  }
   if (readout.cases.length === 0) return noneAsked(readout);
   return [
     ["candidate", "prefers candidate"],
@@ -60734,6 +60996,9 @@ function addPipelineOptions(command, provider, pathArg) {
         "choose the judge: codex judges through your Codex login, claude-code through your Claude Code login (the same as --judge-route codex-login or claude-login); without --route or --base-url, init and estimate in a terminal keep the candidates' route saved for this repository"
       ).choices(Object.keys(judgeSources))
     ).option(
+      "--allow-same-vendor-judge",
+      "let the judge on your Codex or Claude Code login also grade candidates and recorded models from its own vendor; it is never one of the two models compared, and its grades are kept apart from other evidence and labelled"
+    ).option(
       "--max-cost-usd <amount>",
       "optional hard spend cap in USD; omit to run uncapped so every case and judge cell completes"
     ).option("--max-concurrency <n>", "maximum concurrent provider requests").option(
@@ -60942,6 +61207,16 @@ function pipelineOptions(global, given, reporter) {
       "--base-url, --api-key-env and --header configure the api route, which neither --route nor --judge-route uses"
     );
   }
+  if (local.allowSameVendorJudge === true && !planJudge) {
+    throw invalidOption(
+      "--allow-same-vendor-judge applies only to a judge on a subscription login (--judge codex or --judge claude-code); a judge on the API route always comes from another vendor than the candidate and the recorded model"
+    );
+  }
+  if (local.allowSameVendorJudge === true && local.approvedRun !== void 0) {
+    throw invalidOption(
+      "--approved-run replays a merged swap, and an approval does not record a judge from the same vendor; remove --allow-same-vendor-judge"
+    );
+  }
   if (local.detach && (planCandidates || planJudge)) {
     throw invalidOption(
       "--detach runs only on the api route; plan routes run in the foreground"
@@ -60961,6 +61236,7 @@ function pipelineOptions(global, given, reporter) {
     apiKeyEnv: local.apiKeyEnv,
     route: local.route,
     judgeRoute: local.judgeRoute,
+    ...local.allowSameVendorJudge === true ? { allowSameVendorJudge: true } : {},
     maxCostUsd,
     maxConcurrency,
     pricingFilePath: local.pricingFile,
@@ -60990,7 +61266,7 @@ async function guidedPipelineOptions(global, local, reporter, runtime) {
   const readsSaved = interactive && !local.plan && (local.through === void 0 || PIPELINE_STAGES.indexOf(local.through) >= PIPELINE_STAGES.indexOf("replay")) && local.route === void 0 && local.baseUrl === void 0 && local.apiKeyEnv === void 0 && local.header === void 0;
   let options = pipelineOptions(
     global,
-    readsSaved ? { ...local, judgeRoute: void 0 } : given,
+    readsSaved ? { ...local, judgeRoute: void 0, allowSameVendorJudge: void 0 } : given,
     reporter
   );
   if (readsSaved) {
@@ -61028,7 +61304,7 @@ async function guidedPipelineOptions(global, local, reporter, runtime) {
         );
       }
       options = pipelineOptions(global, chosen, reporter);
-    } else if (local.judgeRoute !== void 0) {
+    } else if (local.judgeRoute !== void 0 || local.allowSameVendorJudge === true) {
       options = pipelineOptions(global, given, reporter);
     }
   }
@@ -61294,6 +61570,11 @@ var PIPELINE_ARG_OPTIONS = [
   { flag: "--route", key: "route", kind: "value" },
   { flag: "--judge-route", key: "judgeRoute", kind: "value" },
   { flag: "--judge", key: "judge", kind: "value" },
+  {
+    flag: "--allow-same-vendor-judge",
+    key: "allowSameVendorJudge",
+    kind: "flag"
+  },
   { flag: "--max-cost-usd", key: "maxCostUsd", kind: "value" },
   { flag: "--max-concurrency", key: "maxConcurrency", kind: "value" },
   { flag: "--pricing-file", key: "pricingFile", kind: "path" },

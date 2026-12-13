@@ -96,6 +96,12 @@ Options:
                                       terminal keep the candidates' route saved
                                       for this repository (choices: "codex",
                                       "claude-code")
+  --allow-same-vendor-judge           let the judge on your Codex or Claude Code
+                                      login also grade candidates and recorded
+                                      models from its own vendor; it is never
+                                      one of the two models compared, and its
+                                      grades are kept apart from other evidence
+                                      and labelled
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
                                       completes
@@ -193,6 +199,12 @@ Options:
                                       terminal keep the candidates' route saved
                                       for this repository (choices: "codex",
                                       "claude-code")
+  --allow-same-vendor-judge           let the judge on your Codex or Claude Code
+                                      login also grade candidates and recorded
+                                      models from its own vendor; it is never
+                                      one of the two models compared, and its
+                                      grades are kept apart from other evidence
+                                      and labelled
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
                                       completes
@@ -450,6 +462,12 @@ Options:
                                       terminal keep the candidates' route saved
                                       for this repository (choices: "codex",
                                       "claude-code")
+  --allow-same-vendor-judge           let the judge on your Codex or Claude Code
+                                      login also grade candidates and recorded
+                                      models from its own vendor; it is never
+                                      one of the two models compared, and its
+                                      grades are kept apart from other evidence
+                                      and labelled
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
                                       completes
@@ -574,6 +592,12 @@ Options:
                                       terminal keep the candidates' route saved
                                       for this repository (choices: "codex",
                                       "claude-code")
+  --allow-same-vendor-judge           let the judge on your Codex or Claude Code
+                                      login also grade candidates and recorded
+                                      models from its own vendor; it is never
+                                      one of the two models compared, and its
+                                      grades are kept apart from other evidence
+                                      and labelled
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
                                       completes

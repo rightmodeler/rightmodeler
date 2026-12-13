@@ -1,4 +1,5 @@
 import {
+  canonicalModelName,
   withoutFastTiers,
   type Assessment,
   type ModelCatalogEntry,
@@ -115,6 +116,13 @@ export function pickJudges(
   options: {
     readonly candidateFamily: string;
     readonly referenceFamily: string;
+    // Allowed by the user: when no judge from another vendor is available, a
+    // model of the candidate's or the recorded model's vendor may judge, but
+    // never the candidate itself nor the recorded model.
+    readonly sameVendor?: {
+      readonly candidateModel: string;
+      readonly referenceModel: string;
+    };
   },
 ): string[] {
   if (
@@ -126,7 +134,7 @@ export function pickJudges(
     throw new Error("Candidate and reference model families must be known");
   }
 
-  const eligible = withoutFastTiers(catalog).filter((model) => {
+  const usable = withoutFastTiers(catalog).filter((model) => {
     if (model.id.includes(":")) return false;
     if (!model.id.includes("/") && model.family === model.id) return false;
 
@@ -136,13 +144,26 @@ export function pickJudges(
     }
     if (model.pricing === null) return false;
 
-    return (
-      Boolean(model.family) &&
-      model.family !== "unknown" &&
-      model.family !== options.candidateFamily &&
-      model.family !== options.referenceFamily
-    );
+    return Boolean(model.family) && model.family !== "unknown";
   });
+  const neutral = usable.filter(
+    (model) =>
+      model.family !== options.candidateFamily &&
+      model.family !== options.referenceFamily,
+  );
+  const sameVendor = options.sameVendor;
+  const eligible =
+    neutral.length > 0 || sameVendor === undefined
+      ? neutral
+      : usable.filter(
+          (model) =>
+            !isModel(
+              model,
+              options.candidateFamily,
+              sameVendor.candidateModel,
+            ) &&
+            !isModel(model, options.referenceFamily, sameVendor.referenceModel),
+        );
 
   if (eligible.length === 0) {
     throw new NoNeutralJudgeError(
@@ -173,6 +194,20 @@ export function pickJudges(
     ...sorted.filter((item) => !item.requiresReasoning),
     ...sorted.filter((item) => item.requiresReasoning),
   ].map(({ id }) => id);
+}
+
+// The same model under another route's id: the same vendor and the same last
+// segment of the id, compared the way catalogs match names (case, a dated
+// snapshot suffix, dots for dashes).
+function isModel(
+  model: ModelCatalogEntry,
+  family: string,
+  modelId: string,
+): boolean {
+  return (
+    model.family === family &&
+    canonicalModelName(model.id) === canonicalModelName(modelId)
+  );
 }
 
 export async function judgeExecution(input: {
