@@ -110,6 +110,22 @@ describe("candidates of a family with several call sites (exhaustive)", () => {
         3: ["acme/json-a", "beta/json-b", "gamma/json-c"],
       },
     },
+    "JSON and tools where the three cheapest take JSON only": {
+      needs: ["json", "tools"],
+      catalog: capabilityCatalog,
+      expected: {
+        1: ["delta/both-d"],
+        3: ["delta/both-d", "eps/both-e"],
+      },
+    },
+    "tools and text": {
+      needs: ["tools", "text"],
+      catalog: capabilityCatalog,
+      expected: {
+        1: ["theta/tools-f"],
+        3: ["theta/tools-f", "delta/both-d", "eps/both-e"],
+      },
+    },
     "JSON and tools where no model takes both": {
       needs: ["json", "tools"],
       catalog: capabilityCatalog.filter(({ id }) => !id.includes("/both-")),
@@ -134,6 +150,29 @@ describe("candidates of a family with several call sites (exhaustive)", () => {
       });
     }
   }
+
+  it("ranks a family's candidates whatever the release dates of models that serve one call site only", () => {
+    for (const offset of [-30, 0, 1, 30]) {
+      const catalog = capabilityCatalog.map((entry) =>
+        entry.id.includes("/json-")
+          ? { ...entry, releasedAt: since + (40 + offset) * day }
+          : entry,
+      );
+      const { shortlists } = replayCandidates(
+        plan([
+          { family: "extract", needs: "json" },
+          { family: "extract", needs: "tools" },
+        ]),
+        catalog,
+        undefined,
+        window,
+      );
+      expect(candidateIds(shortlists), `offset ${offset}`).toEqual([
+        ["delta/both-d", "eps/both-e"],
+        ["delta/both-d", "eps/both-e"],
+      ]);
+    }
+  });
 
   it("keeps the cheaper and the newer lists of a one-step family with --include-newer", () => {
     const { shortlists } = replayCandidates(

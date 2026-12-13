@@ -499,7 +499,7 @@ describe("candidate selection", { timeout: 120_000 }, () => {
     ]);
   });
 
-  it("does not blame the window when the family intersection empties the family", async () => {
+  it("gives the family's slot to a model every call site can use when the cheapest is too narrow for one", async () => {
     const narrowStub = await stubModule.startStubProvider({
       port: 0,
       includeFreeModel: true,
@@ -522,14 +522,59 @@ describe("candidate selection", { timeout: 120_000 }, () => {
         includeFreeModels: true,
       });
 
+      // The window counts the models it left out among those every call
+      // site can use: acme/free-1.
       expect(
         result.shortlist.map(({ candidateIds, droppedByReleaseWindow }) => ({
           candidateIds,
           droppedByReleaseWindow,
         })),
       ).toEqual([
-        { candidateIds: [], droppedByReleaseWindow: 1 },
-        { candidateIds: [], droppedByReleaseWindow: 1 },
+        { candidateIds: ["acme/small-1"], droppedByReleaseWindow: 1 },
+        { candidateIds: ["acme/small-1"], droppedByReleaseWindow: 1 },
+      ]);
+      expect(warnings.map(({ code }) => code)).not.toContain(
+        "shortlist_no_recent_candidates",
+      );
+    } finally {
+      await narrowStub.close();
+    }
+  });
+
+  it("does not blame the window when no model serves every call site of the family", async () => {
+    const narrowStub = await stubModule.startStubProvider({
+      port: 0,
+      includeFreeModel: true,
+      contextLengths: { "acme/lite-1": 32, "acme/free-1": 32 },
+    });
+    try {
+      const { estimate, warnings } = await project({
+        port: narrowStub.port,
+        released: { "acme/free-1": "2025-01-01" },
+      });
+      const policyDirectory = await mkdtemp(
+        join(tmpdir(), "rightmodeler-candidates-policy-"),
+      );
+      temporaryDirectories.push(policyDirectory);
+      const policyFilePath = join(policyDirectory, "policy.json");
+      await writeFile(
+        policyFilePath,
+        JSON.stringify({ denyModels: ["acme/small-1"] }),
+      );
+
+      const result = await estimate({
+        policyFilePath,
+        includeFreeModels: true,
+      });
+
+      expect(
+        result.shortlist.map(({ candidateIds, droppedByReleaseWindow }) => ({
+          candidateIds,
+          droppedByReleaseWindow,
+        })),
+      ).toEqual([
+        { candidateIds: [], droppedByReleaseWindow: 0 },
+        { candidateIds: [], droppedByReleaseWindow: 0 },
       ]);
       expect(warnings.map(({ code }) => code)).not.toContain(
         "shortlist_no_recent_candidates",

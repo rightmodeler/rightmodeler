@@ -4285,39 +4285,87 @@ export function replayCandidates(
             (id) =>
               plan.allowModels.length === 0 || plan.allowModels.includes(id),
           );
-  const shortlisted = shortlist(
-    plan.steps.map((step) => ({
-      ...step,
-      corpusSplit: "shortlist" as const,
-      selectionStage: "shortlist",
-    })),
-    models.map((model) =>
-      model.contextLength === 0
-        ? { ...model, contextLength: Number.MAX_SAFE_INTEGER }
-        : model,
-    ),
-    {
-      top: plan.top,
-      includeFreeModels: plan.includeFreeModels,
-      includeNewer: plan.includeNewer,
-      ...(callable === undefined && allow.length === 0 ? {} : { allow }),
-      deny: plan.denyModels,
-      named: resolveNamedCandidates(plan, models),
-      ...(window === undefined
-        ? {}
-        : {
-            releasedWithin: {
-              since: Date.parse(window.since) / 1000,
-              ...(window.until === null
-                ? {}
-                : { before: Date.parse(window.until) / 1000 + 86_400 }),
-            },
-          }),
-    },
-  ).map((assignment) => ({
-    ...assignment,
-    candidates: assignment.candidates.map(({ id }) => catalogById.get(id)!),
+  const steps = plan.steps.map((step) => ({
+    ...step,
+    corpusSplit: "shortlist" as const,
+    selectionStage: "shortlist",
   }));
+  const shortlistModels = models.map((model) =>
+    model.contextLength === 0
+      ? { ...model, contextLength: Number.MAX_SAFE_INTEGER }
+      : model,
+  );
+  const unbounded = {
+    top: Number.MAX_SAFE_INTEGER,
+    includeFreeModels: plan.includeFreeModels,
+    includeNewer: plan.includeNewer,
+    ...(callable === undefined && allow.length === 0 ? {} : { allow }),
+    deny: plan.denyModels,
+    named: resolveNamedCandidates(plan, models),
+  };
+  const options = {
+    ...unbounded,
+    top: plan.top,
+    ...(window === undefined
+      ? {}
+      : {
+          releasedWithin: {
+            since: Date.parse(window.since) / 1000,
+            ...(window.until === null
+              ? {}
+              : { before: Date.parse(window.until) / 1000 + 86_400 }),
+          },
+        }),
+  };
+  // A family's candidates are ranked and cut once, among the models that
+  // qualify at every call site of it, so the cheapest models of one site
+  // cannot take the places of models that serve them all.
+  const qualifying = shortlist(steps, shortlistModels, unbounded);
+  const ranked = new Map<string, StepShortlist>();
+  for (const family of new Set(plan.steps.map((step) => step.family))) {
+    const usable = qualifying.filter(
+      ({ stepId, abstention }) =>
+        abstention === undefined &&
+        plan.steps.some(
+          (step) => step.stepId === stepId && step.family === family,
+        ),
+    );
+    if (usable.length === 0) continue;
+    const common = usable[0]!.candidates
+      .map(({ id }) => id)
+      .filter((id) =>
+        usable.every(({ candidates }) =>
+          candidates.some((candidate) => candidate.id === id),
+        ),
+      );
+    for (const assignment of shortlist(
+      steps.filter((step) =>
+        usable.some(({ stepId }) => stepId === step.stepId),
+      ),
+      shortlistModels,
+      { ...options, allow: common },
+    )) {
+      ranked.set(assignment.stepId, assignment);
+    }
+  }
+  const shortlisted = shortlist(steps, shortlistModels, options).map(
+    (assignment) => {
+      const familyRanked = ranked.get(assignment.stepId);
+      const counted =
+        familyRanked === undefined
+          ? assignment
+          : {
+              ...assignment,
+              candidates: familyRanked.candidates,
+              droppedByTop: familyRanked.droppedByTop,
+              droppedByReleaseWindow: familyRanked.droppedByReleaseWindow,
+            };
+      return {
+        ...counted,
+        candidates: counted.candidates.map(({ id }) => catalogById.get(id)!),
+      };
+    },
+  );
   const emptiedByWindow = new Set(
     shortlisted
       .filter(

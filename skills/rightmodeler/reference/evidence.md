@@ -184,7 +184,7 @@ day 90 days before the shortlist is planned qualify, both window ends are inclus
 a model with no release date is left out while a window applies. `--released-since` and
 `--released-until` move the window. Inside the window, models are ranked cheapest first, a model
 placed behind any model that costs no more and is no older, and `shortlistTop` keeps the first
-ones. When the catalog's priced models carry fewer than two distinct release dates, the default
+ones per family, among models that serve every call site of the family. When the catalog's priced models carry fewer than two distinct release dates, the default
 window is not applied (`release_window_skipped`) and models are ranked by price. `--include-newer`
 adds a second list after that one: models priced above zero, at or above the recorded model's
 blended price, released strictly after it and inside the same window, ranked the same way and cut
@@ -192,7 +192,8 @@ to `shortlistTop` on its own. A recorded model with no release date adds nothing
 (`newer_release_date_unknown`). `--candidate` replaces the ranked shortlist with the named
 models, each kept in a family where it qualifies on capability at every call site, at any price
 and whatever its release date; it still needs a per-token price, and a zero-priced one needs
-`--include-free`. Each step's `droppedByReleaseWindow` counts the models the window left out. A
+`--include-free`. Each step's `droppedByReleaseWindow` counts the models the window left out
+among those that serve every call site of its family. A
 family whose shortlist is empty abstains with `selection_missing_shortlist_verdicts`; when the window emptied a call
 site, the run warns `shortlist_no_recent_candidates`, and when no call site has a candidate it
 stops with exit 2 `no_recent_candidates`.
