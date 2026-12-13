@@ -4262,7 +4262,7 @@ function resolveNamedCandidates(
   return [...new Set(ids)].sort(compareText);
 }
 
-function replayCandidates(
+export function replayCandidates(
   plan: z.infer<typeof replayPlanSchema>,
   catalog: readonly ModelCatalogEntry[],
   callable: readonly ModelCatalogEntry[] | undefined,
@@ -4372,7 +4372,7 @@ function replayCandidates(
   return { shortlists, emptiedByWindow };
 }
 
-function dropJudgeVendorCandidates(
+export function dropJudgeVendorCandidates(
   context: PipelineContext,
   plan: z.infer<typeof replayPlanSchema>,
   known: readonly ModelCatalogEntry[],
