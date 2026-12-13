@@ -673,4 +673,76 @@ describe("built CLI with a judge from the same vendor", () => {
       await stub.close();
     }
   });
+
+  // The report describes the evidence of the run it reports. After a run with
+  // the option and a run without it on one store, the report counts the grades
+  // of the evidence it shows, not every grade in the store.
+  it("reports the judge disagreement and receipts of the evidence shown after the option was switched on and off", async () => {
+    const { root, repo } = await fixtureCopy("same-vendor-disagreement");
+    const traces = await narrowDemoFixtureForApply(root, repo);
+    const stub = await startRenamedCatalogStub({
+      "acme/small-1": "anthropic/small-1",
+    });
+    const run = (optIn: boolean) =>
+      runCli(
+        [
+          "init",
+          "--traces",
+          traces,
+          "--base-url",
+          `http://127.0.0.1:${stub.port}/v1`,
+          "--api-key-env",
+          apiKeyEnv,
+          "--judge",
+          "claude-code",
+          ...(optIn ? ["--allow-same-vendor-judge"] : []),
+          "--candidate",
+          "acme/lite-1",
+          "--candidate",
+          "anthropic/small-1",
+          "--catalog-reference",
+          planPrices,
+          "--output",
+          "json",
+          "--repo",
+          repo,
+        ],
+        { env: planEnv(root, "disagreement") },
+      );
+    // The lines of the sections that count grades and executions.
+    const sections = async () => {
+      const report = await storeText(
+        new FsStore(join(repo, ".rightmodeler")),
+        reportKey("project", "report.md"),
+      );
+      const section = (heading: string) =>
+        report.split(`\n## ${heading}\n\n`)[1]!.split("\n## ")[0];
+      return {
+        disagreement: section("Judge disagreement"),
+        receipts: section("Cost and latency receipts").replace(
+          /\| \d+(?:\.\d+)? ms \|/gu,
+          "| <latency> |",
+        ),
+      };
+    };
+    try {
+      const first = await run(false);
+      expect([0, 1], first.stderr).toContain(first.code);
+      const before = await sections();
+      const on = await run(true);
+      expect([0, 1], on.stderr).toContain(on.code);
+      const afterOn = await sections();
+      const off = await run(false);
+      expect([0, 1], off.stderr).toContain(off.code);
+      expect(await sections()).toEqual(before);
+      // The run with the option counts its own grades: as many as the
+      // run without it, and more, since it also grades anthropic/small-1.
+      const counted = (line: string) => Number(/\/(\d+) /u.exec(line)![1]);
+      expect(counted(afterOn.disagreement)).toBeGreaterThan(
+        counted(before.disagreement),
+      );
+    } finally {
+      await stub.close();
+    }
+  });
 });

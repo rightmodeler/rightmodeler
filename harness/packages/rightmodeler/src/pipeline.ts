@@ -8157,15 +8157,18 @@ function familyWinnerExecutions(
   plan: z.input<typeof replayPlanSchema>,
   verdict: FamilyVerdict,
 ): Execution[] {
-  const familyStepIds = new Set(
+  // The executions of the evidence the verdict rests on, not of another
+  // evidence question for the same step and candidate.
+  const evidenceQuestionByStep = new Map(
     plan.steps
       .filter(({ family }) => family === verdict.familyId)
-      .map(({ stepId }) => stepId),
+      .map(({ stepId, evidenceQuestionId }) => [stepId, evidenceQuestionId]),
   );
   return ledger.executions
     .filter(
       (execution) =>
-        familyStepIds.has(execution.stepId) &&
+        evidenceQuestionByStep.get(execution.stepId) ===
+          execution.evidenceQuestionId &&
         execution.candidateId === verdict.candidateId &&
         execution.terminalOutcome === "success" &&
         execution.attribution === "ok" &&
@@ -8268,12 +8271,31 @@ async function buildReport(
 ): Promise<ReportData> {
   const decisionOutput = await loadDecisionOutput(context);
   const verdicts = decisionOutput.families.map(({ verdict }) => verdict);
+  const corpus = await loadCorpusSummary(context);
+  const plan = await loadReplayPlan(context);
+  // Judge disagreement counts the grades of the evidence this report shows:
+  // a replay grade of another evidence question (a run with other judge
+  // settings, or a family replayed again under a new id) is left out.
+  // Confirmation grades are counted as before.
+  const evidenceQuestionIds = new Set(
+    plan.steps.map(({ evidenceQuestionId }) => evidenceQuestionId),
+  );
+  const executionsById = new Map(
+    ledger.executions.map((execution) => [execution.executionId, execution]),
+  );
   const consistency = ledger.assessments.flatMap((assessment) => {
+    const execution = executionsById.get(assessment.executionId);
+    if (
+      execution !== undefined &&
+      (execution.selectionStage === "shortlist" ||
+        execution.selectionStage === "holdout") &&
+      !evidenceQuestionIds.has(execution.evidenceQuestionId)
+    ) {
+      return [];
+    }
     const metadata = judgeMetadata(assessment);
     return metadata === undefined ? [] : [metadata.orderConsistent];
   });
-  const corpus = await loadCorpusSummary(context);
-  const plan = await loadReplayPlan(context);
   const replay = await loadReplayOutput(context);
   const replayedCorpus = await resolveCheckpointedPipelineCorpus(context);
   const aggregationFacts = await materializeAggregationFacts(
