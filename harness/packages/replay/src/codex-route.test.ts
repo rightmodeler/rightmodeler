@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import {
   chmod,
+  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -13,7 +14,11 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { JsonValue } from "@rightmodeler/core";
-import { judgeExecution, judgePreference } from "@rightmodeler/kernel";
+import {
+  judgeExecution,
+  judgePreference,
+  pickJudges,
+} from "@rightmodeler/kernel";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createCodexLoginProvider } from "./codex-route.js";
@@ -66,6 +71,7 @@ async function codexHarness(
     readonly path?: string;
     readonly callTimeoutMs?: number;
     readonly agents?: Readonly<Record<string, string>>;
+    readonly priceList?: string;
   } = {},
 ): Promise<CodexHarness> {
   const root = await mkdtemp(join(tmpdir(), "rightmodeler-codex-harness-"));
@@ -99,7 +105,7 @@ async function codexHarness(
   });
   const warnings: Array<{ code: string; message: string }> = [];
   const provider = createCodexLoginProvider({
-    priceList: planPriceList,
+    priceList: options.priceList ?? planPriceList,
     env,
     callTimeoutMs: options.callTimeoutMs ?? 30_000,
     warning: (code, message) => warnings.push({ code, message }),
@@ -764,6 +770,56 @@ describe("codex-login adapter", () => {
     expect(known).toHaveLength(17);
     expect(harness.warnings).toEqual([]);
     expect(await harness.execs()).toEqual([]);
+  });
+
+  it("judges with a model codex newly lists and the price list prices, newer than the others and costing no less, with no judge flag", async () => {
+    // A copy of the fake codex whose model list gains gpt-7-nova, priced like
+    // gpt-6-astra and released a day after it.
+    const root = await mkdtemp(join(tmpdir(), "rightmodeler-codex-newer-"));
+    roots.push(root);
+    const stubDir = join(root, "plan-cli-stub");
+    await cp(dirname(fakeBin), stubDir, { recursive: true });
+    const modelsPath = join(stubDir, "captured", "codex", "models.json");
+    const models = JSON.parse(await readFile(modelsPath, "utf8")) as {
+      models: Array<Record<string, unknown>>;
+    };
+    const astra = models.models.find(({ slug }) => slug === "gpt-6-astra")!;
+    models.models.push({
+      ...astra,
+      slug: "gpt-7-nova",
+      display_name: "GPT-7-Nova",
+    });
+    await writeFile(modelsPath, JSON.stringify(models));
+    const prices = JSON.parse(await readFile(planPriceList, "utf8")) as {
+      data: Array<Record<string, unknown>>;
+    };
+    const astraPrice = prices.data.find(
+      ({ id }) => id === "openai/gpt-6-astra",
+    )!;
+    prices.data.push({
+      ...astraPrice,
+      id: "openai/gpt-7-nova",
+      name: "GPT-7-Nova",
+      released: (astraPrice.released as number) + 86_400,
+    });
+    const priceList = join(root, "prices.json");
+    await writeFile(priceList, JSON.stringify(prices));
+    const families = {
+      candidateFamily: "anthropic",
+      referenceFamily: "anthropic",
+    };
+
+    const before = await (await codexHarness()).provider.listModels();
+    const after = await (
+      await codexHarness({
+        path: [join(stubDir, "bin"), dirname(process.execPath)].join(delimiter),
+        priceList,
+      })
+    ).provider.listModels();
+
+    expect(pickJudges(before, families)[0]).toBe("openai/gpt-6-astra");
+    expect(after.map(({ id }) => id)).toContain("openai/gpt-7-nova");
+    expect(pickJudges(after, families)[0]).toBe("openai/gpt-7-nova");
   });
 
   it("stops with plan_cli_unavailable when codex debug models changes shape", async () => {

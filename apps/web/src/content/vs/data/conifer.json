@@ -115,7 +115,7 @@
         },
         {
           "q": "Can rightmodeler work from my coding-agent sessions?",
-          "a": "It reads Claude Code and Codex session files as traces, but validation is built for the model calls your own code makes: replay needs plain-text model call sites in the repository it scans, and a swap lands as a draft pull request that changes a model identifier in that code. It cannot act inside a running session; switching models mid-session is what Conifer's Palm is for."
+          "a": "It reads Claude Code and Codex session files as traces, but validation is built for the model calls your own code makes: replay needs model call sites in the repository it scans and leaves out session steps that carry tool calls or tool results, because these sessions record no tool definitions; a swap lands as a draft pull request that changes a model identifier in that code. It cannot act inside a running session; switching models mid-session is what Conifer's Palm is for."
         }
       ]
     }

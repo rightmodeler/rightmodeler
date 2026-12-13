@@ -406,6 +406,38 @@ describe("pickJudges", () => {
       NoNeutralJudgeError,
     );
   });
+
+  // The confirmation stage picks its judge with pickJudges(...)[0] on the catalog the
+  // route lists at run time, so no judge id is pinned.
+  it("picks a newly listed model that is newer than the other judges, costs no less and has no less context as the confirmation judge", () => {
+    const model = (
+      id: string,
+      contextLength: number,
+      price: number,
+      releasedAt: number,
+    ): ModelCatalogEntry => ({
+      id,
+      family: catalogFamily(id),
+      contextLength,
+      pricing: { input: price, output: 3 * price },
+      supportsTools: false,
+      supportsStructuredOutput: true,
+      releasedAt,
+    });
+    const listed = [
+      model("acme/lite-1", 128_000, 0.1, 50),
+      model("acme/large-1", 128_000, 1, 40),
+      model("zeta/judge-1", 128_000, 4, 30),
+      model("yotta/judge-2", 64_000, 2, 20),
+    ];
+    const families = { candidateFamily: "acme", referenceFamily: "acme" };
+    const newlyListed = model("omega/judge-9", 200_000, 4, 60);
+
+    expect(pickJudges(listed, families)[0]).toBe("zeta/judge-1");
+    expect(pickJudges([...listed, newlyListed], families)[0]).toBe(
+      "omega/judge-9",
+    );
+  });
 });
 
 describe("judgeExecution", () => {

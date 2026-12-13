@@ -20,6 +20,7 @@ import { requestAttemptSchema } from "@rightmodeler/core";
 
 import {
   defaultEgressHost,
+  egressTokenHeader,
   redactCredential,
   startEgressListener,
   type EgressListener,
@@ -69,6 +70,7 @@ interface Pair {
 interface RuntimeOptions {
   scratch: string;
   egressUrl: string;
+  egressToken?: string;
   swapPolicy?: Record<string, string>;
   pricingTable?: Record<
     string,
@@ -136,6 +138,12 @@ function chatBody(overrides: Record<string, unknown> = {}) {
 }
 
 function runtimeEnv(options: RuntimeOptions): NodeJS.ProcessEnv {
+  const requestHeaders = {
+    ...options.requestHeaders,
+    ...(options.egressToken === undefined
+      ? {}
+      : { [egressTokenHeader]: options.egressToken }),
+  };
   return {
     PATH: process.env.PATH,
     RM_RUN_ID: runId,
@@ -160,9 +168,9 @@ function runtimeEnv(options: RuntimeOptions): NodeJS.ProcessEnv {
     ...(options.streamHardDeadlineMs === undefined
       ? {}
       : { RM_STREAM_HARD_DEADLINE_MS: String(options.streamHardDeadlineMs) }),
-    ...(options.requestHeaders === undefined
+    ...(Object.keys(requestHeaders).length === 0
       ? {}
-      : { RM_REQUEST_HEADERS: JSON.stringify(options.requestHeaders) }),
+      : { RM_REQUEST_HEADERS: JSON.stringify(requestHeaders) }),
   };
 }
 
@@ -296,6 +304,7 @@ async function startPair(
     ...options,
     scratch,
     egressUrl: egress.url,
+    egressToken: egress.token,
   });
   const scriptPath = await createRuntimeBundle();
   const runtime = await startRuntime(env, scriptPath);
@@ -354,11 +363,12 @@ async function startDirectProvider(): Promise<DirectProvider> {
 
 async function startRuntimeAt(
   egressUrl: string,
+  egressToken?: string,
 ): Promise<{ runtime: Runtime; scratch: string }> {
   const scratch = await mkdtemp(join(tmpdir(), "rightmodeler-proxy-direct-"));
   scratchDirectories.push(scratch);
   const runtime = await startRuntime(
-    runtimeEnv({ scratch, egressUrl }),
+    runtimeEnv({ scratch, egressUrl, egressToken }),
     await createRuntimeBundle(),
   );
   return { runtime, scratch };
@@ -461,7 +471,7 @@ async function absoluteRequest(
         port: egress.port,
         method: "POST",
         path: target,
-        headers: { "content-length": "0" },
+        headers: { "content-length": "0", [egressTokenHeader]: egress.token },
       },
       (response) => {
         const chunks: Buffer[] = [];
@@ -791,7 +801,7 @@ describe("Mode B proxy and host egress", () => {
     });
     egressListeners.push(egress);
     const runtime = await startRuntime(
-      runtimeEnv({ scratch, egressUrl: egress.url }),
+      runtimeEnv({ scratch, egressUrl: egress.url, egressToken: egress.token }),
       await createRuntimeBundle(),
     );
     const body = chatBody({ stream: true, stream_options: { keep: 1 } });
@@ -1090,7 +1100,7 @@ describe("Mode B proxy and host egress", () => {
     });
     egressListeners.push(egress);
     const runtime = await startRuntime(
-      runtimeEnv({ scratch, egressUrl: egress.url }),
+      runtimeEnv({ scratch, egressUrl: egress.url, egressToken: egress.token }),
       await createRuntimeBundle(),
     );
 
@@ -1397,6 +1407,52 @@ describe("Mode B proxy and host egress", () => {
     expect(stub.getHitCount()).toBe(0);
   });
 
+  it("refuses a caller without the run's egress token before it adds the credential", async () => {
+    process.env[apiKeyEnv] = credential;
+    const stub = await startStub();
+    const egress = await startEgress(stub);
+
+    for (const headers of [
+      {} as Record<string, string>,
+      { "x-rightmodeler-egress-token": "0".repeat(64) },
+      { "x-rightmodeler-egress-token": "short" },
+    ]) {
+      const response = await fetch(`${egress.url}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify(chatBody()),
+      });
+      expect(response.status).toBe(403);
+      expect(response.headers.get("x-rightmodeler-egress-source")).toBe(
+        "egress",
+      );
+      expect(await response.text()).not.toContain(credential);
+    }
+    expect(stub.getRequestHeaders()).toEqual([]);
+  });
+
+  it("forwards a caller with the run's egress token and keeps the token from the provider", async () => {
+    process.env[apiKeyEnv] = credential;
+    const stub = await startStub();
+    const egress = await startEgress(stub);
+
+    const response = await fetch(`${egress.url}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-rightmodeler-egress-token": egress.token,
+      },
+      body: JSON.stringify(chatBody()),
+    });
+    expect(response.status).toBe(200);
+    await response.arrayBuffer();
+
+    const [received] = stub.getRequestHeaders();
+    expect(received?.headers.authorization).toBe(`Bearer ${credential}`);
+    expect(received?.headers).not.toHaveProperty("x-rightmodeler-egress-token");
+    expect(JSON.stringify(received)).not.toContain(egress.token);
+  });
+
   it("preserves a configured provider base path prefix", async () => {
     process.env[apiKeyEnv] = credential;
     let receivedPath = "";
@@ -1425,7 +1481,10 @@ describe("Mode B proxy and host egress", () => {
 
     const response = await fetch(`${egress.url}/v1/chat/completions`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        [egressTokenHeader]: egress.token,
+      },
       body: "{}",
     });
 
@@ -1478,7 +1537,7 @@ describe("Mode B proxy and host egress", () => {
       apiKeyEnv,
     });
     egressListeners.push(egress);
-    const refused = await startRuntimeAt(egress.url);
+    const refused = await startRuntimeAt(egress.url, egress.token);
     await (
       await callProxy(refused.runtime, "step-refused", "logical-refused")
     ).arrayBuffer();
@@ -1541,14 +1600,21 @@ describe("Mode B proxy and host egress", () => {
 
     const missing = await fetch(`${egress.url}/v1/chat/completions`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        [egressTokenHeader]: egress.token,
+      },
       body: JSON.stringify(chatBody()),
     });
     expect(missing.status).toBe(500);
     expect(stub.getHitCount()).toBe(0);
 
     process.env[apiKeyEnv] = credential;
-    const env = runtimeEnv({ scratch, egressUrl: egress.url });
+    const env = runtimeEnv({
+      scratch,
+      egressUrl: egress.url,
+      egressToken: egress.token,
+    });
     expect(JSON.stringify(env)).not.toContain(credential);
     const runtime = await startRuntime(env, await createRuntimeBundle());
     const response = await callProxy(
@@ -1656,7 +1722,11 @@ describe("Mode B proxy and host egress", () => {
       "utf8",
     );
 
-    const env = runtimeEnv({ scratch, egressUrl: egress.url });
+    const env = runtimeEnv({
+      scratch,
+      egressUrl: egress.url,
+      egressToken: egress.token,
+    });
     const scriptPath = await createRuntimeBundle();
     const runtime = await startRuntime(env, scriptPath);
 
@@ -1687,7 +1757,11 @@ describe("Mode B proxy and host egress", () => {
 
     await expect(
       startRuntime(
-        runtimeEnv({ scratch, egressUrl: egress.url }),
+        runtimeEnv({
+          scratch,
+          egressUrl: egress.url,
+          egressToken: egress.token,
+        }),
         await createRuntimeBundle(),
       ),
     ).rejects.toThrow("attempt spool has malformed JSON on line 1");

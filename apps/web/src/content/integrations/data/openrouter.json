@@ -66,7 +66,7 @@
     },
     {
       "title": "Capability-compatible shortlists",
-      "body": "Context length and the output limit from the catalog filter the shortlist, so a candidate that cannot take the step's observed tokens or the output the call site needs never reaches the bench. Replay itself runs plain text call sites only: cases from call sites that need tools or structured output are left out of the replay sample, and the run says how many."
+      "body": "Context length and the output limit from the catalog filter the shortlist, so a candidate that cannot take the step's observed tokens or the output the call site needs never reaches the bench. The supported parameters say which models take tool calls and structured output, so a step that needs them is replayed only on candidates that declare that support."
     }
   ],
   "limits": [
@@ -100,7 +100,7 @@
     },
     {
       "q": "Does my trace data leave my machine?",
-      "a": "Step inputs go to candidate models, and recorded outputs go to the judge, through OpenRouter with your key, the same class of call your agent already makes to a model provider. For a candidate that costs more than the current model, the recorded request also goes to the judge, which is asked which answer it prefers for the request. An external evaluator, if you name one, receives what it scores. Nothing goes anywhere else: no rightmodeler server, no account with us, no telemetry."
+      "a": "Step inputs go to candidate models through OpenRouter with your key, the same class of call your agent already makes to a model provider, and recorded outputs go to the judge the same way, or through the claude or codex CLI you are signed in to when the judge runs there, where Anthropic or OpenAI handles them under your plan account's data settings. For a candidate that costs more than the current model, the recorded request also goes to the judge, which is asked which answer it prefers for the request. For a step that offers tools, the candidate model receives the recorded tool definitions and the earlier tool calls and tool results of that conversation. The judge receives the two answers and the tool definitions. An external evaluator, if you name one, receives what it scores. Nothing goes anywhere else: no rightmodeler server, no account with us, no telemetry."
     },
     {
       "q": "If I approve a swap, do I have to serve it through OpenRouter?",

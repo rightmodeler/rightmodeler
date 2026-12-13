@@ -77,7 +77,7 @@ The chance that swapping one step to a cheaper or newer model degrades later ste
 
 ### End-to-end confirmation
 
-Running your own app on recorded cases in a sandbox, apart from production, with the cheaper candidate in place on the swapped steps, then judging the app's final output against the recorded one. A swap whose step feeds later model steps needs it: without it, the swap is reported as unconfirmed and no pull request opens. If the run traces a failure to the swap, the swap is rejected; if it cannot tell, rightmodeler abstains. The CLI docs and the --modeb-config flag call this Mode B, and it needs step headers in your app. The sandbox keeps your model key out but has ordinary network access, so point your app's tools at test fixtures, not production services.
+Running your own app on recorded cases in a sandbox, apart from production, with the cheaper candidate in place on the swapped steps, then judging the app's final output against the recorded one. A swap whose step feeds later model steps, or follows the model's own earlier tool calls, needs it: without it, the swap is reported as unconfirmed and no pull request opens. If the run traces a failure to the swap, the swap is rejected; if it cannot tell, rightmodeler abstains. The CLI docs and the --modeb-config flag call this Mode B, and it needs step headers in your app. The sandbox keeps your model key out but has ordinary network access, so point your app's tools at test fixtures, not production services.
 
 ### Abstain
 
@@ -93,7 +93,7 @@ The recorded steps of an agent run: the models called, their inputs, and their o
 
 ### Production traces
 
-The model calls your production app already recorded, through a tracing platform, OpenTelemetry, or gateway logs. rightmodeler validates on them offline and never on live traffic. Claude Code sessions on disk work too; Codex sessions are read, but only a Codex turn that called no tools can enter the replay sample today. Both are traces you already have, not production traces.
+The model calls your production app already recorded, through a tracing platform, OpenTelemetry, or gateway logs. rightmodeler validates on them offline and never on live traffic. Claude Code and Codex sessions on disk work too, but they record no tool definitions, so a Claude Code step that answers a tool result, and a Codex turn that called tools, stay out of the replay sample. Both are traces you already have, not production traces.
 
 ### Reference evidence
 

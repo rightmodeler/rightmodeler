@@ -19,9 +19,12 @@ makes the full argument.
 rightmodeler is a validation framework for model swaps. It reads the model calls your app
 already recorded, replays the recorded steps on cheaper or newer candidate models from
 your provider's live catalog, and has a judge from a different vendor, or your own
-evaluator, grade every answer against the output you accepted. Replay sends recorded text
-conversations: cases whose conversation carries tool calls, tool definitions or non-text
-parts are left out of the replay sample today, and the run says how many. It abstains
+evaluator, grade every answer against the output you accepted. Replay sends each recorded
+step on its own: the conversation up to that step, with the tool definitions and the
+response schema the trace recorded. The candidate's next move (text, tool calls or a JSON
+object) is graded against the one you accepted, and no tool is run. Cases with non-text
+parts, and cases whose trace does not record the tool definitions or the schema the call
+needs, are left out of the replay sample, and the run says how many. It abstains
 when the evidence is thin. By default it tries only models that cost less than the
 current one; models you name with `--candidate` are tested at any price, and
 `--include-newer` adds newer models at any price. A candidate that costs more than the
@@ -117,14 +120,20 @@ the answer for the repository.
   [The endpoint](#the-endpoint) describe. It is the only way in CI and for Mode B
   confirmation.
 - **A plan you already have**, through the `claude` or `codex` CLI signed in on this
-  machine (`--route claude-login` or `--route codex-login`). rightmodeler runs your own
-  installed CLI under the login it already holds, never reads that login, and keeps
-  API key variables away from it. The calls use your plan's usage limits, and your
-  recorded prompts go to that vendor under your plan's data settings.
+  machine (`--route claude-login` or `--route codex-login` for the candidates,
+  `--judge claude-code` or `--judge codex` for the judge, the same as
+  `--judge-route claude-login` or `--judge-route codex-login`). rightmodeler runs
+  your own installed CLI under the login it already holds, never reads that login,
+  and keeps API key variables away from it. The calls use your plan's usage limits,
+  and your recorded prompts go to that vendor under your plan's data settings.
 
-The judge must come from a vendor other than the models it grades, so a plan route
-always names its judge route too, such as `--route codex-login --judge-route
-claude-login`. `npx rightmodeler docs model-routes` covers both ways, what a plan
+The judge must come from a vendor other than the models it grades, so a plan `--route`
+always names its judge too, such as `--route codex-login --judge claude-code`, or
+`--judge-route api` with your endpoint's flags. In a terminal, `init` and `estimate`
+given a judge flag alone keep the saved answer's candidates and replace only its judge,
+for that run; the saved answer does not change. A candidate on a plan route replays
+text steps only, because the CLI cannot send tool definitions or a response schema; a
+judge on a plan route grades every kind of step. `npx rightmodeler docs model-routes` covers both ways, what a plan
 route measures and its limits.
 
 ## The key
@@ -219,7 +228,7 @@ each decision, which is one of:
 | `recommend`               | The candidate cleared every release gate on held-out cases, and needed no confirmation or passed it. `apply` acts on these.                      |
 | `recommend (report only)` | The candidate cleared every release gate but costs more than the recorded model at list price. `apply` does not open a pull request for it.      |
 | `recommend (gated)`       | The verdict favored the swap, but held-out selection or a release gate failed.                                                                   |
-| `recommend (unconfirmed)` | The step feeds a later model-written step, so the swap waits for [Mode B confirmation](#mode-b-confirmation).                                    |
+| `recommend (unconfirmed)` | The step feeds a later model-written step or follows the model's tool calls, so the swap waits for [Mode B confirmation](#mode-b-confirmation).  |
 | `reject`                  | [Mode B confirmation](#mode-b-confirmation) traced a downstream failure to the swap.                                                             |
 | `abstain`                 | The evidence is too thin or unusable. The report names the reason.                                                                               |
 | `inconclusive`            | The evidence is complete, but the candidate's worst-case quality falls short of the quality floor, so the swap does not clear the release gates. |
@@ -240,8 +249,12 @@ exits 0, and its result sets `reportOnlyExists`; `npx rightmodeler docs exit-cod
   a public price list read without a key. No model is called.
 - **Replay and Mode B confirmation:** the scrubbed recorded conversations, and the
   judge's inputs (the task, the recorded output and the candidate's; for a candidate
-  that costs more, the recorded request too), go to your endpoint, or on a plan route to that vendor through its CLI. During Mode B, your
-  app's model calls go there too, and its other calls go wherever your app sends them.
+  that costs more, the recorded request too), go to your endpoint, or on a plan route
+  to that vendor through its CLI. For a step that offers tools, the candidate model
+  receives the recorded tool definitions and the earlier tool calls and tool results
+  of that conversation. The judge receives the two answers and the tool definitions.
+  During Mode B, your app's model calls go there too, and its other calls go wherever
+  your app sends them.
 - **Feedback through the coding-agent skill:** nothing unless you say yes. The agent
   first shows you the exact text it would send to rightmodeler.com, which the skill
   limits to what happened, the agent's name, the CLI version, the command, the exit
@@ -289,12 +302,13 @@ the installed version, and the integrations hub has a page for each CI recipe.
 ## Mode B confirmation
 
 A swap whose output feeds a later model-written step can break that step even when its
-own answers pass. Such a family stays `recommend (unconfirmed)`, and `apply` skips it,
-until Mode B confirms it: it runs your app on recorded cases in a sandbox (a
-Docker container by default) with the candidate model in place and judges the final
-output. Pass `--modeb-config <file.json>`; your real key never enters the sandbox. The
-sandbox has ordinary network access, so point your app's tools at test fixtures, not
-production services. `npx rightmodeler docs modeb` prints the config, the runtime
+own answers pass, and a step that follows the model's own earlier tool calls is replayed
+on the recorded model's calls, not on the candidate's. Such a family stays
+`recommend (unconfirmed)`, and `apply` skips it, until Mode B confirms it: it runs
+your app on recorded cases in a sandbox (a Docker container by default) with the
+candidate model in place and judges the final output. Pass `--modeb-config <file.json>`;
+your real key never enters the sandbox. The sandbox has ordinary network access, so
+point your app's tools at test fixtures, not production services. `npx rightmodeler docs modeb` prints the config, the runtime
 contract and its backends.
 
 ## Docs

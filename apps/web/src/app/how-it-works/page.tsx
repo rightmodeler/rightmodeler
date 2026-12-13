@@ -50,7 +50,7 @@ const STEPS: {
   {
     n: "02",
     name: "Validate",
-    body: `It replays the recorded steps on cheaper or newer candidate models, and a judge from a different vendor, or your own evaluator, grades every answer against the output you accepted. Replay sends recorded text conversations: cases whose conversation carries tool calls, tool definitions or non-text parts are left out of the replay sample today, and the run says how many. ${SAFE}`,
+    body: `It replays the recorded steps on cheaper or newer candidate models, and a judge from a different vendor, or your own evaluator, grades every answer against the output you accepted. Replay sends each recorded step on its own: the conversation up to that step, with the tool definitions and the response schema the trace recorded. The candidate's next move (text, tool calls or a JSON object) is graded against the one you accepted, and no tool is run. Cases with non-text parts, and cases whose trace does not record the tool definitions or the schema the call needs, are left out of the replay sample, and the run says how many. ${SAFE}`,
     label: "checks",
     line: "shortlist screen · held-out lower bound vs quality floor · end-to-end confirmation  →  every gate cleared, or no swap",
   },
@@ -66,7 +66,7 @@ const STEPS: {
 const FAQ: FaqItem[] = [
   {
     q: "What do I need to run it?",
-    a: 'Node 24 or newer, and the traces your AI tools already write. If you use Claude Code or Codex in your project, init finds their traces automatically. A provider key is only needed when you replay, and "npx rightmodeler estimate --base-url <provider>/v1" projects that spend first with zero paid calls.',
+    a: 'Node 24 or newer, and the traces your AI tools already write. If you use Claude Code or Codex in your project, init finds their traces automatically. A way to call models is only needed when you replay: a key for a model provider or gateway, or the claude or codex CLI signed in on this machine. Run in a terminal, "npx rightmodeler estimate" asks which, then projects what a run costs without calling a model; on a plan, that is a list-price equivalent of its usage.',
   },
   {
     q: "Which traces are supported?",
@@ -86,7 +86,7 @@ const FAQ: FaqItem[] = [
   },
   {
     q: "Do you store my data?",
-    a: "It runs locally on your own traces and your own replay provider key. Replays call your selected provider, OpenRouter, the Vercel AI Gateway, or a LiteLLM proxy, using your key; there is no rightmodeler server holding your traces.",
+    a: "It runs locally on your own traces. Replays go to your selected provider, OpenRouter, the Vercel AI Gateway, or a LiteLLM proxy, using your key, or through the claude or codex CLI you are signed in to, where Anthropic or OpenAI handles them under your plan account's data settings; there is no rightmodeler server holding your traces.",
   },
   {
     q: "Can I use my existing eval framework?",

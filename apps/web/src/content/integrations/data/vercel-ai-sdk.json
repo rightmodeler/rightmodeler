@@ -6,10 +6,10 @@
   "category": "trace-source",
   "categoryLabel": "Trace source · dedicated adapter",
   "title": "Vercel AI SDK integration: replay on cheaper or newer models",
-  "description": "Export Vercel AI SDK spans: rightmodeler binds each functionId to its call sites, replays text calls on cheaper or newer models, and judges them against your output.",
+  "description": "Export Vercel AI SDK spans: rightmodeler binds each functionId to its call sites, replays each step on cheaper or newer models, and judges them against your output.",
   "h1": "rightmodeler + Vercel AI SDK",
   "lede": "With telemetry on, the AI SDK records each generateText and streamText call as OpenTelemetry spans. rightmodeler reads those spans in either telemetry dialect, ties each functionId to the call sites that produced it, and measures cheaper or newer models against the outputs you shipped, call site by call site.",
-  "tldr": "rightmodeler has a dedicated AI SDK reader for the ai.* spans that AI SDK 5 and 6 emit with experimental_telemetry and AI SDK 7 emits through LegacyOpenTelemetry, and it reads the GenAI semantic-convention spans of AI SDK 7's OpenTelemetry integration through its OTel GenAI reader, counting each model call once. The telemetry functionId becomes the step family, and the scanner records the same literal functionId on every generateText, streamText, generateObject and streamObject call it finds, so a family binds to exactly those call sites. Plain text call sites are replayed against cheaper or newer candidates; call sites that need tools or structured output are left out with a named warning instead of being replayed.",
+  "tldr": "rightmodeler has a dedicated AI SDK reader for the ai.* spans that AI SDK 5 and 6 emit with experimental_telemetry and AI SDK 7 emits through LegacyOpenTelemetry, and it reads the GenAI semantic-convention spans of AI SDK 7's OpenTelemetry integration through its OTel GenAI reader, counting each model call once. The telemetry functionId becomes the step family, and the scanner records the same literal functionId on every generateText, streamText, generateObject and streamObject call it finds, so a family binds to exactly those call sites. Each recorded step, tool calls and generateObject output included, is replayed against cheaper or newer candidates with the tool definitions, tool choice and response schema its telemetry recorded, and no tool is run; a case whose telemetry does not record what its call site needs is left out with a named warning. A call that takes its functionId from its caller, such as one helper every model call goes through, gives each traced family its own verdict.",
   "steps": [
     {
       "label": "01 · Instrument",
@@ -24,12 +24,12 @@
     {
       "label": "03 · Ingest + bind",
       "title": "Detected by dialect, bound by functionId",
-      "body": "Spans carrying ai.operationId go to the AI SDK reader, which keeps the doGenerate and doStream spans of generateText, streamText, generateObject and streamObject and treats the rest as structure. Spans carrying gen_ai.operation.name go to the OTel GenAI reader, which skips the invoke_agent span that wraps each call, and the step and tool spans, so each model call counts once, and takes the family from that invoke_agent span's gen_ai.agent.name. The scanner records each call's literal functionId, and a family binds to exactly the call sites whose functionId matches its name."
+      "body": "Spans carrying ai.operationId go to the AI SDK reader, which keeps the doGenerate and doStream spans of generateText, streamText, generateObject and streamObject and treats the rest as structure. Spans carrying gen_ai.operation.name go to the OTel GenAI reader, which skips the invoke_agent span that wraps each call, and the step and tool spans, so each model call counts once, and takes the family from that invoke_agent span's gen_ai.agent.name. The scanner records each call's literal functionId, and a family binds to exactly the call sites whose functionId matches its name. A call that takes its functionId from its caller, as a helper that passes telemetry: { functionId: options.name } does, serves every traced family that no literal functionId claims and whose traces reach that call or no call site at all, and each of those families is replayed there on its own cases."
     },
     {
       "label": "04 · Replay + report",
       "title": "Evidence per call site, a pull request on those call sites",
-      "body": "Cases from plain text call sites replay against cheaper or newer candidates through the OpenAI-compatible endpoint you name with --base-url and --api-key-env, and are judged against the recorded output. Cases from call sites that need tools or structured output are left out with a family_cases_left_out warning, and a family whose traced cases all come from such call sites abstains with bound_call_sites_not_replayable before any spend. When a family clears every release gate, rightmodeler apply opens a draft pull request that changes model identifiers on its bound call sites and nothing else."
+      "body": "Each recorded step replays against cheaper or newer candidates through the OpenAI-compatible endpoint you name with --base-url and --api-key-env, sent with the conversation up to that step and the tool definitions, tool choice and response schema its telemetry recorded. No tool is run. An answer that calls a tool the step did not offer, or whose arguments or JSON break the recorded schema, fails without a judge call, and every other answer, text, tool calls or a JSON object, is judged against the recorded one. A case whose telemetry does not record what its call site needs is left out with a family_cases_left_out warning, and a family whose traced cases are all left out this way abstains with bound_call_sites_not_replayable before any spend. When a family clears every release gate, rightmodeler apply opens a draft pull request that changes model identifiers on its bound call sites and nothing else."
     }
   ],
   "setup": {
@@ -83,6 +83,18 @@
       "source": "ai.response.finishReason"
     },
     {
+      "field": "tool definitions",
+      "source": "ai.prompt.tools, else gen_ai.tool.definitions"
+    },
+    {
+      "field": "tool choice",
+      "source": "ai.prompt.toolChoice"
+    },
+    {
+      "field": "response schema",
+      "source": "ai.schema"
+    },
+    {
       "field": "token usage",
       "source": "ai.usage.inputTokens/outputTokens"
     },
@@ -115,9 +127,12 @@
     }
   ],
   "limits": [
-    "Replay runs plain text call sites only. A call with a tools key, a generateObject or streamObject call, or an output other than Output.text needs tools or structured output, so its cases are left out with a family_cases_left_out warning, and a family whose cases all come from such call sites abstains with bound_call_sites_not_replayable before any spend.",
+    "Replay sends each recorded step on its own, with the tool definitions, tool choice and response schema its telemetry recorded, and no tool is run. Both dialects record tool definitions. The ai.* dialect also records the tool choice, and the schema of a generateObject or streamObject call; the GenAI dialect records the tool choice only when the integration is built with new OpenTelemetry({ toolChoice: true }), and that schema only with new OpenTelemetry({ schema: true }). Neither records the schema of a generateText call with output: Output.object(...), so such a call site needs reference cases. A case whose telemetry does not record what its call site needs is left out with a family_cases_left_out warning that names what was missing, and a family whose cases are all left out this way abstains with bound_call_sites_not_replayable before any spend.",
+    "A family whose replayed steps follow the model's own earlier tool calls needs sandbox confirmation, as a step that feeds a later model step does: without a --modeb-config file it is reported as recommend (unconfirmed).",
     "A model call that ended without a finish reason, because the stream was aborted or errored, is left out of the corpus with a trace_steps_excluded warning, and the rest of the input is still read.",
-    "The functionId has to be a string literal inside the call's telemetry option. A variable or a template literal is not read, and that call site then binds by model id alone, which leaves cases out whenever several call sites share a model.",
+    "The functionId has to be a string literal in the call's telemetry option for a family to bind to that call site alone. A call that takes it from its caller (a variable, a property, the shorthand { functionId }, or a template literal with a substitution) serves instead every traced family that no literal functionId claims and whose traces reach that call or no call site at all. A template literal without a substitution, or a telemetry object held in a variable, is not read, and that call site then binds by model id alone, which leaves cases out whenever several call sites share a model.",
+    "rightmodeler apply never edits a call that takes its functionId from its caller, because a model change there applies to every family it serves: change the model there yourself when every family's verdict supports it. A helper around another SDK stays one call site, and its families abstain with ambiguous_call_site_binding.",
+    "When the model written at a call site is a key the provider catalog does not list, such as router in model: modelFor(\"router\"), and every case of the family on that call ran one model the catalog lists, that model is used as the current model with a scanned_model_not_in_catalog warning, and apply does not edit the call.",
     "The built-in scanner finds generateText, streamText, generateObject and streamObject calls in files that import them. A model call made another way, such as through an agent class, is not found as a call site, so its functionId binds nothing and its cases fall back to matching by model id.",
     "A call recorded without its prompt or its output cannot be replayed, so ingest stops with an error that names the record. For the ai.* dialect the message also names the recordInputs or recordOutputs option to turn back on. An app that keeps recording off can validate on reference cases instead: test inputs run through its own prompt builders, each with an output the team accepts, written as the JSONL log the OpenAI SDK page describes, with name set to the call's functionId so each family binds to its call sites.",
     "Verified live: real AI SDK 7 calls exported through an OpenTelemetry Collector, in the ai.* and GenAI dialects, were ingested and every step was bound to its call site by functionId, through the shortlist stage. The hermetic test suite covers replay and judging on AI SDK traces."
@@ -132,6 +147,10 @@
       "a": "It names the step family, and it is how a family finds its code. The scanner records the literal functionId on each call site, and a family binds to exactly the call sites whose functionId equals its name, so its evidence and any swap stay there. Without one, a call site binds by model id only, and cases are left out whenever several call sites share that model."
     },
     {
+      "q": "What if every model call goes through one helper?",
+      "a": "When the helper passes on the functionId from its caller, as in telemetry: { functionId: options.name }, its call serves every traced family that no literal functionId claims and whose traces reach that call or no call site at all. Each such family gets a step of its own there, is replayed on its own cases and gets its own verdict, and planning warns with caller_key_binding once per such call. apply never edits that call, because a model change there applies to every family it serves."
+    },
+    {
       "q": "How do I get AI SDK spans into a file?",
       "a": "Export them over OTLP, from the OpenTelemetry NodeSDK or @vercel/otel, to an OpenTelemetry Collector whose file exporter writes OTLP JSON lines, then pass that file with --traces. On AI SDK 7, register LegacyOpenTelemetry or OpenTelemetry but not both, because an export that holds both dialects is ambiguous."
     },
@@ -140,8 +159,8 @@
       "a": "Yes, on reference cases: test inputs you choose, run through your app's own prompt builders, each with an output your team accepts. Write them as the JSONL log the OpenAI SDK page describes, one case per line with a case_id no other line uses, name set to the call's literal functionId so each family binds to its call sites, and the token usage the provider reported, which is required. A verdict on them measures agreement with the outputs in that file, so it is only as good as the inputs you chose and the outputs you accepted. rightmodeler docs reference-cases prints the guide, including how many cases a family needs."
     },
     {
-      "q": "Why was my tool-calling agent not replayed?",
-      "a": "Replay cannot run a call site that needs tools or structured output, so those cases are left out and counted in a family_cases_left_out warning. When every traced case of a family comes from such call sites, the family abstains with bound_call_sites_not_replayable before any model call is paid for."
+      "q": "Are tool calls and structured output replayed?",
+      "a": "Yes, one recorded step at a time. Each step is sent with the conversation up to it, earlier tool calls and tool results included, and the tool definitions, tool choice and response schema its telemetry recorded; no tool is run. A case is left out, and counted in a family_cases_left_out warning, when its telemetry does not record what its call site needs: the tool choice under AI SDK 7's default OpenTelemetry integration, for example, or the schema of a generateText call with Output.object, which no dialect records and which needs reference cases. When every traced case of a family is left out this way, the family abstains with bound_call_sites_not_replayable before any model call is paid for."
     },
     {
       "q": "Can a family bound to a single call site be recommended?",
@@ -149,7 +168,7 @@
     },
     {
       "q": "Does rightmodeler sit in my AI SDK request path?",
-      "a": "No. It reads spans you exported, offline, and never wraps a model or adds middleware to your app. Replays send the recorded step inputs to candidate models through the endpoint you configure, under your own key, and nothing goes to a rightmodeler server."
+      "a": "No. It reads spans you exported, offline, and never wraps a model or adds middleware to your app. Replays send the recorded step inputs to candidate models through the endpoint you configure, under your own key, and nothing goes to a rightmodeler server. For a step that offers tools, the candidate model receives the recorded tool definitions and the earlier tool calls and tool results of that conversation. The judge receives the two answers and the tool definitions."
     }
   ],
   "related": ["otel", "vercel-ai-gateway", "graphify"],

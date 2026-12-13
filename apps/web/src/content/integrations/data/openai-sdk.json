@@ -14,7 +14,7 @@
     {
       "label": "01 · Log",
       "title": "Dump requests and responses as JSONL",
-      "body": "Each line holds one call: a case_id naming the run it belongs to, the request's model and messages, and the response object with its choices and usage, the shape you get from dumping your chat.completions kwargs alongside response.model_dump(). If your agent already writes such a log, adding case_id is the only change. Save it anywhere on disk."
+      "body": "Each line holds one call: a case_id naming the run it belongs to, the request's model and messages (with its tools, tool_choice and response_format when the call sent them), and the response object with its choices and usage, the shape you get from dumping your chat.completions kwargs alongside response.model_dump(). If your agent already writes such a log, adding case_id is the only change. Save it anywhere on disk."
     },
     {
       "label": "02 · Ingest",
@@ -72,6 +72,18 @@
       "source": "messages, system split out"
     },
     {
+      "field": "tool definitions",
+      "source": "tools"
+    },
+    {
+      "field": "tool choice",
+      "source": "tool_choice, on a line with tools"
+    },
+    {
+      "field": "response format",
+      "source": "response_format"
+    },
+    {
       "field": "output",
       "source": "response.choices[0].message"
     },
@@ -110,7 +122,7 @@
   "limits": [
     "There is no export button for this format. The SDK does not write these logs by itself; your code does, by dumping each request and response as a line of JSON with a case_id attached. If yours does not yet, that wrapper comes first.",
     "Every line needs case_id, a messages array, and a response object with a non-empty choices array. A line missing any of them is dropped with a recorded reason rather than guessed at.",
-    "Declared tools are not read from the request, and replay sends none, so cases from a call site that passes tools are left out of the replay sample. Replay sends recorded text conversations: a case whose input messages carry tool calls or content parts instead of a plain string is left out too, and the run says how many.",
+    "A line can carry the request's tools, tool_choice and response_format, and replay sends each step with them: the conversation up to that step, earlier tool calls and tool results included, and no tool is run. A case from a call site that offers tools, sets a tool choice or asks for structured output is left out with a family_cases_left_out warning when its line does not carry what the call site needs. A case with non-text parts, with tool calls or tool results and no tool definitions or response schema to send them with, or with tool calls and tool results that cannot be paired, is left out too, and the recorded_messages_not_replayable warning says how many.",
     "Evidence minimums are per evaluator kind: at least 10 assessed executions, at least two distinct step IDs, and at least five distinct trajectories. Below any of those the family abstains with a named reason instead of recommending.",
     "Confirmation for coupled steps runs your pipeline in a container and needs a --modeb-config file naming the image and the step map. Without it the recommendation is reported as unconfirmed rather than quietly promoted.",
     "It is not a runtime gateway. rightmodeler never sits between your SDK and OpenAI, and nothing changes in production until you merge the pull request. Confirmation runs your pipeline in a container that keeps the model key out but has ordinary network access, so point your app's tools at test fixtures, not production services."
@@ -118,7 +130,7 @@
   "faq": [
     {
       "q": "What does each line of the log need to contain?",
-      "a": "A case_id, a messages array, and a response object whose choices array is non-empty. model can sit on the line or on the response, usage on either, and timestamp orders the steps within a case. One JSON object per line, the request and its response together."
+      "a": "A case_id, a messages array, and a response object whose choices array is non-empty. model can sit on the line or on the response, usage on either, and timestamp orders the steps within a case. One JSON object per line, the request and its response together. Add the request's tools, tool_choice and response_format when the call sent them: a case from a call site that needs them and does not carry them is left out of the replay sample."
     },
     {
       "q": "I do not log my OpenAI calls today. What is the minimum?",
