@@ -1,4 +1,5 @@
 import { compareText } from "@rightmodeler/core";
+import { judgeMessages } from "@rightmodeler/kernel";
 import {
   estimateInputTokens,
   type ModelCatalogEntry,
@@ -18,6 +19,7 @@ export interface ReplayCostCase {
   readonly stepId: string;
   readonly task?: string;
   readonly tools?: readonly unknown[];
+  readonly referenceOutput?: unknown;
 }
 
 export interface ReplayCostEstimate {
@@ -95,12 +97,18 @@ export function estimateReplayCost(input: {
       if (input.judge !== undefined) {
         judgeCostUsd +=
           2 *
-          judgeCallCost(replayCase, input.judge(replayCase.stepId, candidate));
+          judgeCallCost(
+            judgeInputTokens(replayCase),
+            input.judge(replayCase.stepId, candidate),
+          );
       }
       if (asksPreference(replayCase.stepId, candidate.id)) {
         preferenceCostUsd +=
           2 *
-          judgeCallCost(replayCase, input.judge!(replayCase.stepId, candidate));
+          judgeCallCost(
+            preferenceInputTokens(replayCase),
+            input.judge!(replayCase.stepId, candidate),
+          );
         preferenceCalls += 2;
       }
     }
@@ -156,7 +164,7 @@ export function estimateReplayCost(input: {
           candidateJudgeCost +=
             2 *
             judgeCallCost(
-              replayCase,
+              judgeInputTokens(replayCase),
               input.judge(replayCase.stepId, candidate),
             );
         }
@@ -164,7 +172,7 @@ export function estimateReplayCost(input: {
           candidatePreferenceCost +=
             2 *
             judgeCallCost(
-              replayCase,
+              preferenceInputTokens(replayCase),
               input.judge!(replayCase.stepId, candidate),
             );
           candidatePreferenceCalls += 2;
@@ -253,24 +261,47 @@ export function estimateReplayCost(input: {
 }
 
 function judgeCallCost(
-  replayCase: ReplayCostCase,
+  inputTokens: number,
   judge: {
     readonly pricing: ModelPricing;
     readonly maxOutputTokens: number;
   },
 ): number {
   return (
-    judgeInputTokens(replayCase) * judge.pricing.input +
+    inputTokens * judge.pricing.input +
     judge.maxOutputTokens * judge.pricing.output
   );
 }
 
-// A tool case's judge task carries the tool definitions, so its judge calls
-// also price the task's own length. A text case keeps today's figure.
+// A gate judge call is sent the task (which carries a tool step's
+// definitions), the recorded answer and the candidate's answer, never the
+// recorded conversation; it is priced on the same messages the driver
+// reserves, with the candidate's answer at the case's output cap.
 function judgeInputTokens(replayCase: ReplayCostCase): number {
-  return replayCase.tools === undefined || replayCase.task === undefined
-    ? replayCase.contextTokens
-    : replayCase.contextTokens + estimateInputTokens(replayCase.task);
+  const reference = replayCase.referenceOutput;
+  return (
+    estimateInputTokens(
+      judgeMessages(
+        replayCase.task ?? "",
+        typeof reference === "string"
+          ? reference
+          : JSON.stringify(reference ?? ""),
+        "",
+        ["REFERENCE", "CANDIDATE"],
+        false,
+      ),
+    ) + Math.min(replayCase.maxOutputTokens, CANDIDATE_ANSWER_TOKEN_CAP)
+  );
+}
+
+// The judge sees at most this many characters of an answer, about this many
+// tokens.
+const CANDIDATE_ANSWER_TOKEN_CAP = 6_100;
+
+// A preference call is also sent the recorded request, so it adds the case's
+// recorded input to a gate call's figure.
+function preferenceInputTokens(replayCase: ReplayCostCase): number {
+  return replayCase.contextTokens + judgeInputTokens(replayCase);
 }
 
 function reservationCost(

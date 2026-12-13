@@ -1,5 +1,6 @@
 import {
   judgeExecution,
+  judgeMessages,
   toolJudgeTask,
   type JudgeChatRequest,
 } from "@rightmodeler/kernel";
@@ -102,7 +103,14 @@ describe("estimateReplayCost", () => {
       pricier: new Map(),
     });
 
-    expect(estimate.judgeCostUsd).toBeCloseTo(1.8);
+    // Two calls per shortlist cell at the cell's judge, and per held-out
+    // case of the costliest winner.
+    expect(estimate.judgeCostUsd).toBeCloseTo(
+      2 * 2 * call(gate(10), judge) +
+        2 * 2 * call(gate(5), otherJudge) +
+        2 * call(gate(20), judge) +
+        2 * call(gate(10), otherJudge),
+    );
     expect(estimate.judgeCalls).toBe(12);
   });
 
@@ -188,8 +196,12 @@ describe("estimateReplayCost", () => {
     });
 
     it("prices two calls per shortlist case and the costliest held-out candidate, as if every answer differed", () => {
-      // Each judge call costs contextTokens * 0.0001 + 100 * 0.0002: 0.03 and
-      // 0.025 on the shortlist half, 0.04 and 0.03 on the held-out half.
+      // A preference call is sent the recorded request too, so it is priced
+      // at the case's recorded input plus a gate call's input.
+      const preference = (contextTokens: number, maxOutputTokens: number) =>
+        call(contextTokens + gate(maxOutputTokens), judge);
+      const shortlistPart = 2 * preference(100, 10) + 2 * preference(50, 5);
+      const holdoutPart = 2 * preference(200, 20) + 2 * preference(100, 10);
       const one = estimateReplayCost({
         steps,
         cases,
@@ -198,8 +210,10 @@ describe("estimateReplayCost", () => {
         pricier: new Map([["family", new Set(["provider/second"])]]),
       });
       expect(one.preferenceCalls).toBe(8);
-      expect(one.preferenceCostUsd).toBeCloseTo(0.11 + 0.14);
-      expect(one.projectedCostUsd).toBeCloseTo(without.projectedCostUsd + 0.25);
+      expect(one.preferenceCostUsd).toBeCloseTo(shortlistPart + holdoutPart);
+      expect(one.projectedCostUsd).toBeCloseTo(
+        without.projectedCostUsd + shortlistPart + holdoutPart,
+      );
       expect(one.judgeCostUsd).toBe(without.judgeCostUsd);
       expect(one.judgeCalls).toBe(without.judgeCalls);
       expect(one.basis).toBe(
@@ -221,7 +235,9 @@ describe("estimateReplayCost", () => {
         ]),
       });
       expect(both.preferenceCalls).toBe(12);
-      expect(both.preferenceCostUsd).toBeCloseTo(0.22 + 0.14);
+      expect(both.preferenceCostUsd).toBeCloseTo(
+        2 * shortlistPart + holdoutPart,
+      );
     });
 
     it("makes no preference calls under an external evaluator", () => {
@@ -336,9 +352,11 @@ describe("estimateReplayCost", () => {
       );
 
       expect(judgeInput(true)).toBeGreaterThanOrEqual(reserved);
-      expect(judgeInput(true)).toBe(contextTokens + estimateInputTokens(task));
-      // Today's text figure alone would fall short of the reservation.
-      expect(judgeInput(false)).toBe(contextTokens);
+      // The estimate's candidate answer is the case's 300-token output cap,
+      // and it adds the strict-JSON line a judge without structured output
+      // is sent.
+      expect(judgeInput(true)).toBeLessThanOrEqual(reserved + 300 + 50);
+      // Without the definitions in the task, the figure would fall short.
       expect(judgeInput(false)).toBeLessThan(reserved);
     });
   });
@@ -362,4 +380,133 @@ function replayCase(
   maxOutputTokens: number,
 ) {
   return { corpusSplit, stepId, contextTokens, maxOutputTokens } as const;
+}
+
+// Exhaustive over four case shapes: each judge call is priced as the driver
+// reserves it, on the task, the recorded answer and the candidate's answer at
+// its output cap, never on the recorded conversation the judge is not sent.
+describe("judge call pricing (exhaustive: case shape)", () => {
+  const tools = [
+    {
+      type: "function" as const,
+      function: {
+        name: "file_ticket",
+        description: "File a support ticket.",
+        parameters: {
+          type: "object",
+          properties: Object.fromEntries(
+            Array.from({ length: 120 }, (_, index) => [
+              `field_${index}`,
+              { type: "string", description: `Ticket field number ${index}.` },
+            ]),
+          ),
+        },
+      },
+    },
+  ];
+  const shapes = {
+    "short text": { contextTokens: 64, maxOutputTokens: 32, reference: "OK" },
+    "4,000-token context text": {
+      contextTokens: 4_000,
+      maxOutputTokens: 256,
+      reference: "A short accepted summary of a long request.",
+    },
+    "tool case with large definitions": {
+      contextTokens: 2_600,
+      maxOutputTokens: 300,
+      reference: 'tool call: file_ticket {"field_0":"refund"}',
+      task: toolJudgeTask("Evaluate the support response.", tools),
+      tools,
+    },
+    "JSON case": {
+      contextTokens: 900,
+      maxOutputTokens: 400,
+      reference: JSON.stringify({ answer: "refund", reasons: ["late"] }),
+    },
+  } as const;
+  const unitJudge = {
+    modelId: "provider/judge",
+    pricing: { input: 1, output: 0 },
+    maxOutputTokens: 100,
+  };
+
+  for (const [name, shape] of Object.entries(shapes)) {
+    it(`prices a ${name} judge call as the driver reserves it`, async () => {
+      const task =
+        "task" in shape ? shape.task : "Evaluate the recorded response.";
+      const estimated =
+        estimateReplayCost({
+          steps: [{ family: "family", stepId: "step-1" }],
+          cases: [
+            {
+              ...replayCase(
+                "shortlist",
+                "step-1",
+                shape.contextTokens,
+                shape.maxOutputTokens,
+              ),
+              task,
+              referenceOutput: shape.reference,
+              ...("tools" in shape ? { tools: shape.tools } : {}),
+            },
+          ],
+          candidates: [{ ...candidates[0]!, candidates: [first] }],
+          judge: () => unitJudge,
+          pricier: new Map(),
+        }).judgeCostUsd / 2;
+
+      // The driver reserves the tokens of each real judge request, here with
+      // a candidate answer as long as the case's output cap.
+      const requests: JudgeChatRequest[] = [];
+      await judgeExecution({
+        chat: async (request) => {
+          requests.push(request);
+          return {
+            content: JSON.stringify({
+              verdict: "equivalent",
+              score: 1,
+              justification: "Same.",
+            }),
+            costUsd: 0,
+            costIsEstimate: true,
+            usage: { inputTokens: 1, outputTokens: 1 },
+          };
+        },
+        judgeModel: "provider/judge",
+        supportsStructuredOutput: false,
+        task,
+        reference: shape.reference,
+        candidate: "abcd".repeat(shape.maxOutputTokens),
+      });
+      const reserved = Math.max(
+        ...requests.map(({ messages }) => estimateInputTokens(messages)),
+      );
+
+      expect(estimated).toBeGreaterThanOrEqual(reserved);
+      expect(estimated).toBeLessThanOrEqual(reserved * 1.1);
+    });
+  }
+});
+
+// The input tokens of a gate judge call on a case with no task and no
+// recorded answer, with a candidate answer at the case's output cap.
+function gate(maxOutputTokens: number): number {
+  return (
+    estimateInputTokens(
+      judgeMessages("", '""', "", ["REFERENCE", "CANDIDATE"], false),
+    ) + maxOutputTokens
+  );
+}
+
+function call(
+  inputTokens: number,
+  judge: {
+    readonly pricing: { readonly input: number; readonly output: number };
+    readonly maxOutputTokens: number;
+  },
+): number {
+  return (
+    inputTokens * judge.pricing.input +
+    judge.maxOutputTokens * judge.pricing.output
+  );
 }

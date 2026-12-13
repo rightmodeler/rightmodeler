@@ -364,6 +364,30 @@ async function judgeOnce(
   labels: readonly ["REFERENCE" | "CANDIDATE", "REFERENCE" | "CANDIDATE"],
   supportsStructuredOutput: boolean,
 ): Promise<JudgeOutput> {
+  const response = await chat({
+    model: judgeModel,
+    messages: judgeMessages(
+      task,
+      first,
+      second,
+      labels,
+      supportsStructuredOutput,
+    ),
+    temperature: 0,
+    ...(supportsStructuredOutput ? { responseFormat: RESPONSE_FORMAT } : {}),
+  });
+
+  return parseJudgeOutput(response.content);
+}
+
+// The messages of one gate judge call; the estimate prices the same messages.
+export function judgeMessages(
+  task: string,
+  first: string,
+  second: string,
+  labels: readonly ["REFERENCE" | "CANDIDATE", "REFERENCE" | "CANDIDATE"],
+  supportsStructuredOutput: boolean,
+): JudgeChatRequest["messages"] {
   const content = [
     fencedBlock("TASK", task),
     fencedBlock(labels[0], first),
@@ -375,17 +399,10 @@ async function judgeOnce(
           "Return strict JSON only: one object with exactly verdict, score, and justification, with no markdown fence or prose.",
         ]),
   ].join("\n\n");
-  const response = await chat({
-    model: judgeModel,
-    messages: [
-      { role: "system", content: SYSTEM_PROMPT },
-      { role: "user", content },
-    ],
-    temperature: 0,
-    ...(supportsStructuredOutput ? { responseFormat: RESPONSE_FORMAT } : {}),
-  });
-
-  return parseJudgeOutput(response.content);
+  return [
+    { role: "system", content: SYSTEM_PROMPT },
+    { role: "user", content },
+  ];
 }
 
 export function fencedBlock(label: string, text: string): string {

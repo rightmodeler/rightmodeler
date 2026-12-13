@@ -131,6 +131,8 @@ npx rightmodeler estimate --traces /path/to/traces.json --base-url https://provi
 Estimate projects candidate replay spend from recorded token usage and the current
 model catalog before paid model calls begin. Each case is priced at its own output
 limit, and each judge call of a tool step includes the tool definitions the judge receives.
+A judge call is priced on the two answers and the task it is sent, not on the recorded
+conversation; a preference call, which is also sent the recorded request, adds it.
 `judges` names each judge model the estimate priced, its route and its list price in USD per
 million input and output tokens.
 `--max-cost-usd` caps candidate replays and judge calls together: each call reserves
