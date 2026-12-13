@@ -849,6 +849,49 @@ describe("buildSwapDiff", () => {
     });
   }
 
+  // A helper's call writes the model as a literal in another spelling than the catalog's:
+  // it still serves every family, so it stays a shared call site.
+  it("calls a helper's wrapped literal in another spelling a shared call site", async () => {
+    const root = await copyFixture();
+    const path = "src/helper.ts";
+    const source = [
+      'import { gateway, generateText } from "ai";',
+      "export async function callModel(prompt: string, name: string) {",
+      '  return generateText({ model: gateway("large-1"), prompt, telemetry: { functionId: name } });',
+      "}",
+      "",
+    ].join("\n");
+    await writeFile(join(root, path), source);
+    const scanned = scan(root, createMatcherRegistry(), "project").filter(
+      ({ callSite }) => callSite.path === path,
+    );
+    expect(scanned).toHaveLength(1);
+    const helper = scanned[0]!;
+    expect(helper.currentModel).toBe("large-1");
+    const families = ["enrich-summary", "router"];
+    const swaps = families.map((family) => {
+      const { traceKeyFromCaller: _, ...copy } = helper;
+      return {
+        stepRecord: {
+          ...copy,
+          stepId: computeCallerKeyStepId(helper.stepId, family),
+          traceKey: family,
+          family,
+          callerKeyOf: helper.stepId,
+        },
+        fromModel: "large-1",
+        toModel: "acme/small-1",
+        catalogModelId: "acme/large-1",
+        callerSite: { stepRecord: helper, families },
+      };
+    });
+
+    expect(
+      buildSwapDiff({ repoDir: root, projectId: "project", swaps }),
+    ).toEqual([{ path, reason: "shared_call_site", line: 3, families }]);
+    expect(await readFile(join(root, path), "utf8")).toBe(source);
+  });
+
   it.each([
     ['let activeModel = "acme/large-1";', { reason: "stale_location" }],
     // With the constant only in a comment, nothing in the file binds the model.
