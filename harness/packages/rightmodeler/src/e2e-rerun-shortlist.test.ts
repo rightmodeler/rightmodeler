@@ -67,11 +67,15 @@ function providerFlags(): string[] {
   ];
 }
 
-async function copyBase(label: string): Promise<string> {
+async function copyRoot(source: string, label: string): Promise<string> {
   const copy = `${baseRoot}-${label}`;
   temporaryDirectories.push(copy);
-  await cp(baseRoot, copy, { recursive: true });
+  await cp(source, copy, { recursive: true });
   return join(copy, "demo-app");
+}
+
+function copyBase(label: string): Promise<string> {
+  return copyRoot(baseRoot, label);
 }
 
 async function replayCheckpoint(repo: string) {
@@ -145,43 +149,50 @@ async function runCell(
   };
 }
 
-// The table: store state x provider flags x command. aggregate takes no provider
-// flags, so it has no "given" cell.
-const commands: ReadonlyArray<[Command, Flags]> = [
-  ["init", "none"],
-  ["init", "given"],
-  ["aggregate", "none"],
-  ["init --plan", "none"],
-  ["init --plan", "given"],
+type State = "current" | "replanned now" | "replanned earlier";
+
+// The table: store state x provider flags x command, one test per cell. aggregate takes
+// no provider flags, so it has no "given" cell.
+const table: ReadonlyArray<[State, Command, Flags, Outcome]> = [
+  ["current", "init", "none", "skips every stage"],
+  ["current", "init", "given", "skips every stage"],
+  ["current", "aggregate", "none", "skips every stage"],
+  ["current", "init --plan", "none", "plan: replay complete"],
+  ["current", "init --plan", "given", "plan: replay complete"],
+  ["replanned now", "init", "none", "missing_provider_configuration"],
+  ["replanned now", "init", "given", "replays"],
+  ["replanned now", "aggregate", "none", "missing_provider_configuration"],
+  ["replanned now", "init --plan", "none", "plan: replay stale"],
+  ["replanned now", "init --plan", "given", "plan: replay stale"],
+  ["replanned earlier", "init", "none", "missing_provider_configuration"],
+  ["replanned earlier", "init", "given", "replays"],
+  ["replanned earlier", "aggregate", "none", "missing_provider_configuration"],
+  ["replanned earlier", "init --plan", "none", "plan: replay stale"],
+  ["replanned earlier", "init --plan", "given", "plan: replay stale"],
 ];
 
-async function runState(
-  label: string,
-  prepare: (repo: string) => Promise<void>,
-  extra: readonly string[],
-): Promise<Record<string, Outcome | string>> {
-  const stub = await startStub();
-  try {
-    const outcomes: Record<string, Outcome | string> = {};
-    for (const [command, flags] of commands) {
-      const repo = await copyBase(
-        `${label}-${command.replace(" ", "")}-${flags}`,
-      );
-      await prepare(repo);
-      const { outcome, modelCalls } = await runCell(
-        repo,
-        command,
-        flags,
-        extra,
-        stub,
-      );
-      if (outcome !== "replays") expect(modelCalls, command).toBe(0);
-      outcomes[`${command} / ${flags}`] = outcome;
-    }
-    return outcomes;
-  } finally {
-    await stub.close();
-  }
+// The earlier run plans the new shortlist and stops before replay, so the stored
+// shortlist is newer than the stored replay; the run under test plans nothing.
+let earlierRoot: Promise<string> | undefined;
+function replannedEarlier(): Promise<string> {
+  earlierRoot ??= (async () => {
+    const repo = await copyBase("earlier");
+    await runCli(
+      ["aggregate", ...replanned, "--output", "json", "--repo", repo],
+      env,
+    );
+    const state = JSON.parse(
+      await storeText(
+        new FsStore(join(repo, ".rightmodeler")),
+        setupStateKey("project"),
+      ),
+    ) as { stages: Record<string, { completedAt: string }> };
+    expect(
+      state.stages.shortlist!.completedAt > state.stages.replay!.completedAt,
+    ).toBe(true);
+    return `${baseRoot}-earlier`;
+  })();
+  return earlierRoot;
 }
 
 beforeAll(async () => {
@@ -216,52 +227,30 @@ beforeAll(async () => {
 });
 
 describe("a stored replay without provider flags (table: store state x provider flags x command)", () => {
-  it("every stage current: reuses the stored replay with or without provider flags", async () => {
-    expect(await runState("current", async () => {}, [])).toEqual({
-      "init / none": "skips every stage",
-      "init / given": "skips every stage",
-      "aggregate / none": "skips every stage",
-      "init --plan / none": "plan: replay complete",
-      "init --plan / given": "plan: replay complete",
-    });
-  });
-
-  it("shortlist planned again in this run: replays it only with provider flags", async () => {
-    expect(await runState("replanned-now", async () => {}, replanned)).toEqual({
-      "init / none": "missing_provider_configuration",
-      "init / given": "replays",
-      "aggregate / none": "missing_provider_configuration",
-      "init --plan / none": "plan: replay stale",
-      "init --plan / given": "plan: replay stale",
-    });
-  });
-
-  it("shortlist planned again by an earlier run without provider flags: replays it only with provider flags", async () => {
-    // The earlier run plans the new shortlist and stops before replay, so the stored
-    // shortlist is newer than the stored replay; the run under test plans nothing.
-    const earlier = async (repo: string) => {
-      await runCli(
-        ["aggregate", ...replanned, "--output", "json", "--repo", repo],
-        env,
+  for (const [state, command, flags, expected] of table) {
+    it(`${state}, ${command}, provider flags ${flags}: ${expected}`, async () => {
+      const source =
+        state === "replanned earlier" ? await replannedEarlier() : baseRoot;
+      const repo = await copyRoot(
+        source,
+        `${state}-${command}-${flags}`.replace(/[^a-z]+/gu, "-"),
       );
-      const state = JSON.parse(
-        await storeText(
-          new FsStore(join(repo, ".rightmodeler")),
-          setupStateKey("project"),
-        ),
-      ) as { stages: Record<string, { completedAt: string }> };
-      expect(
-        state.stages.shortlist!.completedAt > state.stages.replay!.completedAt,
-      ).toBe(true);
-    };
-    expect(await runState("replanned-earlier", earlier, replanned)).toEqual({
-      "init / none": "missing_provider_configuration",
-      "init / given": "replays",
-      "aggregate / none": "missing_provider_configuration",
-      "init --plan / none": "plan: replay stale",
-      "init --plan / given": "plan: replay stale",
+      const stub = await startStub();
+      try {
+        const { outcome, modelCalls } = await runCell(
+          repo,
+          command,
+          flags,
+          state === "current" ? [] : replanned,
+          stub,
+        );
+        expect(outcome).toBe(expected);
+        if (expected !== "replays") expect(modelCalls).toBe(0);
+      } finally {
+        await stub.close();
+      }
     });
-  });
+  }
 });
 
 describe("a commit that changes a call site's model", () => {
