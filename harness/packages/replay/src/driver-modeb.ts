@@ -40,6 +40,7 @@ import {
 import type { SubstitutedResponse } from "./provenance.js";
 import type { ModelCatalogEntry, ModelPricing } from "./provider.js";
 import {
+  egressTokenHeader,
   startEgressListener,
   type EgressListener,
   type EgressListenerOptions,
@@ -486,6 +487,21 @@ async function prepareScratch(
   return scratch;
 }
 
+// The proxy runtime sends these headers on every upstream request. Only the host listener needs
+// the egress token; the cloud backend reaches the provider directly and never gets it.
+function modeBRequestHeaders(
+  configured: Readonly<Record<string, string>> | undefined,
+  listener: EgressListener | null,
+): { RM_REQUEST_HEADERS?: string } {
+  const headers = {
+    ...configured,
+    ...(listener === null ? {} : { [egressTokenHeader]: listener.token }),
+  };
+  return Object.keys(headers).length === 0
+    ? {}
+    : { RM_REQUEST_HEADERS: JSON.stringify(headers) };
+}
+
 function launchCase(
   input: ReplayModeBInput,
   listener: EgressListener | null,
@@ -522,11 +538,7 @@ function launchCase(
       RM_DEFAULT_MAX_OUTPUT_TOKENS: String(DEFAULT_MAX_OUTPUT_TOKENS),
       RM_BUDGET_LEASE: JSON.stringify({ maxUsd: leaseUsd }),
       RM_DEADLINE_MS: String(input.appSpec.timeoutMs ?? DEFAULT_TIMEOUT_MS),
-      ...(Object.keys(input.egress.requestHeaders ?? {}).length === 0
-        ? {}
-        : {
-            RM_REQUEST_HEADERS: JSON.stringify(input.egress.requestHeaders),
-          }),
+      ...modeBRequestHeaders(input.egress.requestHeaders, listener),
       ...(resume ? { RM_RESUME: "1" } : {}),
     },
     mounts: [

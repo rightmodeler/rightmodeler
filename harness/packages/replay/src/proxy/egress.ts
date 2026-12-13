@@ -1,3 +1,4 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
 import type {
   IncomingHttpHeaders,
@@ -21,7 +22,24 @@ export interface EgressListener {
   readonly hostname: string;
   readonly port: number;
   readonly url: string;
+  readonly token: string;
   close(): Promise<void>;
+}
+
+// The listener may be reachable from the host's network, so each run's container proves itself
+// with this header before the provider credential is added. It never reaches the provider.
+export const egressTokenHeader = "x-rightmodeler-egress-token";
+
+function digest(value: string): Buffer {
+  return createHash("sha256").update(value).digest();
+}
+
+function hasToken(headers: IncomingHttpHeaders, token: string): boolean {
+  const presented = headers[egressTokenHeader];
+  return (
+    typeof presented === "string" &&
+    timingSafeEqual(digest(presented), digest(token))
+  );
 }
 
 function responseHeaders(
@@ -54,7 +72,8 @@ function requestHeaders(
       !hopByHopHeaders.has(name) &&
       name !== "accept-encoding" &&
       name !== "authorization" &&
-      name !== "host"
+      name !== "host" &&
+      name !== egressTokenHeader
     ) {
       forwarded[name] = value;
     }
@@ -109,7 +128,18 @@ export async function startEgressListener(
     throw new Error("apiKeyEnv must not be empty");
   }
 
+  const token = randomBytes(32).toString("hex");
   const server = createServer((incoming, outgoing) => {
+    if (!hasToken(incoming.headers, token)) {
+      incoming.resume();
+      json(
+        outgoing,
+        403,
+        { error: "The egress token is missing or wrong." },
+        "egress",
+      );
+      return;
+    }
     const requestTarget = incoming.url ?? "/";
     const target = /^https?:\/\//i.test(requestTarget)
       ? new URL(requestTarget)
@@ -195,6 +225,7 @@ export async function startEgressListener(
     hostname,
     port: address.port,
     url: `http://${hostname === "0.0.0.0" ? "127.0.0.1" : hostname}:${address.port}`,
+    token,
     close: () => close(server),
   };
 }
