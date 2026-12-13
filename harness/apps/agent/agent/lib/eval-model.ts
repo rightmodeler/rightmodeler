@@ -16,6 +16,9 @@ const forbiddenGithubTools = new Set([
   "deleteref",
   "createrelease",
   "createorupdatefile",
+  "editfiles",
+  "updatepullrequestbranch",
+  "deletebranch",
 ]);
 const replayStartResultSchema = z.strictObject({
   runId: z.string(),

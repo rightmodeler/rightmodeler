@@ -116,15 +116,17 @@ export default defineEval({
         repo,
         store,
         dispatch.runId,
-        t.signal,
+        t.abortSignal,
       );
       await t.require(terminal.status, equals("completed"));
       t.check(terminal.progress.completed, equals(8));
 
-      await t.send(`Continue the dispatched replay ${dispatch.runId}.`);
+      await first.session.send(
+        `Continue the dispatched replay ${dispatch.runId}.`,
+      );
 
       t.succeeded();
-      t.noFailedActions();
+      t.noFailedCalls();
       t.toolOrder([
         "scan",
         "estimate_cost",

@@ -16,12 +16,12 @@
     "node": ">=24"
   },
   "dependencies": {
-    "@github-tools/eve-extension": "0.3.2",
+    "@github-tools/eve-extension": "0.15.1",
     "@rightmodeler/cli": "workspace:*",
-    "@vercel/connect": "0.8.0",
-    "ai": "^7.0.64",
-    "eve": "0.36.0",
-    "zod": "^4.4.3"
+    "@vercel/connect": "3.0.0",
+    "ai": "^7.0.172",
+    "eve": "1.11.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",

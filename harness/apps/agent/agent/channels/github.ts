@@ -96,30 +96,28 @@ export default githubChannel({
     return null;
   },
   events: {
-    async "turn.started"(_data, channel) {
+    async "turn.started"(_event, { channel }) {
       try {
         await channel.thread.react("eyes");
       } catch {
         return;
       }
     },
-    async "message.completed"(data, channel) {
+    async "content.completed"({ data }, { channel }) {
+      const message = data.value;
       if (
-        data.message === null ||
-        data.message.length === 0 ||
-        data.finishReason === "tool-calls"
+        data.kind !== "text" ||
+        data.phase !== "reply" ||
+        typeof message !== "string" ||
+        message.length === 0
       ) {
         return;
       }
       const chunkLength =
         githubCommentBodyMaxLength - githubAgentMarker.length - 2;
-      for (
-        let offset = 0;
-        offset < data.message.length;
-        offset += chunkLength
-      ) {
+      for (let offset = 0; offset < message.length; offset += chunkLength) {
         await channel.thread.post(
-          `${data.message.slice(offset, offset + chunkLength)}\n\n${githubAgentMarker}`,
+          `${message.slice(offset, offset + chunkLength)}\n\n${githubAgentMarker}`,
         );
       }
     },
