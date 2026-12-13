@@ -23,6 +23,6 @@
     "@typescript/native": "npm:typescript@7.0.2",
     "openai": "7.4.0",
     "typescript": "^5",
-    "vitest": "^3"
+    "vitest": "^4.1.12"
   }
 }

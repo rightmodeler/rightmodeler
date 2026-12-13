@@ -26,7 +26,7 @@
     "@types/node": "^20",
     "@typescript/native": "npm:typescript@7.0.2",
     "typescript": "^5",
-    "vitest": "^3"
+    "vitest": "^4.1.12"
   },
   "optionalDependencies": {
     "@vercel/sandbox": "~3.6.1"

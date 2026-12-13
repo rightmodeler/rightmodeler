@@ -1,4 +1,4 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 import { BaseSequencer, type TestSpecification } from "vitest/node";
 
 // With no duration cache, as on CI, vitest starts the largest files first. The Docker Mode B file
@@ -22,5 +22,7 @@ export default defineConfig({
     testTimeout: 240_000,
     hookTimeout: 240_000,
     sequence: { sequencer: ModeBFirstSequencer },
+    // vitest 4 no longer excludes dist, where tsc writes compiled copies of these test files.
+    exclude: [...configDefaults.exclude, "**/dist/**"],
   },
 });
