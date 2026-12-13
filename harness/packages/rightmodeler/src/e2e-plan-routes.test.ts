@@ -2327,4 +2327,71 @@ describe("built CLI through plan routes", () => {
       expect(chats).toEqual([]);
     }, 180_000);
   });
+
+  describe("estimate names the judge it priced", () => {
+    it("on an API route, the judge the run then uses", async () => {
+      const { root, repo } = await fixtureCopy("estimate-judge-api");
+      const stub = await startStub();
+      try {
+        const args = (command: string) => [
+          command,
+          "--traces",
+          tracesPath,
+          "--base-url",
+          `http://127.0.0.1:${stub.port}/v1`,
+          "--api-key-env",
+          apiKeyEnv,
+          "--output",
+          "json",
+          "--repo",
+          repo,
+        ];
+        const estimate = await runCli(args("estimate"), {
+          env: planEnv(root, "estimate-judge-api"),
+        });
+        expect(estimate.code, estimate.stderr).toBe(0);
+        expect(
+          (JSON.parse(estimate.stdout) as { judges?: unknown }).judges,
+        ).toEqual([
+          {
+            modelId: "zeta/judge-1",
+            route: "api",
+            inputUsdPerMillion: 4,
+            outputUsdPerMillion: 12,
+          },
+        ]);
+        const run = await runCli(args("init"), {
+          env: planEnv(root, "estimate-judge-api"),
+        });
+        expect([0, 1], run.stderr).toContain(run.code);
+        expect(await judgesOf(repo)).toEqual(["zeta/judge-1"]);
+      } finally {
+        await stub.close();
+      }
+    }, 180_000);
+
+    it("on the Codex login, the judge the run then uses", async () => {
+      const run = await codexRouteRun(
+        "estimate-judge-codex",
+        "claude-login",
+        "codex-login",
+      );
+      const env = await codexEnv(run.root, "estimate-judge-codex");
+      const estimate = await runCli(run.args("estimate"), { env });
+      expect(estimate.code, estimate.stderr).toBe(0);
+      expect(
+        (JSON.parse(estimate.stdout) as { judges?: unknown }).judges,
+      ).toEqual([
+        {
+          modelId: "openai/gpt-6-astra",
+          route: "codex-login",
+          inputUsdPerMillion: 10,
+          outputUsdPerMillion: 50,
+        },
+      ]);
+      const result = await runCli(run.args("init"), { env });
+      expect(result.code, result.stderr).toBe(0);
+      expect(await judgesOf(run.repo)).toEqual(["openai/gpt-6-astra"]);
+    }, 180_000);
+  });
 });

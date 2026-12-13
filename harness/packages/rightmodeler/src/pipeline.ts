@@ -1223,6 +1223,12 @@ export async function runPipeline(
 
 export async function estimateReplay(options: PipelineOptions): Promise<
   ReplayCostEstimate & {
+    readonly judges?: readonly {
+      readonly modelId: string;
+      readonly route: RouteKind;
+      readonly inputUsdPerMillion: number;
+      readonly outputUsdPerMillion: number;
+    }[];
     readonly policy: EffectiveReleasePolicy;
     readonly releaseWindow: ReleaseWindow | null;
     readonly namedCandidates?: readonly string[];
@@ -1333,8 +1339,22 @@ export async function estimateReplay(options: PipelineOptions): Promise<
         callerKeyOf === undefined ? [] : [[stepId, family] as const],
     ),
   );
+  // The judges the estimate priced, one entry per model.
+  const priced = new Map(
+    [...judges.values()].map((judge) => [judge.modelId, judge]),
+  );
   return {
     ...estimate,
+    ...(priced.size === 0
+      ? {}
+      : {
+          judges: [...priced.values()].map(({ modelId, pricing }) => ({
+            modelId,
+            route: context.routes?.judge ?? "api",
+            inputUsdPerMillion: perMillion(pricing.input),
+            outputUsdPerMillion: perMillion(pricing.output),
+          })),
+        }),
     shortlist: estimate.shortlist.map(({ stepId, ...entry }) => {
       const family = derivedFamilies.get(stepId);
       return family === undefined
@@ -7094,6 +7114,12 @@ function effectiveVerdict(
 }
 
 const JUDGE_OUTPUT_TOKEN_CAP = 512;
+
+// A per-token price as USD per million tokens, at twelve significant digits
+// like every other list price.
+function perMillion(price: number): number {
+  return Number((price * 1e6).toPrecision(12));
+}
 
 function judgeLimits(
   catalog: readonly ModelCatalogEntry[],
