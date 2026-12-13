@@ -171,6 +171,98 @@ describe("cloud Mode B launch contract", () => {
   });
 });
 
+describe("Mode B egress token", () => {
+  async function launchEnv(
+    backend: "docker" | "cloud",
+    requestHeaders: Record<string, string>,
+  ): Promise<Record<string, string>> {
+    const root = await mkdtemp(join(tmpdir(), "rightmodeler-modeb-token-"));
+    try {
+      const store = new FsStore(join(root, "store"));
+      const launches: DockerLaunchSpec[] = [];
+      await replayModeB({
+        stepRecords,
+        cases,
+        swapPolicy: { lookup: "acme/small-1" },
+        executor: {
+          async launch(spec) {
+            launches.push(spec);
+            throw new Error("launch refused");
+          },
+          async status() {
+            throw new Error("status should not be called");
+          },
+          async collect() {
+            throw new Error("collect should not be called");
+          },
+          async destroy() {
+            throw new Error("destroy should not be called");
+          },
+        },
+        egress: {
+          providerId: "stub",
+          providerBaseUrl: "https://provider.example",
+          apiKeyEnv: "REPLAY_MODEB_TOKEN_TEST_API_KEY",
+          catalog,
+          requestHeaders,
+        },
+        store,
+        budget: createBudget({
+          store,
+          projectId: "modeb-token-test",
+          runId: randomUUID(),
+          authorizedTotalUsd: 1,
+        }),
+        image: "vercel/sandbox/universal:latest",
+        appSpec: {
+          mountPath: join(root, "app"),
+          command: (caseFile) => ["node", "app.mjs", caseFile],
+          timeoutMs: 5_000,
+        },
+        concurrency: 1,
+        backend,
+      });
+      expect(launches).toHaveLength(1);
+      return launches[0]!.env;
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  it("hands the Docker container the host listener's token through the forwarded headers", async () => {
+    const plain = await launchEnv("docker", {});
+    expect(plain.RM_EGRESS_URL).toMatch(
+      /^http:\/\/host\.docker\.internal:\d+$/,
+    );
+    expect(JSON.parse(plain.RM_REQUEST_HEADERS!)).toEqual({
+      "x-rightmodeler-egress-token": expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+
+    // A configured header of the same name cannot replace the run's token.
+    const configured = await launchEnv("docker", {
+      "x-portkey-provider": "openai",
+      "x-rightmodeler-egress-token": "configured",
+    });
+    expect(JSON.parse(configured.RM_REQUEST_HEADERS!)).toEqual({
+      "x-portkey-provider": "openai",
+      "x-rightmodeler-egress-token": expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+  });
+
+  it("never sends the token header to the cloud backend, which has no listener", async () => {
+    const plain = await launchEnv("cloud", {});
+    expect(plain.RM_EGRESS_URL).toBe("https://provider.example");
+    expect(plain.RM_REQUEST_HEADERS).toBeUndefined();
+
+    const configured = await launchEnv("cloud", {
+      "x-portkey-provider": "openai",
+    });
+    expect(JSON.parse(configured.RM_REQUEST_HEADERS!)).toEqual({
+      "x-portkey-provider": "openai",
+    });
+  });
+});
+
 describe("Mode B concurrency warning", () => {
   it("counts the cases a cap admits without float drift", async () => {
     const root = await mkdtemp(join(tmpdir(), "rightmodeler-modeb-warning-"));
