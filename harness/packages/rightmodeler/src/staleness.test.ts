@@ -493,7 +493,27 @@ describe("pipeline staleness", { timeout: 120_000 }, () => {
           },
         }),
         approvedRunSpecDigest: null,
+        // The ids of the six models the stub lists, sorted; a store written before the
+        // ids were stored has the same digest without this key.
+        catalogIds: computeRunSpecDigest([
+          "acme/large-1",
+          "acme/lite-1",
+          "acme/max-1",
+          "acme/small-1",
+          "yotta/judge-2",
+          "zeta/judge-1",
+        ]),
       }),
+    );
+    expect(stages.replay!.catalogIds).toBe(
+      computeRunSpecDigest([
+        "acme/large-1",
+        "acme/lite-1",
+        "acme/max-1",
+        "acme/small-1",
+        "yotta/judge-2",
+        "zeta/judge-1",
+      ]),
     );
   });
 

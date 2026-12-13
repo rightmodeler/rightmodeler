@@ -735,6 +735,14 @@ interface PipelineCache {
   repositoryDigest?: Promise<string>;
   setupArtifacts: Map<string, Promise<unknown[]>>;
   codeContext?: Promise<CodeContext | undefined>;
+  // One set of route handles per run, so the model list read to decide whether replay
+  // runs is the one replay uses.
+  replayRoutes?: {
+    readonly candidates: RouteHandle;
+    readonly judge: RouteHandle;
+  };
+  modelList?: Promise<{ catalogIds?: string; unread?: string }>;
+  modelListWarned?: boolean;
 }
 
 interface PipelineContext {
@@ -1172,6 +1180,10 @@ export async function runPipeline(
 
       context.reporter.event({ event: "stage_started", stage });
       const outputKey = await executeStage(stage, context, digest, run.runId);
+      const catalogIds =
+        stage === "replay"
+          ? (await context.cache.modelList)?.catalogIds
+          : undefined;
       await writeCheckpoint(context.store, context.projectId, stage, {
         inputDigest: digest,
         outputKey,
@@ -1179,6 +1191,7 @@ export async function runPipeline(
         ...(stage === "ingest" && context.traces !== undefined
           ? { traceSource: context.traces }
           : {}),
+        ...(catalogIds === undefined ? {} : { catalogIds }),
       });
       executedStages.push(stage);
       context.reporter.event({ event: "stage_completed", stage });
@@ -2729,6 +2742,32 @@ async function inputDigest(
         ),
       );
     }
+    if (
+      routes.candidates === "api" &&
+      context.existingRunId === undefined &&
+      context.approvedRunSpecDigest === undefined
+    ) {
+      const listed = await listedModelIds(context, state);
+      if (listed.catalogIds !== undefined) extra.catalogIds = listed.catalogIds;
+      if (listed.unread !== undefined) {
+        const value = digest({
+          stage,
+          upstream: upstream.inputDigest,
+          ...extra,
+        });
+        if (
+          value === state.stages.replay?.inputDigest &&
+          context.cache.modelListWarned !== true
+        ) {
+          context.cache.modelListWarned = true;
+          context.reporter.warning(
+            "model_list_unavailable",
+            `The model list at ${context.baseUrl} could not be read (${listed.unread}), so the stored replay result is kept and a model listed since the last run is not tried.`,
+          );
+        }
+        return value;
+      }
+    }
   }
   if (stage === "aggregate") {
     extra.gatePolicyVersion = context.release.gate.gatePolicyVersion;
@@ -2765,6 +2804,35 @@ async function inputDigest(
     extra.codeGraph = await graphFileDigest(context.codeGraphPath);
   }
   return digest({ stage, upstream: upstream.inputDigest, ...extra });
+}
+
+// Model ids, not prices, decide whether replay runs again, so a model the provider lists
+// after the last replay is tried on an unchanged rerun. The list is read once per run;
+// when it cannot be read, the ids stored with the last replay stand in for it.
+function listedModelIds(
+  context: PipelineContext,
+  state: SetupState,
+): Promise<{ catalogIds?: string; unread?: string }> {
+  context.cache.modelList ??= (async () => {
+    try {
+      return {
+        catalogIds: modelIdsDigest(
+          await replayRoutes(context).candidates.known(),
+        ),
+      };
+    } catch (error) {
+      const catalogIds = state.stages.replay?.catalogIds;
+      return {
+        ...(catalogIds === undefined ? {} : { catalogIds }),
+        unread: error instanceof Error ? error.message : String(error),
+      };
+    }
+  })();
+  return context.cache.modelList;
+}
+
+export function modelIdsDigest(models: readonly { readonly id: string }[]) {
+  return digest([...new Set(models.map(({ id }) => id))].sort());
 }
 
 async function requiredInputDigest(
@@ -2998,14 +3066,17 @@ function replayRoutes(context: PipelineContext): {
   readonly judge: RouteHandle;
 } {
   if (!routesReady(context)) throw missingProviderConfiguration();
+  if (context.cache.replayRoutes !== undefined)
+    return context.cache.replayRoutes;
   const candidates = routeHandle(context, context.routes!.candidates);
-  return {
+  context.cache.replayRoutes = {
     candidates,
     judge:
       context.routes!.judge === context.routes!.candidates
         ? candidates
         : routeHandle(context, context.routes!.judge),
   };
+  return context.cache.replayRoutes;
 }
 
 function invalidPolicyFile(message: string): ProtocolError {

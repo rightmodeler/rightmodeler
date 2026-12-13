@@ -173,7 +173,7 @@ describe("a newly listed model is used by default", () => {
 });
 
 describe("init on the same store", () => {
-  it("reads the model list again after a new commit that changes no call site, and not when nothing changed", async () => {
+  it("reads the model list on every run: an unchanged rerun replays a newly listed model, and a new commit that changes no call site plans the shortlist again", async () => {
     const { startStubProvider } = (await import(stubModuleUrl)) as {
       startStubProvider(options: {
         port: number;
@@ -230,9 +230,9 @@ describe("init on the same store", () => {
 
     // acme/lite-1 is listed from here on.
     expect(await rerun(repo, traces)).toEqual({
-      executedStages: [],
-      modelListReads: 0,
-      replayed: ["acme/small-1"],
+      executedStages: ["replay", "aggregate", "confirm", "report"],
+      modelListReads: 1,
+      replayed: ["acme/lite-1", "acme/small-1"],
     });
     const afterCommit = await rerun(
       copyRepo,

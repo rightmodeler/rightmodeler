@@ -426,7 +426,9 @@ this skill is older than the CLI. Candidate selection can add `release_window_sk
 `shortlist_no_recent_candidates`, `shortlist_candidate_left_out`,
 `shortlist_no_capable_candidates`, `newer_release_date_unknown`, `report_only_candidate`, and
 `scanned_model_not_in_catalog` (the model written in the code is not in the catalog, so the model
-the recorded cases ran is used, and `apply` will not edit that call). Planning can add
+the recorded cases ran is used, and `apply` will not edit that call). A rerun can add
+`model_list_unavailable`: the provider's model list could not be read, so the stored result was
+kept and a newly listed model was not tried. Planning can add
 `family_cases_left_out` and `recorded_messages_not_replayable`, which say how many cases were left
 out of the replay sample and why; `traces_read_by_earlier_version`, which means the stored traces
 were read before rightmodeler kept tool definitions and response schemas: offer to run `init` again
