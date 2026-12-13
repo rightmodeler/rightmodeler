@@ -127,6 +127,13 @@ export function sameVendorTable(
     process.env.CODEX_HOME = join(root, "codex-home");
     process.env.PLAN_STUB_STATE = join(root, "plan-state");
     await mkdir(process.env.CODEX_HOME, { recursive: true });
+    // A Codex default is set up, the model the ranking puts first, so the
+    // table pins the judge rules alone; a login with no default is pinned in
+    // e2e-plan-routes.test.ts.
+    await writeFile(
+      join(process.env.CODEX_HOME, "config.toml"),
+      'model = "gpt-6-astra"\n',
+    );
     const catalog = JSON.parse(await readFile(planPrices, "utf8")) as {
       data: unknown[];
     };

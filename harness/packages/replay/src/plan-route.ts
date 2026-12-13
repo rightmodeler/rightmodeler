@@ -74,6 +74,9 @@ export interface PlanProviderOptions {
 
 export interface PlanProvider extends ProviderClient {
   knownModels(): Promise<ModelCatalogEntry[]>;
+  // The listed, priced model the user has set up as the CLI's default, when
+  // rightmodeler can tell which one it is.
+  defaultModel(): Promise<string | undefined>;
 }
 
 export interface RunCliResult {
@@ -123,10 +126,17 @@ export interface PlanAdapter {
   readonly keyVariables: readonly string[];
   childEnv(stripped: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
   checkLogin(run: RunCli): Promise<void>;
+  // isDefault marks the model the user has set up as the CLI's default, read
+  // from the CLI's own settings without a model call.
   listModels(
     run: RunCli,
+    env: NodeJS.ProcessEnv,
   ): Promise<
-    Array<{ readonly cliModel: string; readonly contextWindow?: number }>
+    Array<{
+      readonly cliModel: string;
+      readonly contextWindow?: number;
+      readonly isDefault?: boolean;
+    }>
   >;
   call(
     run: RunCli,
@@ -389,6 +399,7 @@ export function createPlanProvider(
   let preflight: Promise<RunCli> | undefined;
   let known: Promise<ModelCatalogEntry[]> | undefined;
   let callable: Promise<ModelCatalogEntry[]> | undefined;
+  let defaultId: string | undefined;
   let latch:
     BlockedError | PlanLoginError | PlanRouteUnavailableError | undefined;
 
@@ -444,11 +455,11 @@ export function createPlanProvider(
 
   function listModels(): Promise<ModelCatalogEntry[]> {
     callable ??= (async () => {
-      const listed = await adapter.listModels(await ready());
+      const listed = await adapter.listModels(await ready(), parentEnv);
       const priced = await knownModels();
       const entries: ModelCatalogEntry[] = [];
       const unpriced: string[] = [];
-      for (const { cliModel, contextWindow } of listed) {
+      for (const { cliModel, contextWindow, isDefault } of listed) {
         const canonical = priced.filter(
           ({ id, family }) =>
             family === vendor &&
@@ -461,6 +472,7 @@ export function createPlanProvider(
           unpriced.push(cliModel);
           continue;
         }
+        if (isDefault === true) defaultId = match.id;
         if (cliModelById.has(match.id)) continue;
         cliModelById.set(match.id, cliModel);
         entries.push({
@@ -580,5 +592,16 @@ export function createPlanProvider(
     });
   }
 
-  return { providerId: adapter.kind, listModels, knownModels, chat };
+  async function defaultModel(): Promise<string | undefined> {
+    await listModels();
+    return defaultId;
+  }
+
+  return {
+    providerId: adapter.kind,
+    listModels,
+    knownModels,
+    defaultModel,
+    chat,
+  };
 }

@@ -114,6 +114,14 @@ export class NoNeutralJudgeError extends Error {
   }
 }
 
+// A judge model the caller named that a rule keeps from grading a comparison.
+export class JudgeModelExcludedError extends NoNeutralJudgeError {
+  constructor(message: string) {
+    super(message);
+    this.name = "JudgeModelExcludedError";
+  }
+}
+
 export function pickJudges(
   catalog: readonly ModelCatalogEntry[],
   options: {
@@ -126,6 +134,10 @@ export function pickJudges(
       readonly candidateModel: string;
       readonly referenceModel: string;
     };
+    // The judge model the caller named (named: true), which judges alone or
+    // not at all, or the login's default, which goes first where the rules
+    // allow it and otherwise leaves the ranking as it is.
+    readonly judgeModel?: { readonly id: string; readonly named: boolean };
   },
 ): string[] {
   if (
@@ -168,6 +180,16 @@ export function pickJudges(
             !isModel(model, options.referenceFamily, sameVendor.referenceModel),
         );
 
+  const chosen = options.judgeModel;
+  const chosenEligible =
+    chosen !== undefined && eligible.some(({ id }) => id === chosen.id);
+  if (chosen?.named === true) {
+    if (chosenEligible) return [chosen.id];
+    throw new JudgeModelExcludedError(
+      `The judge model ${chosen.id} cannot grade a candidate from ${options.candidateFamily} against a recorded model from ${options.referenceFamily}: ${excludedBecause(catalog, usable, options, chosen.id)}`,
+    );
+  }
+
   if (eligible.length === 0) {
     throw new NoNeutralJudgeError(
       "No neutral third-family judge is available: the catalog needs a priced model from a family other than the candidate's and the reference's",
@@ -195,10 +217,43 @@ export function pickJudges(
   }));
 
   const sorted = signals.sort((left, right) => compareSignals(right, left));
-  return withSuccessors([
+  const ranked = withSuccessors([
     ...sorted.filter((item) => !item.requiresReasoning),
     ...sorted.filter((item) => item.requiresReasoning),
   ]).map(({ id }) => id);
+  return chosenEligible
+    ? [chosen!.id, ...ranked.filter((id) => id !== chosen!.id)]
+    : ranked;
+}
+
+// Why a named judge model is not among the eligible judges, in the order the
+// rules above apply.
+function excludedBecause(
+  catalog: readonly ModelCatalogEntry[],
+  usable: readonly ModelCatalogEntry[],
+  options: Parameters<typeof pickJudges>[1],
+  id: string,
+): string {
+  const model = usable.find((entry) => entry.id === id);
+  if (model === undefined) {
+    return catalog.some((entry) => entry.id === id)
+      ? "the built-in judge cannot use it (it has no price, does not answer in text, names no vendor, or is a faster tier of a listed model)."
+      : "it is not in the judge route's list.";
+  }
+  const { sameVendor } = options;
+  if (
+    sameVendor !== undefined &&
+    isModel(model, options.candidateFamily, sameVendor.candidateModel)
+  ) {
+    return "it is the candidate's own model, and the judge is never one of the two models compared.";
+  }
+  if (
+    sameVendor !== undefined &&
+    isModel(model, options.referenceFamily, sameVendor.referenceModel)
+  ) {
+    return "it is the recorded model, and the judge is never one of the two models compared.";
+  }
+  return `it comes from ${model.family}, and the judge must come from another vendor than the candidate and the recorded model.`;
 }
 
 // Price stands in for size in the sum above, so a newer model priced below its

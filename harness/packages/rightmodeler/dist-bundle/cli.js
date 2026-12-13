@@ -10950,7 +10950,7 @@ var require__ = __commonJS({
 // src/cli.ts
 import { spawn as spawn2 } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { homedir as homedir3 } from "node:os";
+import { homedir as homedir4 } from "node:os";
 import { basename as basename6, join as join22, resolve as resolve15 } from "node:path";
 import { Writable } from "node:stream";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
@@ -31852,7 +31852,8 @@ function createBudget(options) {
 }
 
 // ../replay/dist/claude-route.js
-import { writeFile as writeFile2 } from "node:fs/promises";
+import { readFile as readFile3, writeFile as writeFile2 } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join as join4 } from "node:path";
 
 // ../replay/dist/plan-route.js
@@ -32893,6 +32894,7 @@ function createPlanProvider(adapter, options) {
   let preflight;
   let known;
   let callable;
+  let defaultId;
   let latch;
   function warnOnce(code, message2) {
     if (warned.has(code))
@@ -32928,17 +32930,19 @@ function createPlanProvider(adapter, options) {
   }
   function listModels() {
     callable ??= (async () => {
-      const listed = await adapter.listModels(await ready());
+      const listed = await adapter.listModels(await ready(), parentEnv);
       const priced = await knownModels();
       const entries = [];
       const unpriced = [];
-      for (const { cliModel, contextWindow } of listed) {
+      for (const { cliModel, contextWindow, isDefault } of listed) {
         const canonical = priced.filter(({ id, family }) => family === vendor && canonicalModelName(id) === canonicalModelName(cliModel));
         const match = priced.find(({ id }) => id === `${vendor}/${cliModel}`) ?? (canonical.length === 1 ? canonical[0] : void 0);
         if (match === void 0 || match.pricing === null) {
           unpriced.push(cliModel);
           continue;
         }
+        if (isDefault === true)
+          defaultId = match.id;
         if (cliModelById.has(match.id))
           continue;
         cliModelById.set(match.id, cliModel);
@@ -33029,7 +33033,17 @@ function createPlanProvider(adapter, options) {
       return response;
     });
   }
-  return { providerId: adapter.kind, listModels, knownModels, chat };
+  async function defaultModel() {
+    await listModels();
+    return defaultId;
+  }
+  return {
+    providerId: adapter.kind,
+    listModels,
+    knownModels,
+    defaultModel,
+    chat
+  };
 }
 
 // ../replay/dist/claude-route.js
@@ -33077,6 +33091,11 @@ function resetTime(value) {
 function count(usage2, key) {
   const value = usage2?.[key];
   return typeof value === "number" ? value : 0;
+}
+async function configuredModel(env) {
+  const settingsFile = join4(env.CLAUDE_CONFIG_DIR || join4(homedir(), ".claude"), "settings.json");
+  const settings2 = object2(await readFile3(settingsFile, "utf8").then((text) => JSON.parse(text), () => void 0));
+  return [env.ANTHROPIC_MODEL, settings2?.model, env.ANTHROPIC_DEFAULT_MODEL].find((value) => typeof value === "string" && value !== "") ?? "default";
 }
 function unreportedPayment() {
   return new PlanRouteUnavailableError("claude did not report how the call was paid for, so this claude version changed a shape rightmodeler relies on.", updateRemedy);
@@ -33128,7 +33147,7 @@ var claudeAdapter = {
       throw new PlanLoginError(`claude is signed in with ${label(status.authMethod, "another method")}, not a Claude plan login.`, keyRemedy);
     }
   },
-  async listModels(run) {
+  async listModels(run, env) {
     const result2 = await run([
       "-p",
       "--input-format",
@@ -33150,6 +33169,8 @@ var claudeAdapter = {
     if (!Array.isArray(models)) {
       throw new PlanRouteUnavailableError("claude's initialize answer has no model list, so this claude version changed a shape rightmodeler relies on.", updateRemedy);
     }
+    const setting = await configuredModel(env);
+    const chosen = models.map((model) => object2(model)).find((model) => model?.value === setting || model?.resolvedModel === setting)?.resolvedModel;
     const cliModels = /* @__PURE__ */ new Set();
     for (const model of models) {
       const value = object2(model)?.value;
@@ -33159,7 +33180,10 @@ var claudeAdapter = {
       }
       cliModels.add(resolvedModel);
     }
-    return [...cliModels].map((cliModel) => ({ cliModel }));
+    return [...cliModels].map((cliModel) => ({
+      cliModel,
+      ...cliModel === chosen ? { isDefault: true } : {}
+    }));
   },
   async call(run, input2) {
     const schema = input2.outputSchema;
@@ -33271,8 +33295,8 @@ function createClaudeLoginProvider(options) {
 }
 
 // ../replay/dist/codex-route.js
-import { readFile as readFile3, stat as stat2, writeFile as writeFile3 } from "node:fs/promises";
-import { homedir } from "node:os";
+import { readFile as readFile4, stat as stat2, writeFile as writeFile3 } from "node:fs/promises";
+import { homedir as homedir2 } from "node:os";
 import { join as join5 } from "node:path";
 var updateRemedy2 = "Update with npm install -g @openai/codex@latest, then rerun.";
 var loginRemedy2 = "Run codex login, then rerun; finished calls are kept.";
@@ -33334,6 +33358,20 @@ function refuseOtherLogin(output2) {
   if (kind !== void 0 && !planLogin(output2)) {
     throw new PlanLoginError(`codex is signed in using ${kind}, not a ChatGPT plan.`, chatgptRemedy);
   }
+}
+async function configuredModel2(home) {
+  const text = await readFile4(join5(home, "config.toml"), "utf8").catch(() => "");
+  let model;
+  for (const line of text.split(/\r?\n/u)) {
+    if (/^\s*\[/u.test(line))
+      break;
+    const setting = /^\s*(model|profile)\s*=\s*(?:"([^"\\]*)"|'([^']*)')\s*(?:#.*)?$/u.exec(line);
+    if (setting?.[1] === "profile")
+      return void 0;
+    if (setting?.[1] === "model")
+      model = setting[2] ?? setting[3];
+  }
+  return model;
 }
 async function exists(path) {
   return stat2(path).then(() => true, () => false);
@@ -33415,12 +33453,13 @@ ${result2.stderr}` };
         }
         store = "keyring";
       }
-      const home = env.CODEX_HOME ?? join5(homedir(), ".codex");
+      const home = env.CODEX_HOME ?? join5(homedir2(), ".codex");
       if (await exists(join5(home, "AGENTS.override.md")) || await exists(join5(home, "AGENTS.md"))) {
         options.warning?.("codex_global_instructions", "Codex adds your global instructions file ($CODEX_HOME/AGENTS.md or AGENTS.override.md) to every call and cannot be told not to; rightmodeler did not read it. Move it aside for this run if it should not shape the replayed answers.");
       }
     },
     async listModels(run) {
+      const configured = await configuredModel2(env.CODEX_HOME ?? join5(homedir2(), ".codex"));
       const result2 = await run(["debug", "models"], {
         stdin: "",
         timeoutMs: 3e4
@@ -33437,7 +33476,8 @@ ${result2.stderr}` };
         return [
           {
             cliModel: entry.slug,
-            ...typeof entry.context_window === "number" ? { contextWindow: entry.context_window } : {}
+            ...typeof entry.context_window === "number" ? { contextWindow: entry.context_window } : {},
+            ...entry.slug === configured ? { isDefault: true } : {}
           }
         ];
       });
@@ -33496,7 +33536,7 @@ ${result2.stderr}` };
         return failed(new ProviderRequestError(`codex exited ${outcome.code}: ${outcome.stderr.trim().slice(0, 300)}`));
       }
       const items = events.flatMap(({ type, item }) => type === "item.completed" && object3(item) !== void 0 ? [object3(item)] : []);
-      const content = items.filter(({ type }) => type === "agent_message").at(-1)?.text ?? await readFile3(lastMessage, "utf8").catch(() => "");
+      const content = items.filter(({ type }) => type === "agent_message").at(-1)?.text ?? await readFile4(lastMessage, "utf8").catch(() => "");
       if (typeof content !== "string" || content.length === 0) {
         return failed(new ProviderRequestError("codex returned no answer"));
       }
@@ -34836,6 +34876,12 @@ var NoNeutralJudgeError = class extends Error {
     this.name = "NoNeutralJudgeError";
   }
 };
+var JudgeModelExcludedError = class extends NoNeutralJudgeError {
+  constructor(message2) {
+    super(message2);
+    this.name = "JudgeModelExcludedError";
+  }
+};
 function pickJudges(catalog, options) {
   if (!options.candidateFamily || !options.referenceFamily || options.candidateFamily === "unknown" || options.referenceFamily === "unknown") {
     throw new Error("Candidate and reference model families must be known");
@@ -34856,6 +34902,13 @@ function pickJudges(catalog, options) {
   const neutral = usable.filter((model) => model.family !== options.candidateFamily && model.family !== options.referenceFamily);
   const sameVendor = options.sameVendor;
   const eligible = neutral.length > 0 || sameVendor === void 0 ? neutral : usable.filter((model) => !isModel(model, options.candidateFamily, sameVendor.candidateModel) && !isModel(model, options.referenceFamily, sameVendor.referenceModel));
+  const chosen = options.judgeModel;
+  const chosenEligible = chosen !== void 0 && eligible.some(({ id }) => id === chosen.id);
+  if (chosen?.named === true) {
+    if (chosenEligible)
+      return [chosen.id];
+    throw new JudgeModelExcludedError(`The judge model ${chosen.id} cannot grade a candidate from ${options.candidateFamily} against a recorded model from ${options.referenceFamily}: ${excludedBecause(catalog, usable, options, chosen.id)}`);
+  }
   if (eligible.length === 0) {
     throw new NoNeutralJudgeError("No neutral third-family judge is available: the catalog needs a priced model from a family other than the candidate's and the reference's");
   }
@@ -34876,10 +34929,25 @@ function pickJudges(catalog, options) {
     strength: signalPercentile(item.recency, recencies) + signalPercentile(item.context, contexts) + signalPercentile(item.price, prices)
   }));
   const sorted = signals.sort((left, right) => compareSignals(right, left));
-  return withSuccessors([
+  const ranked = withSuccessors([
     ...sorted.filter((item) => !item.requiresReasoning),
     ...sorted.filter((item) => item.requiresReasoning)
   ]).map(({ id }) => id);
+  return chosenEligible ? [chosen.id, ...ranked.filter((id) => id !== chosen.id)] : ranked;
+}
+function excludedBecause(catalog, usable, options, id) {
+  const model = usable.find((entry) => entry.id === id);
+  if (model === void 0) {
+    return catalog.some((entry) => entry.id === id) ? "the built-in judge cannot use it (it has no price, does not answer in text, names no vendor, or is a faster tier of a listed model)." : "it is not in the judge route's list.";
+  }
+  const { sameVendor } = options;
+  if (sameVendor !== void 0 && isModel(model, options.candidateFamily, sameVendor.candidateModel)) {
+    return "it is the candidate's own model, and the judge is never one of the two models compared.";
+  }
+  if (sameVendor !== void 0 && isModel(model, options.referenceFamily, sameVendor.referenceModel)) {
+    return "it is the recorded model, and the judge is never one of the two models compared.";
+  }
+  return `it comes from ${model.family}, and the judge must come from another vendor than the candidate and the recorded model.`;
 }
 function withSuccessors(ranked) {
   const placed = /* @__PURE__ */ new Set();
@@ -35479,7 +35547,7 @@ function stableSeed2(value) {
 // ../executor/dist/index.js
 import { execFile } from "node:child_process";
 import { randomUUID as randomUUID6 } from "node:crypto";
-import { lstat, readFile as readFile4, readdir as readdir2, realpath } from "node:fs/promises";
+import { lstat, readFile as readFile5, readdir as readdir2, realpath } from "node:fs/promises";
 import { join as join6 } from "node:path";
 import { promisify } from "node:util";
 var execFileAsync = promisify(execFile);
@@ -35797,7 +35865,7 @@ function createDockerExecutor(options) {
           });
           continue;
         }
-        const contents = await readFile4(pending.hostPath);
+        const contents = await readFile5(pending.hostPath);
         files.push({
           namespace: pending.namespace,
           path: pending.path,
@@ -35847,7 +35915,7 @@ function createDockerExecutor(options) {
 }
 
 // ../executor/dist/cloud-sandbox.js
-import { lstat as lstat2, mkdir as mkdir2, readFile as readFile5, readdir as readdir3, readlink, realpath as realpath2, writeFile as writeFile4 } from "node:fs/promises";
+import { lstat as lstat2, mkdir as mkdir2, readFile as readFile6, readdir as readdir3, readlink, realpath as realpath2, writeFile as writeFile4 } from "node:fs/promises";
 import { dirname as dirname2, join as join7, posix as posix3 } from "node:path";
 function isRecord3(value) {
   return typeof value === "object" && value !== null;
@@ -35960,7 +36028,7 @@ async function listLocalEntries(root) {
         kind: "file",
         path: "",
         mode: uploadMode(rootStats.mode),
-        contents: await readFile5(root)
+        contents: await readFile6(root)
       }
     ];
   }
@@ -35987,7 +36055,7 @@ async function listLocalEntries(root) {
           kind: "file",
           path: relativePath,
           mode: uploadMode(stats.mode),
-          contents: await readFile5(absolutePath)
+          contents: await readFile6(absolutePath)
         });
       } else if (stats.isSymbolicLink()) {
         entries.push({
@@ -39426,7 +39494,7 @@ var {
 import { execFile as execFile7 } from "node:child_process";
 import { createHash as createHash14 } from "node:crypto";
 import { readFileSync as readFileSync7 } from "node:fs";
-import { mkdir as mkdir6, readFile as readFile13, readdir as readdir4, stat as stat4, writeFile as writeFile8 } from "node:fs/promises";
+import { mkdir as mkdir6, readFile as readFile14, readdir as readdir4, stat as stat4, writeFile as writeFile8 } from "node:fs/promises";
 import { hostname as hostname4 } from "node:os";
 import { dirname as dirname8, join as join19, relative as relative9, resolve as resolve10, sep as sep6 } from "node:path";
 import { promisify as promisify6 } from "node:util";
@@ -44045,7 +44113,7 @@ async function writeCorpus(store, projectId3, corpus) {
 
 // src/data/decode.ts
 import { constants } from "node:buffer";
-import { readFile as readFile6 } from "node:fs/promises";
+import { readFile as readFile7 } from "node:fs/promises";
 import { zstdDecompressSync } from "node:zlib";
 function decodeText(bytes) {
   return new TextDecoder(
@@ -44053,7 +44121,7 @@ function decodeText(bytes) {
   ).decode(bytes);
 }
 async function readTraceFile(path, limit = constants.MAX_STRING_LENGTH) {
-  const bytes = await readFile6(path);
+  const bytes = await readFile7(path);
   if (!path.endsWith(".jsonl.zst")) return bytes;
   try {
     return zstdDecompressSync(bytes, { maxOutputLength: limit });
@@ -44138,7 +44206,7 @@ function scrubRuns(runs) {
 // src/apply/orchestrator.ts
 import { execFile as execFile5 } from "node:child_process";
 import { createHash as createHash8 } from "node:crypto";
-import { readFile as readFile11 } from "node:fs/promises";
+import { readFile as readFile12 } from "node:fs/promises";
 import { join as join15 } from "node:path";
 import { promisify as promisify4 } from "node:util";
 
@@ -44334,7 +44402,7 @@ function formatRate(value) {
 // src/code-graph/graph.ts
 import { constants as constants2 } from "node:buffer";
 import { createHash as createHash6 } from "node:crypto";
-import { readFile as readFile7, stat as stat3 } from "node:fs/promises";
+import { readFile as readFile8, stat as stat3 } from "node:fs/promises";
 import { isAbsolute as isAbsolute2, relative as relative4, sep as sep4 } from "node:path";
 var provenanceRank = {
   AMBIGUOUS: 0,
@@ -44375,7 +44443,7 @@ async function graphFileDigest(path) {
   try {
     const { size } = await stat3(path);
     if (size > constants2.MAX_STRING_LENGTH) return `too-large:${size}`;
-    return createHash6("sha256").update(await readFile7(path)).digest("hex");
+    return createHash6("sha256").update(await readFile8(path)).digest("hex");
   } catch {
     return "unreadable";
   }
@@ -44414,7 +44482,7 @@ async function loadCodeGraph(path, repoDir) {
   }
   let bytes;
   try {
-    bytes = await readFile7(path);
+    bytes = await readFile8(path);
   } catch (error62) {
     return unreadable(error62);
   }
@@ -44579,7 +44647,7 @@ function blastRadius({
 
 // src/enrich/conventions.ts
 import { execFile as execFile2 } from "node:child_process";
-import { access, readFile as readFile8 } from "node:fs/promises";
+import { access, readFile as readFile9 } from "node:fs/promises";
 import { dirname as dirname4, join as join11, relative as relative5, resolve as resolve5 } from "node:path";
 import { promisify as promisify2 } from "node:util";
 
@@ -44670,7 +44738,7 @@ async function captureInstructionFiles(repoDir) {
   async function capture(path, depth, stack, includedFrom) {
     let content;
     try {
-      content = await readFile8(join11(repoDir, path), "utf8");
+      content = await readFile9(join11(repoDir, path), "utf8");
     } catch {
       warn(
         includedFrom === void 0 ? { name: "instruction_file_unreadable", path } : {
@@ -44709,7 +44777,7 @@ async function captureInstructionFiles(repoDir) {
 }
 async function readFirst(repoDir, candidates) {
   const path = await existingPath(repoDir, candidates);
-  return path === null ? null : readFile8(join11(repoDir, path), "utf8");
+  return path === null ? null : readFile9(join11(repoDir, path), "utf8");
 }
 async function detectFormatter(repoDir) {
   const prettier = await existingPath(repoDir, prettierConfigs);
@@ -44718,7 +44786,7 @@ async function detectFormatter(repoDir) {
   if (ruff !== null) return { kind: "ruff", configPath: ruff };
   const pyproject = await existingPath(repoDir, ["pyproject.toml"]);
   if (pyproject !== null && /^\s*\[tool\.ruff(?:\.[^\]]+)?\]\s*$/m.test(
-    await readFile8(join11(repoDir, pyproject), "utf8")
+    await readFile9(join11(repoDir, pyproject), "utf8")
   )) {
     return { kind: "ruff", configPath: pyproject };
   }
@@ -44790,7 +44858,7 @@ async function captureConventions({
 
 // src/enrich/owners.ts
 import { execFile as execFile3 } from "node:child_process";
-import { access as access2, readFile as readFile9 } from "node:fs/promises";
+import { access as access2, readFile as readFile10 } from "node:fs/promises";
 import { isAbsolute as isAbsolute3, join as join12, relative as relative6 } from "node:path";
 import { promisify as promisify3 } from "node:util";
 var execFileAsync3 = promisify3(execFile3);
@@ -44918,7 +44986,7 @@ async function resolveOwners({
 }) {
   const codeownersPath = await findCodeowners(repoDir);
   const rules = codeownersPath === null ? [] : parseCodeowners(
-    await readFile9(join12(repoDir, codeownersPath), "utf8")
+    await readFile10(join12(repoDir, codeownersPath), "utf8")
   ).map((rule) => ({
     ...rule,
     matcher: codeownersRegex(rule.pattern)
@@ -47640,7 +47708,7 @@ function lintSwapDiff({
 // src/apply/format.ts
 import { execFile as execFile4 } from "node:child_process";
 import { existsSync, readFileSync as readFileSync6, writeFileSync } from "node:fs";
-import { mkdtemp as mkdtemp3, readFile as readFile10, rm as rm3 } from "node:fs/promises";
+import { mkdtemp as mkdtemp3, readFile as readFile11, rm as rm3 } from "node:fs/promises";
 import { basename as basename3, dirname as dirname5, join as join14 } from "node:path";
 function pinnedPrettierVersion(repoDir) {
   const pnpmLock = join14(repoDir, "pnpm-lock.yaml");
@@ -47792,7 +47860,7 @@ async function formatWithHostFormatter({
         repoDir,
         file2.after
       );
-      const formatted = stdout === null ? await readFile10(temporaryPath, "utf8") : stdout;
+      const formatted = stdout === null ? await readFile11(temporaryPath, "utf8") : stdout;
       const touchedLines = new Set(file2.hunks.map(({ line }) => line));
       const conflictLine = firstOutsideTouchedLine(
         file2.after,
@@ -48274,7 +48342,7 @@ async function staleDigestPaths(repoDir, swaps) {
     ([left], [right]) => compareText(left, right)
   )) {
     try {
-      const content = (await readFile11(join15(repoDir, path), "utf8")).replaceAll(
+      const content = (await readFile12(join15(repoDir, path), "utf8")).replaceAll(
         "\r\n",
         "\n"
       );
@@ -50691,7 +50759,7 @@ import { createHash as createHash9 } from "node:crypto";
 import {
   mkdir as mkdir5,
   mkdtemp as mkdtemp4,
-  readFile as readFile12,
+  readFile as readFile13,
   realpath as realpath3,
   rm as rm4,
   writeFile as writeFile7
@@ -50916,7 +50984,7 @@ function createPromptfooEvaluator(input2) {
         }
         let text;
         try {
-          text = await readFile12(resultsPath, "utf8");
+          text = await readFile13(resultsPath, "utf8");
         } catch (error62) {
           if (error62.code !== "ENOENT") throw error62;
           throw new Error(
@@ -50964,7 +51032,7 @@ async function readPromptfooConfigs(assertionsPath) {
       async (extension) => {
         const file2 = `promptfooconfig.${extension}`;
         try {
-          return [{ file: file2, bytes: await readFile12(join18(directory, file2)) }];
+          return [{ file: file2, bytes: await readFile13(join18(directory, file2)) }];
         } catch (error62) {
           if (error62.code === "ENOENT") return [];
           throw error62;
@@ -52291,7 +52359,8 @@ function planRoute(kind, options) {
     label: `the ${kind} price list ${options.priceList}`,
     provider,
     callable: () => provider.listModels(),
-    known: () => provider.knownModels()
+    known: () => provider.knownModels(),
+    defaultModel: () => provider.defaultModel()
   };
 }
 
@@ -53875,6 +53944,7 @@ async function estimateReplay(options) {
   const plan = await loadReplayPlan(context2);
   const known = context2.existingRunId === void 0 ? await routeCatalog(() => routes.candidates.known()) : await readDetachedReplayCatalog(context2, context2.existingRunId);
   const judgeCatalog = context2.existingRunId === void 0 ? await routeCatalog(() => routes.judge.callable()) : known;
+  await chooseJudgeModel(context2, routes.judge, judgeCatalog);
   const callable = planCandidateRoute(context2) === void 0 ? void 0 : await routeCatalog(() => routes.candidates.callable());
   const window = candidateReleaseWindow(context2, plan, known);
   const selection = context2.approvedRunSpecDigest === void 0 ? replayCandidates(plan, known, callable, window) : {
@@ -53910,15 +53980,18 @@ async function estimateReplay(options) {
   );
   const comparison = judgeComparisons(context2, plan, candidates, known);
   if (context2.evaluator === void 0) {
-    assertNeutralJudges(
-      context2.routes?.judge,
-      plan,
-      known,
-      judgeCatalog,
-      candidates,
-      referenceFamilyByStepId,
-      comparison,
-      offeredSameVendor(context2, plan, candidates, known)
+    warnDefaultPassedOver(
+      context2,
+      assertNeutralJudges(
+        context2.routes?.judge,
+        plan,
+        known,
+        judgeCatalog,
+        candidates,
+        referenceFamilyByStepId,
+        comparison,
+        offeredSameVendor(context2, plan, candidates, known)
+      )
     );
   }
   const judges = /* @__PURE__ */ new Map();
@@ -54098,7 +54171,7 @@ async function evaluatorRunIdentity(context2) {
   );
   return jsonValue2({
     ...context2.evaluator,
-    assertionsSha256: sha256(await readFile13(assertionsPath)),
+    assertionsSha256: sha256(await readFile14(assertionsPath)),
     ...promptfooConfigs.length === 0 ? {} : { promptfooConfigs }
   });
 }
@@ -54701,6 +54774,7 @@ function createContext(options) {
       }
     },
     ...options.allowSameVendorJudge === true && options.judgeRoute !== void 0 && isPlanRouteKind(options.judgeRoute) ? { sameVendorJudge: planRouteVendors[options.judgeRoute] } : {},
+    ...options.judgeModel === void 0 ? {} : { judgeModel: options.judgeModel },
     ...policyFilePath === void 0 ? {} : { policyFilePath },
     ...options.matchersPath === void 0 ? {} : {
       matchersPath: resolve10(options.matchersPath),
@@ -54880,7 +54954,7 @@ async function inputDigest(stage, context2, state) {
       stage,
       repository: await contextRepositoryDigest(context2),
       scanner: SCAN_REVISION,
-      ...context2.matchersPath === void 0 ? {} : { matchers: sha256(await readFile13(context2.matchersPath)) }
+      ...context2.matchersPath === void 0 ? {} : { matchers: sha256(await readFile14(context2.matchersPath)) }
     });
   }
   if (stage === "ingest") {
@@ -56173,6 +56247,7 @@ function dropJudgeVendorCandidates(context2, plan, known, candidates, judgeCatal
   if (judgeKind === void 0 || judgeKind === "api") return candidates;
   const vendor = planRouteVendors[judgeKind];
   const sameVendor = context2.sameVendorJudge !== void 0;
+  const named = context2.judgeChoice?.named === true ? context2.judgeChoice.id : void 0;
   const comparison = judgeComparisons(context2, plan, candidates, known);
   const wouldJudge = offeredSameVendor(context2, plan, candidates, known);
   const offer = wouldJudge !== void 0 && candidates.some(
@@ -56205,13 +56280,13 @@ function dropJudgeVendorCandidates(context2, plan, known, candidates, judgeCatal
   ];
   context2.reporter.warning(
     "judge_vendor_candidates_dropped",
-    `Candidates ${dropped.slice(0, 5).join(", ")}${dropped.length > 5 ? ` and ${dropped.length - 5} more` : ""} were left out: the judge runs through ${judgeKind} (${vendor}), and ${sameVendor ? "a judge from the same vendor is never one of the two models compared, and the login offers no other model" : "it must come from another vendor than the candidate"}. To keep them, ${lowerFirst(neutralJudgeRemedy(judgeKind, vendors, [], offer))}`
+    `Candidates ${dropped.slice(0, 5).join(", ")}${dropped.length > 5 ? ` and ${dropped.length - 5} more` : ""} were left out: the judge runs through ${judgeKind} (${vendor}), and ${sameVendor ? `a judge from the same vendor is never one of the two models compared, and ${named === void 0 ? "the login offers no other model" : `the judge is ${named}, chosen with --judge-model`}` : "it must come from another vendor than the candidate"}. To keep them, ${lowerFirst(neutralJudgeRemedy(judgeKind, vendors, [], offer))}`
   );
   if (kept.every((assignment) => assignment.candidates.length === 0)) {
     throw new ProtocolError({
       exitCode: 2,
       code: "no_neutral_judge",
-      message: sameVendor ? `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, and the login offers no model besides the candidate and the recorded model, so no candidate can be judged.` : `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, so no candidate can be judged neutrally.`,
+      message: sameVendor ? `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, and ${named === void 0 ? "the login offers no model besides the candidate and the recorded model" : `the judge chosen with --judge-model, ${named}, is one of the two models compared`}, so no candidate can be judged.` : `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, so no candidate can be judged neutrally.`,
       remedy: neutralJudgeRemedy(
         judgeKind,
         vendors,
@@ -56454,11 +56529,23 @@ function assertNeutralJudges(judgeRoute, plan, known, judgeCatalog, candidates, 
       remedy: "Use a gateway whose model ids carry their vendor (vendor/model), or grade with your own evaluator (--evaluator)."
     });
   }
+  let passedOver;
   for (const { options, stepId, candidate } of pairs.values()) {
-    const { candidateFamily, referenceFamily, sameVendor } = options;
+    const { candidateFamily, referenceFamily, sameVendor, judgeModel } = options;
     try {
-      pickJudges(judgeCatalog, options);
+      const judge = pickJudges(judgeCatalog, options)[0];
+      if (judgeModel !== void 0 && judge !== judgeModel.id) {
+        passedOver = judgeModel.id;
+      }
     } catch (error62) {
+      if (error62 instanceof JudgeModelExcludedError) {
+        throw new ProtocolError({
+          exitCode: 2,
+          code: "no_neutral_judge",
+          message: error62.message,
+          remedy: judgeModelRemedy
+        });
+      }
       if (!(error62 instanceof NoNeutralJudgeError)) throw error62;
       throw new ProtocolError({
         exitCode: 2,
@@ -56473,6 +56560,7 @@ function assertNeutralJudges(judgeRoute, plan, known, judgeCatalog, candidates, 
       });
     }
   }
+  return passedOver;
 }
 async function approvedReplayCandidates(context2, plan, catalog, runSpecDigest) {
   const approved = await approvedSwapSetByDigest(context2, runSpecDigest);
@@ -56525,6 +56613,7 @@ async function executeReplay(context2, inputDigestValue, runId) {
   const ceilings = await loadReferenceCeilings(context2, plan);
   const known = context2.existingRunId === void 0 ? await routeCatalog(() => routes.candidates.known()) : await readDetachedReplayCatalog(context2, context2.existingRunId);
   const judgeCatalog = context2.existingRunId === void 0 ? await routeCatalog(() => routes.judge.callable()) : known;
+  await chooseJudgeModel(context2, routes.judge, judgeCatalog);
   const replaySteps = (split) => plan.steps.map((step) => ({
     ...step,
     corpusSplit: split,
@@ -56576,15 +56665,18 @@ async function executeReplay(context2, inputDigestValue, runId) {
     );
   }
   if (externalEvaluator === void 0) {
-    assertNeutralJudges(
-      context2.routes?.judge,
-      plan,
-      known,
-      judgeCatalog,
-      candidates,
-      referenceFamilyByStepId,
-      comparison,
-      offeredSameVendor(context2, plan, candidates, known)
+    warnDefaultPassedOver(
+      context2,
+      assertNeutralJudges(
+        context2.routes?.judge,
+        plan,
+        known,
+        judgeCatalog,
+        candidates,
+        referenceFamilyByStepId,
+        comparison,
+        offeredSameVendor(context2, plan, candidates, known)
+      )
     );
   }
   const assessmentAbsences = /* @__PURE__ */ new Map();
@@ -57375,6 +57467,7 @@ async function executeConfirm(context2, inputDigestValue, runId) {
     const route = routeHandle(context2, "api");
     const provider = route.provider;
     const catalog = await routeCatalog(() => route.known());
+    await chooseJudgeModel(context2, route, catalog);
     const configuredRecords = configuredStepRecords(config2, reconciled.records);
     const orderedRecords = topologicalRecords(configuredRecords);
     const runtimeByCanonical = config2.stepMap;
@@ -57456,7 +57549,8 @@ async function executeConfirm(context2, inputDigestValue, runId) {
       const referenceFamily = modelFamily(runtimeRecords.at(-1).currentModel);
       const judgeModel = pickJudges(catalog, {
         candidateFamily: selectedCatalogEntry.family,
-        referenceFamily
+        referenceFamily,
+        ...context2.judgeChoice === void 0 ? {} : { judgeModel: context2.judgeChoice }
       })[0];
       const judgeSupportsStructuredOutput = catalog.find(
         ({ id }) => id === judgeModel
@@ -58094,6 +58188,42 @@ function referenceFamiliesByStep(plan, candidates, catalog) {
     })
   );
 }
+var judgeModelRemedy = "Choose another judge model with --judge-model, or leave it out to let rightmodeler choose the judge.";
+function warnDefaultPassedOver(context2, id) {
+  if (id === void 0) return;
+  context2.reporter.warning(
+    "judge_default_model_unused",
+    `${id}, the model you have set up as the default for the ${context2.routes.judge} judge, does not judge every comparison: the judge is never one of the two models compared, so where ${id} is one of them, the judge is the top of the ranking instead. Choose the judge model with --judge-model <id>.`
+  );
+}
+async function chooseJudgeModel(context2, route, judgeCatalog) {
+  const name = context2.judgeModel;
+  if (name !== void 0) {
+    const entry = judgeCatalog.find(({ id: id2 }) => id2 === name) ?? judgeCatalog.find(({ id: id2 }) => id2.slice(id2.indexOf("/") + 1) === name);
+    if (entry === void 0) {
+      throw new ProtocolError({
+        exitCode: 2,
+        code: "invalid_option",
+        message: `--judge-model ${name} is not a model the judge's route offers (${route.label}). It offers: ${judgeCatalog.map(({ id: id2 }) => id2).sort(compareText).join(", ")}.`,
+        remedy: "Pass one of those ids to --judge-model, or leave it out to let rightmodeler choose the judge."
+      });
+    }
+    context2.judgeChoice = { id: entry.id, named: true };
+    return;
+  }
+  if (route.defaultModel === void 0 || context2.existingRunId !== void 0) {
+    return;
+  }
+  const id = await route.defaultModel();
+  if (id === void 0) {
+    context2.reporter.warning(
+      "judge_default_model_unused",
+      `rightmodeler could not tell which listed model you have set up as the default for the ${context2.routes.judge} judge, so the judge is the top of its ranking. Choose the judge model with --judge-model <id>.`
+    );
+    return;
+  }
+  context2.judgeChoice = { id, named: false };
+}
 function judgeComparisons(context2, plan, candidates, catalog, vendor = context2.sameVendorJudge) {
   const families = referenceFamiliesByStep(plan, candidates, catalog);
   const resolvedByStepId = new Map(
@@ -58108,6 +58238,7 @@ function judgeComparisons(context2, plan, candidates, catalog, vendor = context2
     return {
       candidateFamily: candidate.family,
       referenceFamily,
+      ...context2.judgeChoice === void 0 ? {} : { judgeModel: context2.judgeChoice },
       ...vendor !== void 0 && referenceModel !== null && (candidate.family === vendor || referenceFamily === vendor) ? {
         sameVendor: {
           candidateModel: candidate.id,
@@ -58242,7 +58373,7 @@ async function checkpointOutputExists(context2, stage, checkpoint) {
     return false;
   }
   try {
-    await readFile13(reportPath(context2));
+    await readFile14(reportPath(context2));
     return true;
   } catch (error62) {
     if (isMissing2(error62)) return false;
@@ -58424,7 +58555,7 @@ async function repositoryDigest(repo, storeRoot) {
       ...await Promise.all(
         files.slice(index, index + 16).map(async (file2) => ({
           path: file2.path,
-          sha256: sha256(await readFile13(file2.absolute))
+          sha256: sha256(await readFile14(file2.absolute))
         }))
       )
     );
@@ -58570,6 +58701,14 @@ function normalizePipelineError(error62, context2) {
       code: "budget_cap_refusal",
       message: error62.message,
       remedy: `Rerun with --max-cost-usd ${error62.requiredCapUsd}.`
+    });
+  }
+  if (error62 instanceof JudgeModelExcludedError) {
+    return new ProtocolError({
+      exitCode: 2,
+      code: "no_neutral_judge",
+      message: error62.message,
+      remedy: judgeModelRemedy
     });
   }
   if (error62 instanceof NoNeutralJudgeError) {
@@ -59461,7 +59600,7 @@ async function runAuditTabulate(options) {
     })
   });
   const worksheet = options.worksheet ? auditWorksheetSchema.parse(
-    JSON.parse(decodeText(await readFile13(resolve10(options.worksheet))))
+    JSON.parse(decodeText(await readFile14(resolve10(options.worksheet))))
   ) : await loadCurrent(context2, "audit-sample", auditWorksheetSchema);
   const result2 = auditTabulate(worksheet);
   await putMutableJson(
@@ -59577,7 +59716,7 @@ import {
   realpath as realpath4,
   stat as stat5
 } from "node:fs/promises";
-import { homedir as homedir2 } from "node:os";
+import { homedir as homedir3 } from "node:os";
 import { isAbsolute as isAbsolute5, join as join20, relative as relative10, resolve as resolve12 } from "node:path";
 import { pipeline } from "node:stream";
 import { createZstdDecompress } from "node:zlib";
@@ -59588,7 +59727,7 @@ var MAX_SAMPLE_RECORDS = 20;
 var SOURCE_BUDGETS = { local: 20, claude: 15, codex: 15 };
 async function discoverTraces(options) {
   const repo = resolve12(options.repo);
-  const homeDir = resolve12(options.homeDir ?? homedir2());
+  const homeDir = resolve12(options.homeDir ?? homedir3());
   const candidates = await candidateFiles(repo, homeDir);
   const discovered = [];
   for (const candidate of candidates.slice(0, MAX_FILES)) {
@@ -60441,7 +60580,7 @@ function readDoc(name) {
 }
 
 // src/skill-check.ts
-import { readFile as readFile14, realpath as realpath5, stat as stat6 } from "node:fs/promises";
+import { readFile as readFile15, realpath as realpath5, stat as stat6 } from "node:fs/promises";
 import { join as join21, resolve as resolve14 } from "node:path";
 var pythonEngineFiles = [
   "pyproject.toml",
@@ -60504,7 +60643,7 @@ async function staleReason(fs, folder, cliVersion) {
   const older = marker[0] < cli[0] || marker[0] === cli[0] && marker[1] < cli[1];
   return older ? `is for rightmodeler ${frontmatter.version}, older than this CLI (${cliVersion})` : void 0;
 }
-async function warnStaleSkills(reporter, options, fs = { readFile: readFile14, stat: stat6, realpath: realpath5 }) {
+async function warnStaleSkills(reporter, options, fs = { readFile: readFile15, stat: stat6, realpath: realpath5 }) {
   try {
     const repo = resolve14(options.repo);
     const home = resolve14(options.homeDir);
@@ -60548,7 +60687,7 @@ var processRuntime = {
   stdin: process.stdin,
   stdout: process.stdout,
   env: process.env,
-  homeDir: homedir3(),
+  homeDir: homedir4(),
   now: () => /* @__PURE__ */ new Date()
 };
 function createProgram(io = processIo, runtime = processRuntime) {
@@ -61005,6 +61144,9 @@ function addPipelineOptions(command, provider, pathArg) {
       "--allow-same-vendor-judge",
       "let the judge on your Codex or Claude Code login also grade candidates and recorded models from its own vendor; it is never one of the two models compared, and its grades are kept apart from other evidence and labelled"
     ).option(
+      "--judge-model <id>",
+      "choose the judge model: an id the judge's route lists (vendor/model, or the model alone); it alone judges, and the run stops when a judge rule excludes it. Without it, a judge on your Codex or Claude Code login is the model you have set up as that CLI's default, and an API judge is the top of rightmodeler's ranking"
+    ).option(
       "--max-cost-usd <amount>",
       "optional hard spend cap in USD; omit to run uncapped so every case and judge cell completes"
     ).option("--max-concurrency <n>", "maximum concurrent provider requests").option(
@@ -61243,6 +61385,7 @@ function pipelineOptions(global, given, reporter) {
     route: local.route,
     judgeRoute: local.judgeRoute,
     ...local.allowSameVendorJudge === true ? { allowSameVendorJudge: true } : {},
+    ...local.judgeModel === void 0 ? {} : { judgeModel: local.judgeModel },
     maxCostUsd,
     maxConcurrency,
     pricingFilePath: local.pricingFile,
@@ -61581,6 +61724,7 @@ var PIPELINE_ARG_OPTIONS = [
     key: "allowSameVendorJudge",
     kind: "flag"
   },
+  { flag: "--judge-model", key: "judgeModel", kind: "value" },
   { flag: "--max-cost-usd", key: "maxCostUsd", kind: "value" },
   { flag: "--max-concurrency", key: "maxConcurrency", kind: "value" },
   { flag: "--pricing-file", key: "pricingFile", kind: "path" },

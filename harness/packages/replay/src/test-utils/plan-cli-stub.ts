@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,17 +72,31 @@ export async function planStubHarness(
     readonly path?: string;
     readonly priceList?: string;
     readonly callTimeoutMs?: number;
+    // Written to the Claude Code user settings file the harness points at.
+    readonly settings?: Readonly<Record<string, unknown>>;
   } = {},
 ): Promise<PlanStubHarness> {
   const root = await mkdtemp(join(tmpdir(), "rightmodeler-stub-harness-"));
   roots.push(root);
   const recordPath = join(root, "record.jsonl");
+  const claudeConfig = join(root, "claude-config");
+  await mkdir(claudeConfig);
+  if (options.settings !== undefined) {
+    await writeFile(
+      join(claudeConfig, "settings.json"),
+      JSON.stringify(options.settings),
+    );
+  }
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.CI;
   delete env.PLAN_STUB_FAULT;
   delete env.ANTHROPIC_API_KEY;
   delete env.ANTHROPIC_AUTH_TOKEN;
+  // This machine's own choice of model must not reach the tests.
+  delete env.ANTHROPIC_MODEL;
+  delete env.ANTHROPIC_DEFAULT_MODEL;
   Object.assign(env, {
+    CLAUDE_CONFIG_DIR: claudeConfig,
     PATH: options.path ?? [fakeBin, dirname(process.execPath)].join(delimiter),
     PLAN_STUB_RECORD: recordPath,
     PLAN_STUB_STATE: join(root, "state"),

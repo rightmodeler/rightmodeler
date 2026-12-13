@@ -93,6 +93,7 @@ interface PipelineCommandOptions {
   judgeRoute?: RouteKind;
   judge?: keyof typeof judgeSources;
   allowSameVendorJudge?: boolean;
+  judgeModel?: string;
   evaluator?: "braintrust" | "langfuse" | "langsmith" | "promptfoo";
   evaluatorBaseUrl?: string;
   evaluatorApiKeyEnv?: string;
@@ -824,6 +825,10 @@ function addPipelineOptions(
         "let the judge on your Codex or Claude Code login also grade candidates and recorded models from its own vendor; it is never one of the two models compared, and its grades are kept apart from other evidence and labelled",
       )
       .option(
+        "--judge-model <id>",
+        "choose the judge model: an id the judge's route lists (vendor/model, or the model alone); it alone judges, and the run stops when a judge rule excludes it. Without it, a judge on your Codex or Claude Code login is the model you have set up as that CLI's default, and an API judge is the top of rightmodeler's ranking",
+      )
+      .option(
         "--max-cost-usd <amount>",
         "optional hard spend cap in USD; omit to run uncapped so every case and judge cell completes",
       )
@@ -1154,6 +1159,7 @@ function pipelineOptions(
     ...(local.allowSameVendorJudge === true
       ? { allowSameVendorJudge: true }
       : {}),
+    ...(local.judgeModel === undefined ? {} : { judgeModel: local.judgeModel }),
     maxCostUsd,
     maxConcurrency,
     pricingFilePath: local.pricingFile,
@@ -1606,6 +1612,7 @@ const PIPELINE_ARG_OPTIONS = [
     key: "allowSameVendorJudge",
     kind: "flag",
   },
+  { flag: "--judge-model", key: "judgeModel", kind: "value" },
   { flag: "--max-cost-usd", key: "maxCostUsd", kind: "value" },
   { flag: "--max-concurrency", key: "maxConcurrency", kind: "value" },
   { flag: "--pricing-file", key: "pricingFile", kind: "path" },

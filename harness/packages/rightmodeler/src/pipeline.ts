@@ -51,6 +51,7 @@ import {
   diagnoseFailure,
   evaluateGates,
   hasModelToolHistory,
+  JudgeModelExcludedError,
   MIN_DISTINCT_STEPS,
   minimumTrialsForFloor,
   NoNeutralJudgeError,
@@ -764,6 +765,10 @@ interface PipelineContext {
   // The vendor of the login the judge runs on, when the user allowed it to
   // grade comparisons from that vendor (--allow-same-vendor-judge).
   sameVendorJudge?: string;
+  // --judge-model as given; judgeChoice is that model, or the login's
+  // default, once the judge route's list is read.
+  judgeModel?: string;
+  judgeChoice?: { readonly id: string; readonly named: boolean };
   policyFilePath?: string;
   release: ReleasePolicyResolution;
   matchers?: readonly DeclarativeMatcher[];
@@ -784,6 +789,7 @@ export interface PipelineOptions {
   route?: RouteKind;
   judgeRoute?: RouteKind;
   allowSameVendorJudge?: boolean;
+  judgeModel?: string;
   maxCostUsd?: number;
   maxConcurrency?: number;
   includeFreeModels?: boolean;
@@ -1233,6 +1239,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     context.existingRunId === undefined
       ? await routeCatalog(() => routes.judge.callable())
       : known;
+  await chooseJudgeModel(context, routes.judge, judgeCatalog);
   const callable =
     planCandidateRoute(context) === undefined
       ? undefined
@@ -1274,15 +1281,18 @@ export async function estimateReplay(options: PipelineOptions): Promise<
   );
   const comparison = judgeComparisons(context, plan, candidates, known);
   if (context.evaluator === undefined) {
-    assertNeutralJudges(
-      context.routes?.judge,
-      plan,
-      known,
-      judgeCatalog,
-      candidates,
-      referenceFamilyByStepId,
-      comparison,
-      offeredSameVendor(context, plan, candidates, known),
+    warnDefaultPassedOver(
+      context,
+      assertNeutralJudges(
+        context.routes?.judge,
+        plan,
+        known,
+        judgeCatalog,
+        candidates,
+        referenceFamilyByStepId,
+        comparison,
+        offeredSameVendor(context, plan, candidates, known),
+      ),
     );
   }
   const judges = new Map<string, ReplayCostJudge>();
@@ -2348,6 +2358,9 @@ function createContext(options: PipelineOptions): PipelineContext {
     isPlanRouteKind(options.judgeRoute)
       ? { sameVendorJudge: planRouteVendors[options.judgeRoute] }
       : {}),
+    ...(options.judgeModel === undefined
+      ? {}
+      : { judgeModel: options.judgeModel }),
     ...(policyFilePath === undefined ? {} : { policyFilePath }),
     ...(options.matchersPath === undefined
       ? {}
@@ -4385,6 +4398,8 @@ function dropJudgeVendorCandidates(
   // Under the opt-in, a candidate of the judge's vendor stays unless the login
   // offers no model besides the two compared.
   const sameVendor = context.sameVendorJudge !== undefined;
+  const named =
+    context.judgeChoice?.named === true ? context.judgeChoice.id : undefined;
   const comparison = judgeComparisons(context, plan, candidates, known);
   // The opt-in is named as a way out only where it would keep a candidate.
   const wouldJudge = offeredSameVendor(context, plan, candidates, known);
@@ -4424,14 +4439,14 @@ function dropJudgeVendorCandidates(
   ];
   context.reporter.warning(
     "judge_vendor_candidates_dropped",
-    `Candidates ${dropped.slice(0, 5).join(", ")}${dropped.length > 5 ? ` and ${dropped.length - 5} more` : ""} were left out: the judge runs through ${judgeKind} (${vendor}), and ${sameVendor ? "a judge from the same vendor is never one of the two models compared, and the login offers no other model" : "it must come from another vendor than the candidate"}. To keep them, ${lowerFirst(neutralJudgeRemedy(judgeKind, vendors, [], offer))}`,
+    `Candidates ${dropped.slice(0, 5).join(", ")}${dropped.length > 5 ? ` and ${dropped.length - 5} more` : ""} were left out: the judge runs through ${judgeKind} (${vendor}), and ${sameVendor ? `a judge from the same vendor is never one of the two models compared, and ${named === undefined ? "the login offers no other model" : `the judge is ${named}, chosen with --judge-model`}` : "it must come from another vendor than the candidate"}. To keep them, ${lowerFirst(neutralJudgeRemedy(judgeKind, vendors, [], offer))}`,
   );
   if (kept.every((assignment) => assignment.candidates.length === 0)) {
     throw new ProtocolError({
       exitCode: 2,
       code: "no_neutral_judge",
       message: sameVendor
-        ? `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, and the login offers no model besides the candidate and the recorded model, so no candidate can be judged.`
+        ? `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, and ${named === undefined ? "the login offers no model besides the candidate and the recorded model" : `the judge chosen with --judge-model, ${named}, is one of the two models compared`}, so no candidate can be judged.`
         : `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, so no candidate can be judged neutrally.`,
       remedy: neutralJudgeRemedy(
         judgeKind,
@@ -4785,7 +4800,7 @@ function assertNeutralJudges(
   referenceFamilyByStepId: ReadonlyMap<string, string>,
   comparison: JudgeComparison,
   wouldJudge?: JudgeComparison,
-): void {
+): string | undefined {
   const vendorless = new Set<string>();
   const pairs = new Map<
     string,
@@ -4823,11 +4838,25 @@ function assertNeutralJudges(
         "Use a gateway whose model ids carry their vendor (vendor/model), or grade with your own evaluator (--evaluator).",
     });
   }
+  // The login's default, when a rule keeps it from judging some comparison.
+  let passedOver: string | undefined;
   for (const { options, stepId, candidate } of pairs.values()) {
-    const { candidateFamily, referenceFamily, sameVendor } = options;
+    const { candidateFamily, referenceFamily, sameVendor, judgeModel } =
+      options;
     try {
-      pickJudges(judgeCatalog, options);
+      const judge = pickJudges(judgeCatalog, options)[0];
+      if (judgeModel !== undefined && judge !== judgeModel.id) {
+        passedOver = judgeModel.id;
+      }
     } catch (error) {
+      if (error instanceof JudgeModelExcludedError) {
+        throw new ProtocolError({
+          exitCode: 2,
+          code: "no_neutral_judge",
+          message: error.message,
+          remedy: judgeModelRemedy,
+        });
+      }
       if (!(error instanceof NoNeutralJudgeError)) throw error;
       throw new ProtocolError({
         exitCode: 2,
@@ -4846,6 +4875,7 @@ function assertNeutralJudges(
       });
     }
   }
+  return passedOver;
 }
 
 async function approvedReplayCandidates(
@@ -4925,6 +4955,7 @@ async function executeReplay(
     context.existingRunId === undefined
       ? await routeCatalog(() => routes.judge.callable())
       : known;
+  await chooseJudgeModel(context, routes.judge, judgeCatalog);
   const replaySteps = (split: "shortlist" | "holdout"): ReplayStep[] =>
     plan.steps.map((step) => ({
       ...step,
@@ -4983,15 +5014,18 @@ async function executeReplay(
     );
   }
   if (externalEvaluator === undefined) {
-    assertNeutralJudges(
-      context.routes?.judge,
-      plan,
-      known,
-      judgeCatalog,
-      candidates,
-      referenceFamilyByStepId,
-      comparison,
-      offeredSameVendor(context, plan, candidates, known),
+    warnDefaultPassedOver(
+      context,
+      assertNeutralJudges(
+        context.routes?.judge,
+        plan,
+        known,
+        judgeCatalog,
+        candidates,
+        referenceFamilyByStepId,
+        comparison,
+        offeredSameVendor(context, plan, candidates, known),
+      ),
     );
   }
   const assessmentAbsences = new Map<string, string>();
@@ -6137,6 +6171,7 @@ async function executeConfirm(
     const route = routeHandle(context, "api");
     const provider = route.provider;
     const catalog = await routeCatalog(() => route.known());
+    await chooseJudgeModel(context, route, catalog);
     const configuredRecords = configuredStepRecords(config, reconciled.records);
     const orderedRecords = topologicalRecords(configuredRecords);
     const runtimeByCanonical = config.stepMap;
@@ -6229,6 +6264,9 @@ async function executeConfirm(
       const judgeModel = pickJudges(catalog, {
         candidateFamily: selectedCatalogEntry.family,
         referenceFamily,
+        ...(context.judgeChoice === undefined
+          ? {}
+          : { judgeModel: context.judgeChoice }),
       })[0]!;
       const judgeSupportsStructuredOutput = catalog.find(
         ({ id }) => id === judgeModel,
@@ -7086,6 +7124,62 @@ function referenceFamiliesByStep(
   );
 }
 
+const judgeModelRemedy =
+  "Choose another judge model with --judge-model, or leave it out to let rightmodeler choose the judge.";
+
+function warnDefaultPassedOver(
+  context: PipelineContext,
+  id: string | undefined,
+): void {
+  if (id === undefined) return;
+  context.reporter.warning(
+    "judge_default_model_unused",
+    `${id}, the model you have set up as the default for the ${context.routes!.judge} judge, does not judge every comparison: the judge is never one of the two models compared, so where ${id} is one of them, the judge is the top of the ranking instead. Choose the judge model with --judge-model <id>.`,
+  );
+}
+
+// The judge model for this run: the one named with --judge-model, which must
+// be on the judge route's list, or on a login the model the user has set up as
+// the CLI's default. Otherwise the ranking picks, as on the API route.
+async function chooseJudgeModel(
+  context: PipelineContext,
+  route: RouteHandle,
+  judgeCatalog: readonly ModelCatalogEntry[],
+): Promise<void> {
+  const name = context.judgeModel;
+  if (name !== undefined) {
+    const entry =
+      judgeCatalog.find(({ id }) => id === name) ??
+      judgeCatalog.find(({ id }) => id.slice(id.indexOf("/") + 1) === name);
+    if (entry === undefined) {
+      throw new ProtocolError({
+        exitCode: 2,
+        code: "invalid_option",
+        message: `--judge-model ${name} is not a model the judge's route offers (${route.label}). It offers: ${judgeCatalog
+          .map(({ id }) => id)
+          .sort(compareText)
+          .join(", ")}.`,
+        remedy:
+          "Pass one of those ids to --judge-model, or leave it out to let rightmodeler choose the judge.",
+      });
+    }
+    context.judgeChoice = { id: entry.id, named: true };
+    return;
+  }
+  if (route.defaultModel === undefined || context.existingRunId !== undefined) {
+    return;
+  }
+  const id = await route.defaultModel();
+  if (id === undefined) {
+    context.reporter.warning(
+      "judge_default_model_unused",
+      `rightmodeler could not tell which listed model you have set up as the default for the ${context.routes!.judge} judge, so the judge is the top of its ranking. Choose the judge model with --judge-model <id>.`,
+    );
+    return;
+  }
+  context.judgeChoice = { id, named: false };
+}
+
 type JudgeComparison = (
   stepId: string,
   candidate: Pick<ModelCatalogEntry, "id" | "family">,
@@ -7116,6 +7210,9 @@ function judgeComparisons(
     return {
       candidateFamily: candidate.family,
       referenceFamily,
+      ...(context.judgeChoice === undefined
+        ? {}
+        : { judgeModel: context.judgeChoice }),
       ...(vendor !== undefined &&
       referenceModel !== null &&
       (candidate.family === vendor || referenceFamily === vendor)
@@ -7750,6 +7847,14 @@ function normalizePipelineError(
       code: "budget_cap_refusal",
       message: error.message,
       remedy: `Rerun with --max-cost-usd ${error.requiredCapUsd}.`,
+    });
+  }
+  if (error instanceof JudgeModelExcludedError) {
+    return new ProtocolError({
+      exitCode: 2,
+      code: "no_neutral_judge",
+      message: error.message,
+      remedy: judgeModelRemedy,
     });
   }
   if (error instanceof NoNeutralJudgeError) {

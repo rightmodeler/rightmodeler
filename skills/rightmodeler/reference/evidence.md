@@ -243,6 +243,10 @@ run-level fallback. Then walk that ranking from the top and, at each place, put 
 not yet placed from the same vendor that costs at least 60% as much as the model there (blended
 price), reads at least as much context and has the same reasoning requirement; models left over
 follow in the same order, so a newer model priced below its predecessor still takes its place.
+`--judge-model <id>` chooses the judge model instead: it judges alone, and a rule that excludes
+it stops the run with `no_neutral_judge`. Without it, a judge on a login is the model the user
+has set up as that CLI's default, ahead of the ranking, except where a rule excludes it
+(`judge_default_model_unused`).
 
 The judge runs two calls with reference and candidate positions swapped, at temperature zero
 except on a plan route, whose CLI cannot set temperature. It must return exactly `verdict`,

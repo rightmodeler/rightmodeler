@@ -591,4 +591,44 @@ describe("claude-login adapter", () => {
       expect(harness.warnings).toEqual([]);
     }
   });
+
+  it("takes the model you have set up as the default from your settings, the environment or the account, without a model call", async () => {
+    const defaultOf = async (
+      options: Parameters<typeof planStubHarness>[0] = {},
+    ) => {
+      const harness = await planStubHarness(options);
+      const id = await harness.provider.defaultModel();
+      expect(await modelCallCount(harness)).toBe(0);
+      return id;
+    };
+
+    // Nothing set up: the account's default, the initialize answer's "default".
+    expect(await defaultOf()).toBe("anthropic/claude-opus-5.5");
+    // An alias in the settings file resolves through the initialize answer.
+    expect(await defaultOf({ settings: { model: "sonnet" } })).toBe(
+      "anthropic/claude-sonnet-5",
+    );
+    expect(await defaultOf({ settings: { model: "claude-opus-5" } })).toBe(
+      "anthropic/claude-opus-5",
+    );
+    expect(
+      await defaultOf({
+        settings: { model: "sonnet" },
+        env: { ANTHROPIC_MODEL: "haiku" },
+      }),
+    ).toBe(haiku);
+    expect(
+      await defaultOf({ env: { ANTHROPIC_DEFAULT_MODEL: "claude-opus-4-8" } }),
+    ).toBe("anthropic/claude-opus-4.8");
+    // Fable, a 1M-context variant or an unknown name is no default.
+    expect(
+      await defaultOf({ settings: { model: "claude-fable-5-1" } }),
+    ).toBeUndefined();
+    expect(
+      await defaultOf({ settings: { model: "opus[1m]" }, fault: "with-1m" }),
+    ).toBeUndefined();
+    expect(
+      await defaultOf({ settings: { model: "no-such-model" } }),
+    ).toBeUndefined();
+  });
 });

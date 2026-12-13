@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { blendedPrice, type ModelCatalogEntry } from "@rightmodeler/core";
 
-import { pickJudges } from "./judge.js";
+import { JudgeModelExcludedError, pickJudges } from "./judge.js";
 import { sumOrder } from "./test-utils/judge-order.js";
 
 const DAY = 86_400;
@@ -183,4 +183,72 @@ describe("judge ranking (exhaustive)", () => {
       expect(count).toBe(multisets(sizeA).length * 19);
     });
   }
+});
+
+describe("a judge model the caller named or the login's default", () => {
+  const sol = "anthropic/claude-sonnet-5";
+
+  it("judges alone when named and every rule allows it", () => {
+    expect(
+      pickJudges(claudeLogin, {
+        ...pair,
+        judgeModel: { id: sol, named: true },
+      }),
+    ).toEqual([sol]);
+  });
+
+  it("goes first, with the ranking after it, when it is the login's default", () => {
+    const order = pickJudges(claudeLogin, {
+      ...pair,
+      judgeModel: { id: sol, named: false },
+    });
+    expect(order[0]).toBe(sol);
+    expect(order.slice(1)).toEqual(
+      pickJudges(claudeLogin, pair).filter((id) => id !== sol),
+    );
+  });
+
+  it("refuses a named model from the candidate's vendor, naming the model and the rule", () => {
+    expect(() =>
+      pickJudges(claudeLogin, {
+        candidateFamily: "anthropic",
+        referenceFamily: "google",
+        judgeModel: { id: sol, named: true },
+      }),
+    ).toThrow(
+      new JudgeModelExcludedError(
+        "The judge model anthropic/claude-sonnet-5 cannot grade a candidate from anthropic against a recorded model from google: it comes from anthropic, and the judge must come from another vendor than the candidate and the recorded model.",
+      ),
+    );
+  });
+
+  it("refuses a named model that is one of the two models compared", () => {
+    const options = {
+      candidateFamily: "anthropic",
+      referenceFamily: "anthropic",
+      sameVendor: {
+        candidateModel: "anthropic/claude-sonnet-5",
+        referenceModel: "claude-opus-5",
+      },
+    };
+    expect(() =>
+      pickJudges(claudeLogin, {
+        ...options,
+        judgeModel: { id: sol, named: true },
+      }),
+    ).toThrow(/it is the candidate's own model, and the judge is never one/u);
+    expect(() =>
+      pickJudges(claudeLogin, {
+        ...options,
+        judgeModel: { id: "anthropic/claude-opus-5", named: true },
+      }),
+    ).toThrow(/it is the recorded model, and the judge is never one/u);
+    // The login's default in that place leaves the ranking as it is.
+    expect(
+      pickJudges(claudeLogin, {
+        ...options,
+        judgeModel: { id: sol, named: false },
+      }),
+    ).toEqual(pickJudges(claudeLogin, options));
+  });
 });

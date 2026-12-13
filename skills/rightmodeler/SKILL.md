@@ -246,6 +246,11 @@ through their Codex or Claude Code login, either form works. Pass one of them, n
   judge through the other vendor's CLI and add
   `--catalog-reference https://ai-gateway.vercel.sh/v1/models` to `ROUTE_ARGS`.
 
+You may choose the judge model with `--judge-model <id>` (a model the judge's route lists) in
+`ROUTE_ARGS`. Without it, a judge on a login is the model the user has set up as that CLI's
+default, and on an API route rightmodeler ranks the judge. When you are unsure which model
+should judge, ask the user.
+
 This run never reads a route saved by an interactive `init` or `estimate`. To reuse one, ask
 the user for the flags that run printed.
 
@@ -421,7 +426,7 @@ relay the report's `## Model routes` section, and say that spend on a plan route
 list-price equivalent drawn from the plan's allowance, not a bill. Report every `warning`
 event with its `code` and `message`; on a plan route these include `plan_route_key_withheld`,
 `plan_usage_warning`, `codex_global_instructions`, `judge_vendor_candidates_dropped`,
-`same_vendor_judge`, and `plan_route_cases_left_out`. Any command can add `skill_outdated` when an installed copy of
+`same_vendor_judge`, `judge_default_model_unused`, and `plan_route_cases_left_out`. Any command can add `skill_outdated` when an installed copy of
 this skill is older than the CLI. Candidate selection can add `release_window_skipped`,
 `shortlist_no_recent_candidates`, `shortlist_candidate_left_out`,
 `shortlist_no_capable_candidates`, `newer_release_date_unknown`, `report_only_candidate`, and
