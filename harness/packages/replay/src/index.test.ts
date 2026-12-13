@@ -4258,8 +4258,9 @@ describe("Mode A replay", () => {
     expect(
       requests.filter(({ model }) => model === "acme/small-1"),
     ).toHaveLength(4);
-    // Each failed assessment is asked once more before it counts.
-    expect([12, 16]).toContain(
+    // Each failed assessment is asked once more before it counts; a cell
+    // under way when the judge is retired is not asked again.
+    expect([12, 14, 16]).toContain(
       requests.filter(({ model }) => model === "zeta/judge-1").length,
     );
     expect(
@@ -4335,8 +4336,9 @@ describe("Mode A replay", () => {
         .filter((fact) => "assessmentId" in fact)
         .every((fact) => fact.evaluatorId === "yotta/judge-2"),
     ).toBe(true);
-    // Each failed assessment is asked once more before it counts.
-    expect([12, 16]).toContain(
+    // Each failed assessment is asked once more before it counts; a cell
+    // under way when the judge is retired is not asked again.
+    expect([12, 14, 16]).toContain(
       judgeModels.filter((model) => model === "zeta/judge-1").length,
     );
     expect(
@@ -4478,14 +4480,15 @@ describe("Mode A replay", () => {
     expect(
       facts.filter((fact) => "executionId" in fact && "caseId" in fact),
     ).toHaveLength(4);
-    // Each failed assessment is asked once more before it counts.
+    // Each failed assessment is asked once more before it counts; a cell
+    // under way when the judge is retired is not asked again.
     for (const model of [
       "zeta/judge-1",
       "yotta/judge-2",
       "xray/judge-3",
       "whiskey/judge-4",
     ]) {
-      expect([12, 16]).toContain(
+      expect([12, 14, 16]).toContain(
         judgeModels.filter((judgeModel) => judgeModel === model).length,
       );
     }
