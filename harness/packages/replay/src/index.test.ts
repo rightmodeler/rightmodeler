@@ -36,6 +36,7 @@ import {
   createProvider,
   estimateInputTokens,
   isUsageLimit,
+  NoUsableJudgeError,
   ProviderRequestError,
   ProviderResponseError,
   releaseDateCount,
@@ -4257,7 +4258,8 @@ describe("Mode A replay", () => {
     expect(
       requests.filter(({ model }) => model === "acme/small-1"),
     ).toHaveLength(4);
-    expect([6, 8]).toContain(
+    // Each failed assessment is asked once more before it counts.
+    expect([12, 16]).toContain(
       requests.filter(({ model }) => model === "zeta/judge-1").length,
     );
     expect(
@@ -4333,7 +4335,8 @@ describe("Mode A replay", () => {
         .filter((fact) => "assessmentId" in fact)
         .every((fact) => fact.evaluatorId === "yotta/judge-2"),
     ).toBe(true);
-    expect([6, 8]).toContain(
+    // Each failed assessment is asked once more before it counts.
+    expect([12, 16]).toContain(
       judgeModels.filter((model) => model === "zeta/judge-1").length,
     );
     expect(
@@ -4424,7 +4427,7 @@ describe("Mode A replay", () => {
       }),
     );
 
-    const result = await run(
+    const outcome = await run(
       cases,
       async (request) => {
         judgeModels.push(request.model);
@@ -4460,26 +4463,32 @@ describe("Mode A replay", () => {
         },
       ],
       warning,
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
     );
     const facts = await readFacts(store);
 
-    expect(result).toMatchObject({ completed: 4, blocked: [] });
+    // With the fourth judge retired no judge is usable, so the replay stops.
+    expect(outcome).toBeInstanceOf(NoUsableJudgeError);
+    expect((outcome as Error).message).toBe(
+      "No judge is usable: zeta/judge-1 (three failed calls), yotta/judge-2 (three failed calls), xray/judge-3 (three failed calls), whiskey/judge-4 (three failed calls).",
+    );
     expect(facts.filter((fact) => "assessmentId" in fact)).toHaveLength(0);
     expect(
       facts.filter((fact) => "executionId" in fact && "caseId" in fact),
     ).toHaveLength(4);
-    expect([6, 8]).toContain(
-      judgeModels.filter((model) => model === "zeta/judge-1").length,
-    );
-    expect([6, 8]).toContain(
-      judgeModels.filter((model) => model === "yotta/judge-2").length,
-    );
-    expect([6, 8]).toContain(
-      judgeModels.filter((model) => model === "xray/judge-3").length,
-    );
-    expect([6, 8]).toContain(
-      judgeModels.filter((model) => model === "whiskey/judge-4").length,
-    );
+    // Each failed assessment is asked once more before it counts.
+    for (const model of [
+      "zeta/judge-1",
+      "yotta/judge-2",
+      "xray/judge-3",
+      "whiskey/judge-4",
+    ]) {
+      expect([12, 16]).toContain(
+        judgeModels.filter((judgeModel) => judgeModel === model).length,
+      );
+    }
     expect(judgeModels).not.toContain("unused/judge-5");
     expect(Array.from(new Set(judgeModels))).toEqual([
       "zeta/judge-1",
@@ -5508,9 +5517,11 @@ describe("Mode A replay", () => {
 
     expect(warning).not.toHaveBeenCalled();
     expect(judgeModels).not.toContain("yotta/judge-2");
+    // The cell whose answer came from the cache is asked once more, of the
+    // same judge.
     expect(
       judgeModels.filter((model) => model === "zeta/judge-1"),
-    ).toHaveLength(8);
+    ).toHaveLength(10);
   });
 
   it("converts the recorded request to provider wire messages with only the model swapped", async () => {
@@ -6140,11 +6151,170 @@ describe("Mode A replay", () => {
       return judgeReply('{"verdict":');
     };
 
-    await run(numberedCases(3), chat, 1, "zeta/judge-1", rankedJudges);
+    // Both judges are then retired, so the replay stops.
+    await expect(
+      run(numberedCases(3), chat, 1, "zeta/judge-1", rankedJudges),
+    ).rejects.toThrow(
+      "No judge is usable: zeta/judge-1 (rate limited), yotta/judge-2 (three failed calls).",
+    );
 
     expect(await retirementNotes()).toEqual({
       "zeta/judge-1": "rate_limited",
       "yotta/judge-2": "three_consecutive_terminal_failures",
+    });
+  });
+
+  // Exhaustive over judges {1, 2} x cause {rate limited, unparsable answer,
+  // retired in an earlier run}: with no usable judge the replay stops before
+  // more candidate calls, and a rerun once the cause is gone grades every
+  // cell, keeping the calls already made.
+  describe("when no judge is usable (exhaustive)", () => {
+    const causes = ["rate limited", "unparsable", "earlier run"] as const;
+    const failing: JudgeChat = async (request) => {
+      if (currentCause === "rate limited") {
+        throw new BlockedError({
+          kind: "rate-limit",
+          status: 429,
+          observedCeiling: 1,
+        });
+      }
+      return judgeReply(`{"verdict": "${request.model}`);
+    };
+    let currentCause: (typeof causes)[number] = "rate limited";
+
+    async function replay(
+      count: 1 | 2,
+      chat: JudgeChat,
+      run: string,
+      cases: RecordedCase[],
+      warning?: (code: string, message: string) => void,
+    ) {
+      const catalog = await provider.listModels();
+      const candidate = catalog.find((model) => model.id === "acme/small-1")!;
+      return replayModeA({
+        steps: [step()],
+        cases,
+        candidates: [
+          {
+            stepId: "step-1",
+            candidates: [candidate],
+            droppedByTop: 0,
+            droppedFreeModels: 0,
+            droppedByOutputCeiling: 0,
+            droppedByReleaseWindow: 0,
+          },
+        ],
+        provider,
+        judge: {
+          chat,
+          rankedModels: rankedJudges.slice(0, count),
+          ...(warning === undefined ? {} : { warning }),
+        },
+        store,
+        budget: createBudget({
+          store,
+          projectId,
+          runId: run,
+          authorizedTotalUsd: 1,
+        }),
+        concurrency: 1,
+      });
+    }
+
+    const candidateCalls = () =>
+      stub.getRequests().filter(({ model }) => model === "acme/small-1").length;
+
+    for (const count of [1, 2] as const) {
+      for (const cause of causes) {
+        it(`${count} judge(s), ${cause}: stops with no_usable_judge and resumes`, async () => {
+          currentCause = cause;
+          const cases = numberedCases(12);
+          if (cause === "earlier run") {
+            // An earlier run retired every judge for unparsable answers.
+            currentCause = "unparsable";
+            await replay(count, failing, "run-0", numberedCases(12, 100)).then(
+              () => undefined,
+              () => undefined,
+            );
+          }
+          const before = candidateCalls();
+          let atLastRetirement: number | undefined;
+
+          const error = await replay(
+            count,
+            failing,
+            "run-1",
+            cases,
+            (_code, message) => {
+              if (message.includes("no eligible fallback judge remains")) {
+                atLastRetirement = candidateCalls();
+              }
+            },
+          ).then(
+            () => undefined,
+            (reason: unknown) => reason,
+          );
+
+          expect(error).toBeInstanceOf(NoUsableJudgeError);
+          const reason =
+            cause === "rate limited"
+              ? "rate limited"
+              : cause === "unparsable"
+                ? "three failed calls"
+                : "retired in an earlier run";
+          expect((error as Error).message).toBe(
+            `No judge is usable: ${rankedJudges
+              .slice(0, count)
+              .map(({ judgeModel }) => `${judgeModel} (${reason})`)
+              .join(", ")}.`,
+          );
+          if (cause === "earlier run") {
+            // No usable judge from the start: no candidate call at all.
+            expect(candidateCalls() - before).toBe(0);
+            return;
+          }
+          // After the last judge is retired, at most the one candidate call
+          // already under way finishes.
+          expect(atLastRetirement).toBeDefined();
+          expect(candidateCalls() - atLastRetirement!).toBeLessThanOrEqual(1);
+
+          // A judge retired for unparsable answers stays retired on this
+          // store, so the rerun stops at once.
+          const rerun = await replay(count, judge(), "run-2", cases).then(
+            (result) => result,
+            (reason: unknown) => reason,
+          );
+          if (cause === "unparsable") {
+            expect(rerun).toBeInstanceOf(NoUsableJudgeError);
+            return;
+          }
+          // A rate limit retires a judge for its run only: the rerun grades
+          // every cell and asks no candidate call again for the cells made.
+          expect(rerun).toMatchObject({ blocked: [] });
+          expect(candidateCalls() - before).toBe(cases.length);
+          const graded = (await readFacts(store)).filter(
+            (fact) => "assessmentId" in fact && fact.passed === true,
+          );
+          expect(graded).toHaveLength(cases.length);
+        });
+      }
+    }
+
+    it("grades a cell whose judge answer fails once and then parses", async () => {
+      let calls = 0;
+      const equivalent = judge();
+      const once: JudgeChat = async (request) => {
+        calls += 1;
+        return calls <= 2 ? judgeReply("not json") : equivalent(request);
+      };
+
+      const result = await replay(1, once, "run-1", numberedCases(1));
+
+      expect(result.blocked).toEqual([]);
+      expect(
+        (await readFacts(store)).filter((fact) => "assessmentId" in fact),
+      ).toHaveLength(1);
+      expect(calls).toBe(4);
     });
   });
 

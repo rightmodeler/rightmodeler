@@ -275,7 +275,8 @@ one is judged too. The judge's preference is not asked on a tool case.
 
 Kernel scores, not the judge's numeric score, bind: `equivalent = 1`, `minor_drift = 0.6`, and
 `divergent = 0`. Only two `equivalent` verdicts pass. A position disagreement becomes
-`minor_drift`, fails, and records `orderConsistent: false`. After three consecutive terminal judge
+`minor_drift`, fails, and records `orderConsistent: false`. A judge call that fails without a rate
+limit is asked once more of the same judge before it counts. After three consecutive terminal judge
 failures, each recorded as `response_malformed` or `provider_error`, mark that model unusable with a
 warning and a zero-cost `SpendEvent` note, switch to the next-ranked eligible model, and re-judge
 only the affected pending cells. A retirement applies to that model on that judge route only,
@@ -285,7 +286,9 @@ judged when the run resumes after the reset. A judge whose response names anothe
 retired at that first response instead: no new call goes to it, its calls still waiting for
 budget are cancelled, and once the calls already under way return, the affected cells are
 re-judged with the next-ranked judge; the `judge_unusable` warning names the model that answered.
-Try at most four judge models. The replay driver publishes the terminal execution only after
+Try at most four judge models. When no judge is usable the run stops with `no_usable_judge` before
+more candidate calls, and writes no replay checkpoint, so a rerun keeps every completed call. The
+replay driver publishes the terminal execution only after
 complete judge evidence is persisted or every judge is exhausted, so an interrupted pending cell
 is retried rather than resumed as complete.
 

@@ -79,6 +79,26 @@ export interface RecordedCase {
   referenceOutput: JsonValue;
 }
 
+// Every ranked judge is retired: the replay stops before more candidate calls.
+export class NoUsableJudgeError extends Error {
+  readonly retired: readonly {
+    readonly judgeModel: string;
+    readonly cause: string;
+  }[];
+
+  constructor(
+    retired: readonly { readonly judgeModel: string; readonly cause: string }[],
+  ) {
+    super(
+      `No judge is usable: ${retired
+        .map(({ judgeModel, cause }) => `${judgeModel} (${cause})`)
+        .join(", ")}.`,
+    );
+    this.name = "NoUsableJudgeError";
+    this.retired = retired;
+  }
+}
+
 export interface ReplayModeAInput {
   steps: readonly ReplayStep[];
   cases: readonly RecordedCase[];
@@ -803,6 +823,28 @@ export async function replayModeA(
   );
   let activeJudgeIndex =
     firstUsableJudge === -1 ? judges.length : firstUsableJudge;
+  // Why each ranked judge was retired, for the stop when none is left.
+  const retiredBecause = new Map<string, string>(
+    judges.flatMap(({ judgeModel }) =>
+      unusableJudges.has(JSON.stringify([judgeProviderId, judgeModel]))
+        ? [[judgeModel, "retired in an earlier run"] as const]
+        : [],
+    ),
+  );
+  // With no usable judge left, no more candidate calls are paid for: the
+  // replay stops, and a rerun keeps every completed call.
+  function stopWhenNoJudge(): boolean {
+    if (input.judge === undefined || activeJudgeIndex < judges.length) {
+      return false;
+    }
+    failure ??= new NoUsableJudgeError(
+      judges.map(({ judgeModel }) => ({
+        judgeModel,
+        cause: retiredBecause.get(judgeModel) ?? "retired",
+      })),
+    );
+    return true;
+  }
   let consecutiveJudgeFailures = 0;
   let judgeStreakRateLimited = false;
   let judgeFailurePending: JudgeCell[] = [];
@@ -1085,9 +1127,11 @@ export async function replayModeA(
     rateLimited: boolean,
   ): Promise<void> {
     const cause =
-      substitution === undefined
-        ? " after three consecutive terminal failures"
-        : `: it answered as another model (${substitution})`;
+      substitution !== undefined
+        ? `: it answered as another model (${substitution})`
+        : rateLimited
+          ? " after three rate-limited calls"
+          : " after three consecutive terminal failures";
     input.judge!.warning?.(
       "judge_unusable",
       nextJudge === undefined
@@ -1128,7 +1172,17 @@ export async function replayModeA(
   async function processJudgeCell(job: JudgeCell): Promise<void> {
     const judge = judges[activeJudgeIndex];
     if (judge === undefined) return;
-    const outcome = await attemptJudge(job, judge);
+    let outcome = await attemptJudge(job, judge);
+    // A failure that is not a rate limit is asked once more of the same judge
+    // before it counts toward retiring it.
+    if (
+      outcome.status === "failure" &&
+      !outcome.rateLimited &&
+      judgeSwitchTrigger === null &&
+      judges[activeJudgeIndex] === judge
+    ) {
+      outcome = await attemptJudge(job, judge);
+    }
     if (outcome.status === "success") {
       if (judgeSwitchTrigger === null) {
         judgeFailurePending = [];
@@ -1180,6 +1234,14 @@ export async function replayModeA(
       const judge = judges[activeJudgeIndex]!;
       const nextJudge = judges[activeJudgeIndex + 1];
       const consecutiveAssessments = consecutiveJudgeFailures;
+      retiredBecause.set(
+        judge.judgeModel,
+        substitution !== undefined
+          ? "answered as another model"
+          : rateLimited
+            ? "rate limited"
+            : "three failed calls",
+      );
       judgeSwitchTrigger = null;
       activeJudgeIndex += 1;
       judgeRetirement = new AbortController();
@@ -1197,6 +1259,7 @@ export async function replayModeA(
           rateLimited,
         ),
       );
+      stopWhenNoJudge();
       return;
     }
     while (judgeJobs.size < JUDGE_CONCURRENCY) {
@@ -1281,6 +1344,7 @@ export async function replayModeA(
       result.skipped += 1;
       const pending = replayState.unassessed.get(key);
       if (pending !== undefined && input.judge !== undefined) {
+        if (stopWhenNoJudge()) return;
         await settle({
           cell,
           executionId: pending.executionId,
@@ -1297,6 +1361,7 @@ export async function replayModeA(
         `Candidate has no pricing: ${cell.candidate.id}`,
       );
     }
+    if (stopWhenNoJudge()) return;
     let reservation: BudgetReservation;
     try {
       reservation = await reserveWhenFree(

@@ -2394,4 +2394,53 @@ describe("built CLI through plan routes", () => {
       expect(await judgesOf(run.repo)).toEqual(["openai/gpt-6-astra"]);
     }, 180_000);
   });
+
+  it("stops with no_usable_judge before more candidate calls when every judge is rate limited, and writes no replay checkpoint", async () => {
+    const { root, repo } = await fixtureCopy("no-usable-judge");
+    const stub = await startStub({
+      rateLimitedModels: ["zeta/judge-1", "yotta/judge-2"],
+    });
+    try {
+      const result = await runCli(
+        [
+          "init",
+          "--traces",
+          tracesPath,
+          "--base-url",
+          `http://127.0.0.1:${stub.port}/v1`,
+          "--api-key-env",
+          apiKeyEnv,
+          "--output",
+          "json",
+          "--repo",
+          repo,
+        ],
+        { env: planEnv(root, "no-usable-judge") },
+      );
+
+      expect(result.code, result.stderr).toBe(2);
+      expect(lastStderrEvent(result)).toEqual({
+        code: "no_usable_judge",
+        message:
+          "No judge is usable: zeta/judge-1 (rate limited), yotta/judge-2 (rate limited). The replay stopped before more candidate calls.",
+        remedy:
+          "Rerun the same command later (completed replay and judge calls are kept); or judge on another route (--judge-route, --judge); or start a fresh store (--store <directory>) to clear judges retired in earlier runs.",
+      });
+      expect(
+        warningMessages(result.stderr, "judge_unusable").map((message) =>
+          message.includes("after three rate-limited calls"),
+        ),
+      ).toEqual([true, true]);
+      const state = JSON.parse(
+        await storeText(
+          new FsStore(join(repo, ".rightmodeler")),
+          setupStateKey("project"),
+        ),
+      ) as { stages: Record<string, unknown> };
+      expect(state.stages.shortlist).toBeDefined();
+      expect(state.stages.replay).toBeUndefined();
+    } finally {
+      await stub.close();
+    }
+  }, 180_000);
 });

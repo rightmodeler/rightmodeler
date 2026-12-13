@@ -81,6 +81,7 @@ import {
   isPlanRouteKind,
   isSingleTurn,
   isUsageLimit,
+  NoUsableJudgeError,
   PlanLoginError,
   PlanRouteUnavailableError,
   planRouteVendors,
@@ -7935,6 +7936,15 @@ function normalizePipelineError(
       code: "budget_cap_refusal",
       message: error.message,
       remedy: `Rerun with --max-cost-usd ${error.requiredCapUsd}.`,
+    });
+  }
+  if (error instanceof NoUsableJudgeError) {
+    return new ProtocolError({
+      exitCode: 2,
+      code: "no_usable_judge",
+      message: `${error.message} The replay stopped before more candidate calls.`,
+      remedy:
+        "Rerun the same command later (completed replay and judge calls are kept); or judge on another route (--judge-route, --judge); or start a fresh store (--store <directory>) to clear judges retired in earlier runs.",
     });
   }
   if (error instanceof JudgeModelExcludedError) {

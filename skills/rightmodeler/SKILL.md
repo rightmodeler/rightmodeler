@@ -380,6 +380,9 @@ Model routes add these exit-2 codes. Report the `message` and `remedy`, then:
   for a third-vendor catalog, another judge route (a plan route only after their yes), or an
   evaluator. With the judge on a login the remedy can also name `--allow-same-vendor-judge`:
   say what it waives and ask; never add it yourself.
+- `no_usable_judge`: every ranked judge was retired (rate limited, three failed calls, or retired
+  in an earlier run), so replay stopped before more candidate calls. Relay the message and the
+  remedy; completed calls are kept, so rerunning later resumes.
 
 Candidate selection adds these exit-2 codes. Each fires before any model call. Report the
 `message` and `remedy`, and ask the user before widening the window or naming models, because
