@@ -1,6 +1,6 @@
 import "./test-utils/hermetic-home.js";
 
-import { cp } from "node:fs/promises";
+import { cp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -8,8 +8,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FsStore, setupStateKey } from "@rightmodeler/core";
 
 import {
+  execFileAsync,
   fixtureCopy,
   narrowDemoFixtureForApply,
+  readStageArtifact,
   removeTemporaryDirectories,
   type RecordingStubProvider,
   runCli,
@@ -222,5 +224,105 @@ describe("a stored replay without provider flags (table: store state x provider 
       "init --plan / none": "plan: replay complete",
       "init --plan / given": "plan: replay complete",
     });
+  });
+
+  it("shortlist planned again in this run: replays it only with provider flags", async () => {
+    expect(await runState("replanned-now", async () => {}, replanned)).toEqual({
+      "init / none": "missing_provider_configuration",
+      "init / given": "replays",
+      "aggregate / none": "missing_provider_configuration",
+      "init --plan / none": "plan: replay stale",
+      "init --plan / given": "plan: replay stale",
+    });
+  });
+
+  it("shortlist planned again by an earlier run without provider flags: replays it only with provider flags", async () => {
+    // The earlier run plans the new shortlist and stops before replay, so the stored
+    // shortlist is newer than the stored replay; the run under test plans nothing.
+    const earlier = async (repo: string) => {
+      await runCli(
+        ["aggregate", ...replanned, "--output", "json", "--repo", repo],
+        env,
+      );
+      const state = JSON.parse(
+        await storeText(
+          new FsStore(join(repo, ".rightmodeler")),
+          setupStateKey("project"),
+        ),
+      ) as { stages: Record<string, { completedAt: string }> };
+      expect(
+        state.stages.shortlist!.completedAt > state.stages.replay!.completedAt,
+      ).toBe(true);
+    };
+    expect(await runState("replanned-earlier", earlier, replanned)).toEqual({
+      "init / none": "missing_provider_configuration",
+      "init / given": "replays",
+      "aggregate / none": "missing_provider_configuration",
+      "init --plan / none": "plan: replay stale",
+      "init --plan / given": "plan: replay stale",
+    });
+  });
+});
+
+describe("a commit that changes a call site's model", () => {
+  it("stops without provider flags and keeps the stored verdicts, then replays with them", async () => {
+    const repo = await copyBase("model-commit");
+    const source = join(repo, "src", "summarize.ts");
+    await writeFile(
+      source,
+      (await readFile(source, "utf8")).replace(
+        '"acme/large-1"',
+        '"acme/max-1"',
+      ),
+    );
+    await execFileAsync("git", [
+      "-C",
+      repo,
+      "commit",
+      "-am",
+      "Move summarize to acme/max-1",
+    ]);
+    const storeRoot = join(repo, ".rightmodeler");
+    const aggregateBefore = await readStageArtifact(storeRoot, "aggregate");
+
+    const without = await runCli(
+      ["init", "--traces", traces, "--output", "json", "--repo", repo],
+      env,
+    );
+    expect(without.code, without.stderr).toBe(2);
+    expect(JSON.parse(without.stderr.trim())).toEqual({
+      code: "missing_provider_configuration",
+      message:
+        "The shortlist was planned again after the last replay, and replaying it needs provider configuration.",
+      remedy:
+        "Run init with --base-url <url> and, if needed, --api-key-env <environment-variable-name> to replay the new shortlist.",
+    });
+    expect(await readStageArtifact(storeRoot, "aggregate")).toEqual(
+      aggregateBefore,
+    );
+
+    const stub = await startStub();
+    try {
+      const withFlags = await runCli(
+        [
+          "init",
+          "--traces",
+          traces,
+          ...providerFlags(),
+          "--output",
+          "json",
+          "--repo",
+          repo,
+        ],
+        env,
+      );
+      expect([0, 1], withFlags.stderr).toContain(withFlags.code);
+      expect(
+        (JSON.parse(withFlags.stdout) as { executedStages: string[] })
+          .executedStages,
+      ).toEqual(["replay", "aggregate", "confirm", "report"]);
+    } finally {
+      await stub.close();
+    }
   });
 });

@@ -2678,7 +2678,13 @@ async function inputDigest(
     ) {
       return undefined;
     }
-    if (!routesReady(context)) return state.stages.replay?.inputDigest;
+    if (!routesReady(context)) {
+      // Without a provider the stored replay is reused only when it was made after the
+      // shortlist it sits on; a shortlist planned again since then has not been replayed.
+      return replayOutdatedByShortlist(state)
+        ? undefined
+        : state.stages.replay?.inputDigest;
+    }
     if (reproofRequests.length > 0) {
       extra.reproofRequests = jsonValue(
         reproofRequests.map(({ familyId, requestIds }) => ({
@@ -2772,6 +2778,16 @@ async function requiredInputDigest(
     throw missingTracesPath();
   }
   if (stage === "replay") {
+    if (!routesReady(context) && replayOutdatedByShortlist(state)) {
+      throw new ProtocolError({
+        exitCode: 2,
+        code: "missing_provider_configuration",
+        message:
+          "The shortlist was planned again after the last replay, and replaying it needs provider configuration.",
+        remedy:
+          "Run init with --base-url <url> and, if needed, --api-key-env <environment-variable-name> to replay the new shortlist.",
+      });
+    }
     throw missingProviderConfiguration();
   }
   if (stage === "confirm") {
@@ -2784,6 +2800,16 @@ async function requiredInputDigest(
     });
   }
   throw new Error(`Cannot run ${stage} before its upstream stage is complete`);
+}
+
+// Checkpoint times are ISO strings, so they compare as text.
+function replayOutdatedByShortlist(state: SetupState): boolean {
+  const { shortlist, replay } = state.stages;
+  return (
+    shortlist !== undefined &&
+    replay !== undefined &&
+    replay.completedAt < shortlist.completedAt
+  );
 }
 
 function missingProviderConfiguration(): ProtocolError {
