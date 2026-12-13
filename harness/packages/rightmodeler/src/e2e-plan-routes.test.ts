@@ -1971,6 +1971,7 @@ describe("built CLI through plan routes", () => {
     ]);
   }, 180_000);
 
+  // A limit on one model is a rate limit, and the warning says so.
   it("moves the codex judge to its next model on a limit for one model", async () => {
     const run = await codexRouteRun(
       "codex-model-limit",
@@ -1988,7 +1989,7 @@ describe("built CLI through plan routes", () => {
     const unusable = warningMessages(result.stderr, "judge_unusable");
     expect(unusable).toHaveLength(1);
     const [, first, next] =
-      /^Judge (openai\/[\w.-]+) is unusable after three consecutive terminal failures; switching to (openai\/[\w.-]+)\.$/u.exec(
+      /^Judge (openai\/[\w.-]+) is unusable after three rate-limited calls; switching to (openai\/[\w.-]+)\.$/u.exec(
         unusable[0]!,
       ) ?? [];
     expect(first).toBeDefined();
