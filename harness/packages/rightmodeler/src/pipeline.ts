@@ -4810,11 +4810,18 @@ function assertNeutralJudges(
       readonly candidate: ModelCatalogEntry;
     }
   >();
+  const recordedByStepId = new Map<string, string>();
   for (const { stepId, candidates: stepCandidates } of candidates) {
     if (stepCandidates.length === 0) continue;
     const step = plan.steps.find((candidate) => candidate.stepId === stepId)!;
     const resolution = resolveStepModel(known, step);
     const referenceFamily = referenceFamilyByStepId.get(stepId)!;
+    recordedByStepId.set(
+      stepId,
+      resolution.kind === "exact" || resolution.kind === "resolved"
+        ? resolution.model.id
+        : (step.currentModel ?? referenceFamily),
+    );
     for (const { id, family } of [
       ...(resolution.kind === "exact" || resolution.kind === "resolved"
         ? [resolution.model]
@@ -4840,9 +4847,13 @@ function assertNeutralJudges(
   }
   // The login's default, when a rule keeps it from judging some comparison.
   let passedOver: string | undefined;
+  const failed: {
+    stepId: string;
+    candidate: ModelCatalogEntry;
+    options: Parameters<typeof pickJudges>[1];
+  }[] = [];
   for (const { options, stepId, candidate } of pairs.values()) {
-    const { candidateFamily, referenceFamily, sameVendor, judgeModel } =
-      options;
+    const { judgeModel } = options;
     try {
       const judge = pickJudges(judgeCatalog, options)[0];
       if (judgeModel !== undefined && judge !== judgeModel.id) {
@@ -4858,22 +4869,44 @@ function assertNeutralJudges(
         });
       }
       if (!(error instanceof NoNeutralJudgeError)) throw error;
-      throw new ProtocolError({
-        exitCode: 2,
-        code: "no_neutral_judge",
-        message:
-          sameVendor === undefined
-            ? `No judge is available: the candidates come from ${candidateFamily} and the recorded model from ${referenceFamily}, and the built-in judge must come from another vendor, but the catalog has no priced model from one.`
-            : `No judge is available for ${sameVendor.candidateModel} against the recorded model ${sameVendor.referenceModel}: a judge from the same vendor is never one of the two models compared, and the login offers no other priced model.`,
-        remedy: neutralJudgeRemedy(
-          judgeRoute,
-          [candidateFamily, referenceFamily],
-          [],
-          wouldJudge !== undefined &&
-            hasJudge(judgeCatalog, wouldJudge(stepId, candidate)),
-        ),
-      });
+      failed.push({ stepId, candidate, options });
     }
+  }
+  if (failed.length > 0) {
+    const [{ stepId, candidate, options }] = failed as [
+      (typeof failed)[number],
+    ];
+    const { candidateFamily, referenceFamily, sameVendor } = options;
+    const familyOf = (id: string) =>
+      plan.steps.find((step) => step.stepId === id)!.family;
+    const family = familyOf(stepId);
+    const others = [
+      ...new Set(failed.map((item) => familyOf(item.stepId))),
+    ].filter((name) => name !== family);
+    throw new ProtocolError({
+      exitCode: 2,
+      code: "no_neutral_judge",
+      message: `${
+        sameVendor === undefined
+          ? `No judge is available for ${family} (recorded on ${recordedByStepId.get(stepId)}): the candidates come from ${candidateFamily} and the recorded model from ${referenceFamily}, and the built-in judge must come from another vendor, but the catalog has no priced model from one.`
+          : `No judge is available for ${sameVendor.candidateModel} against the recorded model ${sameVendor.referenceModel} in ${family}: a judge from the same vendor is never one of the two models compared, and the login offers no other priced model.`
+      }${others.length === 0 ? "" : ` The same holds for ${others.join(", ")}.`}`,
+      // A login is offered only when its vendor records no family of this run.
+      remedy: neutralJudgeRemedy(
+        judgeRoute,
+        [
+          candidateFamily,
+          ...new Set(
+            [...recordedByStepId.keys()].map((id) =>
+              referenceFamilyByStepId.get(id)!,
+            ),
+          ),
+        ],
+        [],
+        wouldJudge !== undefined &&
+          hasJudge(judgeCatalog, wouldJudge(stepId, candidate)),
+      ),
+    });
   }
   return passedOver;
 }

@@ -1213,16 +1213,82 @@ describe("built CLI through plan routes", () => {
         ).toEqual([
           "Candidates openai/large-1 were left out: the judge runs through codex-login (openai), and it must come from another vendor than the candidate. To keep them, judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, allow a judge from the same vendor (--allow-same-vendor-judge), or grade with your own evaluator (--evaluator).",
         ]);
+        // The family at fault is named, and the Claude Code login is not
+        // offered: enricher is recorded on anthropic, so it would stop too.
         expect(lastStderrEvent(result)).toEqual({
           code: "no_neutral_judge",
           message:
-            "No judge is available: the candidates come from acme and the recorded model from openai, and the built-in judge must come from another vendor, but the catalog has no priced model from one.",
+            "No judge is available for router (recorded on openai/large-1): the candidates come from acme and the recorded model from openai, and the built-in judge must come from another vendor, but the catalog has no priced model from one.",
           remedy:
-            "Judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, judge through your Claude Code login (--judge claude-code), allow a judge from the same vendor (--allow-same-vendor-judge), or grade with your own evaluator (--evaluator).",
+            "Judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, allow a judge from the same vendor (--allow-same-vendor-judge), or grade with your own evaluator (--evaluator).",
         });
         expect(chatModels(stub.upstream)).toEqual([]);
         expect(await codexExecs(root, `mixed-${command}`)).toEqual([]);
       }
+    } finally {
+      await stub.close();
+    }
+  }, 180_000);
+
+  it("names the family at fault under --judge claude-code and never offers the Codex login, which would stop the run too", async () => {
+    const { root, repo } = await lookupTableFixtureCopy("claude-mixed-store");
+    const modelsPath = join(repo, "src", "lib", "models.ts");
+    await writeFile(
+      modelsPath,
+      (await readFile(modelsPath, "utf8"))
+        .replace('router: "acme/large-1"', 'router: "openai/large-1"')
+        .replace('enricher: "acme/large-1"', 'enricher: "anthropic/max-1"'),
+    );
+    await execFileAsync("git", ["-C", repo, "commit", "-qam", "Mixed vendors"]);
+    const dir = await lookupTableCases(root, ["router", "enrich-summary"]);
+    const casesPath = join(dir, "lookup-table-app.jsonl");
+    await writeFile(
+      casesPath,
+      (await readFile(casesPath, "utf8"))
+        .split("\n")
+        .map((line) =>
+          line.startsWith('{"name":"router"')
+            ? line.replace('"model":"acme/large-1"', '"model":"openai/large-1"')
+            : line.replace(
+                '"model":"acme/large-1"',
+                '"model":"anthropic/max-1"',
+              ),
+        )
+        .join("\n"),
+    );
+    const stub = await startRenamedCatalogStub({
+      "acme/large-1": "openai/large-1",
+      "acme/max-1": "anthropic/max-1",
+    });
+    try {
+      const result = await runCli(
+        [
+          "estimate",
+          "--traces",
+          dir,
+          "--base-url",
+          `http://127.0.0.1:${stub.port}/v1`,
+          "--api-key-env",
+          apiKeyEnv,
+          "--judge",
+          "claude-code",
+          ...priceListArgs(await writePlanPrices(root)),
+          "--output",
+          "json",
+          "--repo",
+          repo,
+        ],
+        { env: planEnv(root, "claude-mixed") },
+      );
+      expect(result.code, result.stderr).toBe(2);
+      expect(lastStderrEvent(result)).toEqual({
+        code: "no_neutral_judge",
+        message:
+          "No judge is available for enrich-summary (recorded on anthropic/max-1): the candidates come from acme and the recorded model from anthropic, and the built-in judge must come from another vendor, but the catalog has no priced model from one.",
+        remedy:
+          "Judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, allow a judge from the same vendor (--allow-same-vendor-judge), or grade with your own evaluator (--evaluator).",
+      });
+      expect(chatModels(stub.upstream)).toEqual([]);
     } finally {
       await stub.close();
     }
