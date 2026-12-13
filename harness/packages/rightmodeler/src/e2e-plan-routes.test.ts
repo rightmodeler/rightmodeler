@@ -558,7 +558,7 @@ describe("built CLI through plan routes", () => {
         "anthropic/claude-haiku-4.5 shortlist zeta/judge-1": 35,
         "anthropic/claude-haiku-4.5 holdout zeta/judge-1": 35,
         "acme/small-1 shortlist zeta/judge-1": 35,
-        "acme/small-1 holdout anthropic/claude-opus-5": 35,
+        "acme/small-1 holdout anthropic/claude-opus-5.5": 35,
       });
     } finally {
       await stub.close();
