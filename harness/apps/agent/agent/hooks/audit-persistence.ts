@@ -2,21 +2,17 @@ import { defineHook } from "eve/hooks";
 
 import { persistAgentRecord } from "../lib/persistence.js";
 
-const skippedAuditEvents = new Set([
-  "action.partial",
-  "message.appended",
-  "reasoning.appended",
-]);
-
+// A wildcard handler never receives the streaming progress records, so every
+// event it sees is a recorded fact.
 export default defineHook({
   events: {
     async "*"(event, ctx) {
-      if (skippedAuditEvents.has(event.type)) return;
-      await persistAgentRecord("audit", event.meta.id, {
+      const eventId = `${ctx.session.id}:${ctx.position.line}:${ctx.position.index}`;
+      await persistAgentRecord("audit", eventId, {
         schemaVersion: 1,
         kind: "agent_audit_event",
-        eventId: event.meta.id,
-        emittedAt: event.meta.at,
+        eventId,
+        emittedAt: ctx.now.toISOString(),
         sessionId: ctx.session.id,
         agent: ctx.agent,
         channel: ctx.channel,

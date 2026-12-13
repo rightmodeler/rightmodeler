@@ -6,7 +6,7 @@ The offline build, discovery, and eval path requires no GitHub App or model cred
 
 ## Model
 
-The agent routes through the Vercel AI Gateway, so a production launch needs `AI_GATEWAY_API_KEY`, or `VERCEL_OIDC_TOKEN` from a linked Vercel project. Without one the first model call fails with a credentials error. The model id in `agent/agent.ts` is a swappable default, not a requirement: change it with `eve set --model <gateway-model-id>` from this directory, or edit the `model` field directly. Eval runs use a deterministic fixture model and need no credential.
+The agent routes through the Vercel AI Gateway, so a production launch needs `AI_GATEWAY_API_KEY`, or `VERCEL_OIDC_TOKEN` from a linked Vercel project. Without one the first model call fails with a credentials error. The model id in `agent/agent.ts` is a swappable default, not a requirement: change it with `eve set model <gateway-model-id>` from this directory, or edit the `model` field directly. Eval runs use a deterministic fixture model and need no credential.
 
 ## Runtime configuration
 

@@ -19,7 +19,7 @@ export default defineAgent({
     sessionTimeoutMs: 60 * 60 * 1_000,
   },
   compaction: {
-    thresholdPercent: 0.75,
+    threshold: 0.75,
   },
   build: {
     externalDependencies: ["@rightmodeler/cli"],

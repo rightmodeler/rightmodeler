@@ -4,32 +4,27 @@ import { persistAgentRecord } from "../lib/persistence.js";
 
 export default defineHook({
   events: {
-    async "step.completed"(event, ctx) {
-      const usage = event.data.usage;
-      if (usage?.costUsd === undefined) return;
-      await persistAgentRecord("spend", event.meta.id, {
+    async "usage.recorded"(event, ctx) {
+      const { usage } = event.data;
+      const turnId = event.scope?.turnId ?? ctx.turn?.id;
+      if (usage.costUsd === undefined || turnId === undefined) return;
+      // A position never changes, so it keys the record across retried steps.
+      const eventId = `${ctx.session.id}:${ctx.position.line}:${ctx.position.index}`;
+      await persistAgentRecord("spend", eventId, {
         schemaVersion: 1,
         kind: "agent_spend",
-        eventId: event.meta.id,
-        emittedAt: event.meta.at,
+        eventId,
+        emittedAt: ctx.now.toISOString(),
         sessionId: ctx.session.id,
-        turnId: event.data.turnId,
+        turnId,
         agent: ctx.agent.name,
         channel: ctx.channel.kind ?? null,
         costUsd: usage.costUsd,
         usage: {
-          ...(usage.inputTokens === undefined
-            ? {}
-            : { inputTokens: usage.inputTokens }),
-          ...(usage.outputTokens === undefined
-            ? {}
-            : { outputTokens: usage.outputTokens }),
-          ...(usage.cacheReadTokens === undefined
-            ? {}
-            : { cacheReadTokens: usage.cacheReadTokens }),
-          ...(usage.cacheWriteTokens === undefined
-            ? {}
-            : { cacheWriteTokens: usage.cacheWriteTokens }),
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          cacheReadTokens: usage.cacheReadTokens,
+          cacheWriteTokens: usage.cacheWriteTokens,
         },
       });
     },
