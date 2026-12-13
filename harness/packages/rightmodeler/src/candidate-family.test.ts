@@ -1,7 +1,12 @@
+import { minimumTrialsForFloor } from "@rightmodeler/kernel";
 import type { ModelCatalogEntry } from "@rightmodeler/replay";
 import { describe, expect, it } from "vitest";
 
-import { dropJudgeVendorCandidates, replayCandidates } from "./pipeline.js";
+import {
+  cutForHoldout,
+  dropJudgeVendorCandidates,
+  replayCandidates,
+} from "./pipeline.js";
 import { Reporter } from "./protocol.js";
 
 // Candidate selection at the level of a family, against the real functions with
@@ -171,6 +176,7 @@ function judgeContext(
       },
     }),
     routes: { candidates: "api", judge },
+    release: { effective: { qualityFloor: 0.85 } },
     ...(sameVendorJudge === undefined ? {} : { sameVendorJudge }),
   } as unknown as Context;
   return { context, warnings };
@@ -227,4 +233,71 @@ describe("candidates with the judge on a login", () => {
     ]);
     expect(warnings.map(({ code }) => code)).toEqual(["same_vendor_judge"]);
   });
+});
+
+describe("candidates a family's held-out cases can carry (exhaustive)", () => {
+  // The largest number of candidates whose corrected bound the held-out cases
+  // can clear at the 0.85 floor when every one of them passes.
+  const supported: Record<number, number> = {
+    21: 1,
+    22: 1,
+    28: 1,
+    29: 2,
+    32: 2,
+    33: 3,
+    40: 3,
+  };
+
+  it("matches the kernel's minimum held-out cases at 0.85", () => {
+    expect(
+      [1, 2, 3].map((count) => minimumTrialsForFloor(0.85, count)),
+    ).toEqual([22, 29, 33]);
+  });
+
+  for (const [holdoutCases, most] of Object.entries(supported)) {
+    it(`${holdoutCases} held-out cases`, () => {
+      for (const size of [1, 2, 3]) {
+        const catalog = judgeVendorCatalog("beta", 0, 0).slice(0, size + 1);
+        const routerPlan = plan([{ family: "router", needs: "text" }], {
+          familyPlans: [
+            {
+              familyId: "router",
+              evidenceQuestionId: "question-router",
+              cases: 2 * Number(holdoutCases),
+              holdoutCases: Number(holdoutCases),
+              minimumHoldoutCases: 22,
+              stepIds: ["step-1"],
+            },
+          ],
+        });
+        const { context, warnings } = judgeContext("api");
+        const listed = candidateIds(
+          replayCandidates(routerPlan, catalog, undefined, window).shortlists,
+        )[0]!;
+        expect(listed).toHaveLength(size);
+        const kept = Math.min(size, most);
+        expect(
+          candidateIds(
+            cutForHoldout(
+              context,
+              routerPlan,
+              replayCandidates(routerPlan, catalog, undefined, window)
+                .shortlists,
+            ),
+          ),
+          `${size} shortlisted`,
+        ).toEqual([listed.slice(0, kept)]);
+        expect(warnings, `${size} shortlisted`).toEqual(
+          kept === size
+            ? []
+            : [
+                {
+                  code: "shortlist_cut_for_holdout",
+                  message: `Family router: its ${holdoutCases} held-out cases can clear the 0.85 quality floor for at most ${kept} ${kept === 1 ? "candidate" : "candidates"}, so ${listed.slice(kept).join(", ")} ${size - kept === 1 ? "is" : "are"} left out. Add cases, or name at most ${kept} ${kept === 1 ? "model" : "models"} with --candidate.`,
+                },
+              ],
+        );
+      }
+    });
+  }
 });

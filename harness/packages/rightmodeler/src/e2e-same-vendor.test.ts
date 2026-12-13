@@ -202,11 +202,12 @@ describe("built CLI with a judge from the same vendor", () => {
       casesPath,
       (await readFile(casesPath, "utf8"))
         .split("\n")
-        // Sixty cases a family keep the run short.
+        // Seventy cases a family keep the run short, and their held-out
+        // half carries enrich-summary's three candidates.
         .filter((line) => {
           const name = line.slice(0, 30);
           kept.set(name, (kept.get(name) ?? 0) + 1);
-          return line === "" || kept.get(name)! <= 60;
+          return line === "" || kept.get(name)! <= 70;
         })
         .map((line) =>
           line.replace(

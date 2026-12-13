@@ -76,7 +76,7 @@ A candidate is recommended only when the statistical lower bound of its agreemen
 | 3                | 33             |
 | 6                | 40             |
 
-The default shortlist tries up to 3 candidates. Because about half of the cases are held out, write at least twice the number in the table for each family, and more for a family where you expect a candidate to miss now and then: each failed held-out case raises the number needed.
+The default shortlist tries up to 3 candidates. Because about half of the cases are held out, write at least twice the number in the table for each family, and more for a family where you expect a candidate to miss now and then: each failed held-out case raises the number needed. When the held-out half is too small for every shortlisted model, the run keeps only as many as it can support and warns `shortlist_cut_for_holdout`.
 
 ## Tool and JSON cases
 

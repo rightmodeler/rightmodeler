@@ -680,7 +680,15 @@ describe("candidate selection", { timeout: 120_000 }, () => {
       includeNewer: true,
     });
     warnings.splice(0);
-    const estimated = await estimate({ includeNewer: true });
+    // At the 0.85 floor the family's held-out cases carry three candidates;
+    // at 0.82 they carry all five this test lists.
+    const policyDirectory = await mkdtemp(
+      join(tmpdir(), "rightmodeler-candidates-policy-"),
+    );
+    temporaryDirectories.push(policyDirectory);
+    const policyFilePath = join(policyDirectory, "policy.json");
+    await writeFile(policyFilePath, JSON.stringify({ qualityFloor: 0.82 }));
+    const estimated = await estimate({ includeNewer: true, policyFilePath });
 
     expect(estimated.shortlist.map(({ candidateIds }) => candidateIds)).toEqual(
       [

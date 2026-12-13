@@ -1254,7 +1254,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     context,
     plan,
     known,
-    selection.shortlists,
+    cutForHoldout(context, plan, selection.shortlists),
     judgeCatalog,
   );
   await reportShortlistAbstentions(context, plan, candidates);
@@ -4446,6 +4446,55 @@ export function dropJudgeVendorCandidates(
   return warnSameVendorJudge(context, plan, known, kept);
 }
 
+// The held-out lower bound is corrected for every candidate a family tries, so
+// a family keeps only as many as its held-out cases could carry if every one
+// passed, the first in rank order. An approved run replays what was approved.
+export function cutForHoldout(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  candidates: StepShortlist[],
+): StepShortlist[] {
+  if (context.approvedRunSpecDigest !== undefined) return candidates;
+  const floor = context.release.effective.qualityFloor;
+  const keptByStepId = new Map<string, ReadonlySet<string>>();
+  for (const { familyId, holdoutCases } of plan.familyPlans) {
+    const stepIds = new Set(
+      plan.steps
+        .filter(({ family }) => family === familyId)
+        .map(({ stepId }) => stepId),
+    );
+    const ids = [
+      ...new Set(
+        candidates
+          .filter(({ stepId }) => stepIds.has(stepId))
+          .flatMap((assignment) => assignment.candidates.map(({ id }) => id)),
+      ),
+    ];
+    let most = ids.length;
+    while (most > 1 && minimumTrialsForFloor(floor, most) > holdoutCases) {
+      most -= 1;
+    }
+    if (most === ids.length) continue;
+    const leftOut = ids.slice(most);
+    context.reporter.warning(
+      "shortlist_cut_for_holdout",
+      `Family ${familyId}: its ${holdoutCases} held-out cases can clear the ${floor} quality floor for at most ${most} ${most === 1 ? "candidate" : "candidates"}, so ${leftOut.join(", ")} ${leftOut.length === 1 ? "is" : "are"} left out. Add cases, or name at most ${most} ${most === 1 ? "model" : "models"} with --candidate.`,
+    );
+    for (const stepId of stepIds) {
+      keptByStepId.set(stepId, new Set(ids.slice(0, most)));
+    }
+  }
+  return candidates.map((assignment) => {
+    const kept = keptByStepId.get(assignment.stepId);
+    return kept === undefined
+      ? assignment
+      : {
+          ...assignment,
+          candidates: assignment.candidates.filter(({ id }) => kept.has(id)),
+        };
+  });
+}
+
 // Names what a judge from the same vendor will grade, in estimate and at run
 // time.
 function warnSameVendorJudge(
@@ -4952,7 +5001,7 @@ async function executeReplay(
     context,
     plan,
     known,
-    selection.shortlists,
+    cutForHoldout(context, plan, selection.shortlists),
     judgeCatalog,
   );
   await reportShortlistAbstentions(context, plan, candidates);

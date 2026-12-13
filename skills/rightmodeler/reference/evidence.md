@@ -206,7 +206,9 @@ clears them, the family's `decisionDisplay` is `recommend (report only)`, its
 `candidate_price_unknown` when the candidate's price is unknown or no call site of the family
 has a known recorded price. A candidate at the same list price is not report only. Only the
 cheapest shortlist passer goes on to the held-out half, and its held-out lower bound is adjusted
-for every candidate replayed in the family, so more candidates need more held-out cases.
+for every candidate replayed in the family, so more candidates need more held-out cases. When the
+held-out half is too small for every shortlisted model, the run keeps only as many as it can
+support, first in rank order, and warns `shortlist_cut_for_holdout` before any spend.
 
 ## Judge selection and execution
 
