@@ -1,7 +1,7 @@
 import {
   blendedPrice,
   canonicalModelName,
-  withoutFastTiers,
+  withoutServiceTiers,
   type Assessment,
   type ModelCatalogEntry,
   type Substitution,
@@ -149,7 +149,7 @@ export function pickJudges(
     throw new Error("Candidate and reference model families must be known");
   }
 
-  const usable = withoutFastTiers(catalog).filter((model) => {
+  const usable = withoutServiceTiers(catalog).filter((model) => {
     if (model.id.includes(":")) return false;
     if (!model.id.includes("/") && model.family === model.id) return false;
 
@@ -237,7 +237,7 @@ function excludedBecause(
   const model = usable.find((entry) => entry.id === id);
   if (model === undefined) {
     return catalog.some((entry) => entry.id === id)
-      ? "the built-in judge cannot use it (it has no price, does not answer in text, names no vendor, or is a faster tier of a listed model)."
+      ? "the built-in judge cannot use it (it has no price, does not answer in text, names no vendor, or is a service tier of a listed model)."
       : "it is not in the judge route's list.";
   }
   const { sameVendor } = options;

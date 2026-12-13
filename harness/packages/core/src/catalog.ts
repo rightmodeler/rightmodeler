@@ -41,13 +41,27 @@ export function costsMoreThanRecorded(
   return candidate > recorded;
 }
 
-export function withoutFastTiers(
+// A gateway lists a service tier of a model under the model's id plus one of
+// these suffixes, and answers it as that model at another speed or price.
+const SERVICE_TIER_SUFFIX =
+  /(?:-fast|[-:]batch|-highspeed|-ultraspeed|-ultrafast)$/u;
+
+// The base model's id when this id is a service tier of a listed model.
+export function serviceTierBase(
+  id: string,
+  ids: ReadonlySet<string>,
+): string | undefined {
+  const base = id.replace(SERVICE_TIER_SUFFIX, "");
+  return base !== id && ids.has(base) ? base : undefined;
+}
+
+// Drops every service tier whose base model is listed too; a tier listed on
+// its own is a model like any other.
+export function withoutServiceTiers(
   catalog: readonly ModelCatalogEntry[],
 ): ModelCatalogEntry[] {
   const ids = new Set(catalog.map(({ id }) => id));
-  return catalog.filter(
-    ({ id }) => !id.endsWith("-fast") || !ids.has(id.slice(0, -"-fast".length)),
-  );
+  return catalog.filter(({ id }) => serviceTierBase(id, ids) === undefined);
 }
 
 export function catalogFamily(modelId: string): string {

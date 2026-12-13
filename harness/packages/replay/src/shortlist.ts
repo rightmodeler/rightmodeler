@@ -3,7 +3,8 @@ import {
   canonicalModelName,
   catalogFamily,
   compareText,
-  withoutFastTiers,
+  serviceTierBase,
+  withoutServiceTiers,
 } from "@rightmodeler/core";
 import type { ModelCatalogEntry } from "./provider.js";
 import type { CorpusSplit } from "@rightmodeler/kernel";
@@ -136,8 +137,9 @@ export function shortlist(
     options.allow === undefined ? undefined : new Set(options.allow);
   const deny = new Set(options.deny ?? []);
   const window = named === undefined ? options.releasedWithin : undefined;
-  const rankable = withoutBatchTiers(withoutFastTiers(catalog));
+  const rankable = withoutServiceTiers(catalog);
   const rankableIds = new Set(rankable.map(({ id }) => id));
+  const catalogIds = new Set(catalog.map(({ id }) => id));
 
   return stepRecords.map((step) => {
     if (
@@ -321,7 +323,7 @@ export function shortlist(
       const price = blendedPrice(model);
       if (model.id === current.id) return "it is the current model";
       if (!rankableIds.has(model.id)) {
-        const base = model.id.replace(/(?:-fast|[-:]batch)$/u, "");
+        const base = serviceTierBase(model.id, catalogIds)!;
         return `it is a service tier of ${base}; name ${base} instead`;
       }
       if ((allow !== undefined && !allow.has(model.id)) || deny.has(model.id)) {
@@ -374,7 +376,7 @@ export function shortlist(
 export function releaseDateCount(
   catalog: readonly ModelCatalogEntry[],
 ): number | undefined {
-  const priced = withoutBatchTiers(withoutFastTiers(catalog)).filter(
+  const priced = withoutServiceTiers(catalog).filter(
     ({ pricing }) => pricing !== null,
   );
   if (priced.length === 0) return undefined;
@@ -383,16 +385,6 @@ export function releaseDateCount(
       .map(({ releasedAt }) => releasedAt ?? 0)
       .filter((releasedAt) => releasedAt > 0),
   ).size;
-}
-
-function withoutBatchTiers(
-  catalog: readonly ModelCatalogEntry[],
-): ModelCatalogEntry[] {
-  const ids = new Set(catalog.map(({ id }) => id));
-  return catalog.filter(
-    ({ id }) =>
-      !/[-:]batch$/u.test(id) || !ids.has(id.slice(0, -"-batch".length)),
-  );
 }
 
 // Rounds rank a model behind every model that costs no more and is no older.

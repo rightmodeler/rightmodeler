@@ -214,10 +214,10 @@ Candidate and reference families must both be known. Exclude a judge catalog ent
 family is missing, `unknown`, the candidate family, or the reference family; when its id has no
 `/` and its family is the id itself, because a bare id names no vendor; when its declared
 type is not `language`; when declared output modalities omit text; when it has no pricing; or
-when its id is `<id>-fast` and `<id>` is also in the catalog, because a gateway answers that
-faster service tier as the base model (the shortlist skips such an id as a candidate too, and
-also a batch tier, `<id>-batch` or `<id>:batch`, whose `<id>` is listed). An id
-ending in `-fast` with no base model listed is ranked like any other. Never borrow either
+when its id is a service tier of a listed model, `<id>` plus `-fast`, `-batch`, `:batch`,
+`-highspeed`, `-ultraspeed` or `-ultrafast`, because a gateway answers that tier as the base
+model at another speed or price (the shortlist skips such an id as a candidate too). An id with
+one of these suffixes and no base model listed is ranked like any other. Never borrow either
 evaluated family. The built-in judge is checked before replay calls any model, also when it
 stands in for an unreachable external evaluator: a candidate or recorded model whose bare id
 names no vendor stops the run with exit 2 `judge_family_unknown`, and no eligible third-vendor
