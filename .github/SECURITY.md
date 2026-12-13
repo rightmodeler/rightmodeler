@@ -4,7 +4,8 @@
 
 Do not open a public issue for a security report.
 
-Email **rightmodeler@gmail.com** with:
+Report it privately through GitHub: open the repository's **Security** tab and choose
+**Report a vulnerability**. Only you and the maintainers can see the report. Include:
 
 - What the issue is and where it lives (file, script, or endpoint)
 - Steps to reproduce, or a proof of concept
@@ -22,6 +23,12 @@ The rightmodeler CLI is published as versioned releases on npm. Fixes land on `m
 go out in the next release, so the latest release published on npm and `main` are the
 only supported versions. The skill installs from this repository; re-install it to pick up
 changes.
+
+Everyone should be on 0.8.1 or later. Versions 0.1.0 to 0.8.0 have a provider key exposure
+in Docker sandbox confirmation (`--modeb-config` with the Docker backend): while a
+confirmation run lasted, a machine on the same network that reached the listener's port
+could send requests that were forwarded to the provider with your key. 0.8.1 fixed it; the
+release notes for v0.8.1 say who should consider rotating a key.
 
 ## Scope
 
