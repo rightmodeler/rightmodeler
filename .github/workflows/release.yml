@@ -53,6 +53,11 @@ jobs:
             exit 1
           fi
 
+      - name: Refuse a known advisory in the shipped code
+        # Checks the packages bundled into cli.js, and npm audit on the packed tarball installed
+        # into an empty folder, which is what a user sees.
+        run: node scripts/audit-shipped.mjs --packed
+
       - name: Publish to npm via trusted publishing
         working-directory: harness/packages/rightmodeler
         run: npm publish ./dist/publish --access public
