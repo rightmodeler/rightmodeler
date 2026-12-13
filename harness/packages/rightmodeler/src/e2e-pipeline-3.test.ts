@@ -1799,6 +1799,59 @@ describe("built CLI pipeline", () => {
       source.replace('model: "large-1",', 'model: "acme/lite-1",'),
     );
   });
+
+  it("refuses a provider call whose model is not written as the catalog lists it", async () => {
+    const { dryRun, written } = await applyRouterCall('openai("large-1")', [
+      'import { generateText } from "ai";',
+      'import { openai } from "@ai-sdk/openai";',
+    ]);
+
+    expect(dryRun.code, dryRun.stdout).toBe(1);
+    expect(written).toBeUndefined();
+    expect(JSON.parse(dryRun.stdout)).toEqual({
+      status: "refused",
+      reasons: [
+        {
+          code: "model_id_not_catalog_form",
+          message:
+            "The call at src/router.ts:5 writes its model as large-1, and the provider catalog lists that model as acme/large-1. rightmodeler cannot tell which form this call accepts, so it does not edit it. Replay through the provider this call uses, or change the model there yourself.",
+          detail: {
+            path: "src/router.ts",
+            line: 5,
+            model: "large-1",
+            catalogModelId: "acme/large-1",
+          },
+        },
+      ],
+    });
+  });
+
+  it("refuses a lookup key that the catalog resolves to one of its models", async () => {
+    const { dryRun, written } = await applyRouterCall('modelFor("large-1")', [
+      'import { gateway, generateText } from "ai";',
+      'const MODELS: Record<string, string> = { "large-1": "acme/large-1" };',
+      "function modelFor(key: string) { return gateway(MODELS[key]!); }",
+    ]);
+
+    expect(dryRun.code, dryRun.stdout).toBe(1);
+    expect(written).toBeUndefined();
+    expect(JSON.parse(dryRun.stdout)).toEqual({
+      status: "refused",
+      reasons: [
+        {
+          code: "model_id_not_catalog_form",
+          message:
+            "The call at src/router.ts:6 writes its model as large-1, and the provider catalog lists that model as acme/large-1. rightmodeler cannot tell which form this call accepts, so it does not edit it. Replay through the provider this call uses, or change the model there yourself.",
+          detail: {
+            path: "src/router.ts",
+            line: 6,
+            model: "large-1",
+            catalogModelId: "acme/large-1",
+          },
+        },
+      ],
+    });
+  });
 });
 
 // Runs init on a one-file app whose router call writes its model as `model`, then

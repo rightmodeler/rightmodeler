@@ -495,7 +495,11 @@ Apply exit codes are command-specific: 0 means the dry run is clean or changes w
 applied, 1 means a machine gate refused the change, 2 means the store has no completed
 run, and 10 or greater means a runtime failure. A refusal with `candidate_costs_more` means
 every recommended family is report only; with `candidate_price_unknown`, the stored evidence
-lacks a list price it needs, and the remedy is to run `init` again. Report either and stop. On
+lacks a list price it needs, and the remedy is to run `init` again. Report either and stop. A
+refusal with `model_id_not_catalog_form` means the call passes its model to a function, as in
+`openai("gpt-4o-mini")`, in another form than the catalog's id (`openai/gpt-4o-mini`), so
+rightmodeler does not edit it: relay the message, which names both forms, and stop; never edit
+the call yourself to get past the gate. On
 exit 2, read the JSON error on stderr,
 such as `stage_not_completed`, and handle it as in section 7. If the dry run exits 0,
 run the same command without `--dry-run` to open the draft pull request and request

@@ -46818,18 +46818,22 @@ function topLevelModelSpans(content, callStart, callEndOffset) {
 function valueAfter(content, start, allowWrapper) {
   let index = start;
   while (/\s/.test(content[index] ?? "")) index += 1;
-  if (allowWrapper) {
-    const wrapper = /^[A-Za-z_$][\w$]*\s*\(\s*/.exec(content.slice(index));
-    if (wrapper !== null) index += wrapper[0].length;
-  }
+  const wrapper = allowWrapper ? /^[A-Za-z_$][\w$]*\s*\(\s*/.exec(content.slice(index)) : null;
+  if (wrapper !== null) index += wrapper[0].length;
+  const wrapped = wrapper === null ? {} : { wrapped: true };
   const quote = content[index];
   if (quote === '"' || quote === "'") {
     const end = content.indexOf(quote, index + 1);
     if (end === -1) return null;
-    return { start: index + 1, end, value: content.slice(index + 1, end) };
+    return {
+      start: index + 1,
+      end,
+      value: content.slice(index + 1, end),
+      ...wrapped
+    };
   }
   const value = /^[A-Za-z0-9][A-Za-z0-9._:/-]*/.exec(content.slice(index))?.[0];
-  return value === void 0 ? null : { start: index, end: index + value.length, value };
+  return value === void 0 ? null : { start: index, end: index + value.length, value, ...wrapped };
 }
 function valueSpansForKeys(content, keyPattern, allowWrapper) {
   const masked = scanSource(content).keyMask;
@@ -46986,6 +46990,9 @@ function locateReplacement(content, candidate, request) {
     ({ value }) => value === request.fromModel && (candidate.modelId === void 0 && request.stepRecord.currentModel === null || value === candidate.modelId && value === request.stepRecord.currentModel)
   );
   if (direct.length === 1) {
+    if (direct[0].wrapped === true && request.catalogModelId !== void 0) {
+      return "model_id_not_catalog_form";
+    }
     return { ...direct[0], from: request.fromModel, to: request.toModel };
   }
   if (direct.length > 1) return null;
@@ -47094,6 +47101,16 @@ function buildSwapDiff({
       const replacement = locateReplacement(before, candidate, swap);
       if (replacement === "model_outside_call") {
         failure3 = { path, reason: replacement, line: candidate.line };
+        break;
+      }
+      if (replacement === "model_id_not_catalog_form") {
+        failure3 = {
+          path,
+          reason: replacement,
+          line: candidate.line,
+          model: swap.fromModel,
+          catalogModelId: swap.catalogModelId
+        };
         break;
       }
       if (replacement === null) {
@@ -48416,6 +48433,17 @@ async function applySwaps({
         code: failure3.reason,
         message: `The model for ${failure3.path}:${failure3.line} is set outside the call (a lookup table, a helper or a variable), so rightmodeler cannot edit it. Change the model identifier where it is defined.`,
         detail: { path: failure3.path, line: failure3.line }
+      });
+    } else if (failure3.reason === "model_id_not_catalog_form") {
+      reasons.push({
+        code: failure3.reason,
+        message: `The call at ${failure3.path}:${failure3.line} writes its model as ${failure3.model}, and the provider catalog lists that model as ${failure3.catalogModelId}. rightmodeler cannot tell which form this call accepts, so it does not edit it. Replay through the provider this call uses, or change the model there yourself.`,
+        detail: {
+          path: failure3.path,
+          line: failure3.line,
+          model: failure3.model,
+          catalogModelId: failure3.catalogModelId
+        }
       });
     } else if (failure3.reason === "shared_call_site") {
       reasons.push({
@@ -54504,6 +54532,11 @@ async function prepareApply(context2) {
       ({ stepId, currentModelSource }) => currentModelSource === "traces" ? [stepId] : []
     )
   );
+  const catalogModelIds = new Map(
+    replay.candidates.flatMap(
+      ({ stepId, resolvedCurrentModelId, currentModelSource }) => resolvedCurrentModelId === void 0 || currentModelSource === "traces" ? [] : [[stepId, resolvedCurrentModelId]]
+    )
+  );
   const verdicts = families.map((family) => {
     const familyRecords = plan.steps.filter(({ family: familyId }) => familyId === family.familyId).map(({ stepId }) => records.find((record2) => record2.stepId === stepId)).filter((record2) => record2 !== void 0);
     const candidate = family.selection.status === "selected" ? family.selection.selectedCandidateId : void 0;
@@ -54512,7 +54545,8 @@ async function prepareApply(context2) {
       fromModel: stepRecord.currentModel,
       toModel: candidate,
       ...stepRecord.callerKeyOf === void 0 ? {} : { callerSite: callerSite(stepRecord.callerKeyOf) },
-      ...tracedStepIds.has(stepRecord.stepId) ? { currentModelFromTraces: true } : {}
+      ...tracedStepIds.has(stepRecord.stepId) ? { currentModelFromTraces: true } : {},
+      ...catalogModelIds.has(stepRecord.stepId) ? { catalogModelId: catalogModelIds.get(stepRecord.stepId) } : {}
     }));
     const radius = radii.find(({ familyId }) => familyId === family.familyId);
     if (radius === void 0) {
