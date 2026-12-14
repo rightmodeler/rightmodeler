@@ -417,11 +417,18 @@ function cheaperAndNewerFirst(
   while (remaining.length > 0) {
     const later: ModelCatalogEntry[] = [];
     let latest = -Infinity;
+    let latestPrice: number | null = null;
     for (const candidate of remaining) {
       const releasedAt = candidate.releasedAt ?? 0;
-      if (releasedAt > latest) {
+      // A model at the same price and date as the last one kept is no worse
+      // than it, so it stays beside it.
+      if (
+        releasedAt > latest ||
+        (releasedAt === latest && blendedPrice(candidate) === latestPrice)
+      ) {
         ranked.push(candidate);
         latest = releasedAt;
+        latestPrice = blendedPrice(candidate);
       } else {
         later.push(candidate);
       }
