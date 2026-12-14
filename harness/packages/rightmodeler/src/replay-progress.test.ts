@@ -28,29 +28,31 @@ interface Progress {
 }
 
 describe("replay progress", () => {
-  it("emits progress events on the timer in jsonl, and none in a run shorter than the interval", async () => {
+  // Existing tests that pin whole jsonl streams show that a run shorter than the
+  // 30-second default sends none.
+  it("emits progress events on the timer in jsonl, inside the replay stage", async () => {
     const { root, repo } = await lookupTableFixtureCopy("replay-progress");
     const traces = await lookupTableCases(root, ["router"]);
     const stub = await startStub();
     const lines: string[] = [];
-    const options = (progressIntervalMs?: number): PipelineOptions => ({
+    const options: PipelineOptions = {
       repo,
       traces,
       baseUrl: `http://127.0.0.1:${stub.port}/v1`,
       apiKeyEnv,
-      ...(progressIntervalMs === undefined ? {} : { progressIntervalMs }),
+      progressIntervalMs: 50,
       reporter: new Reporter("jsonl", {
         stdout: (text) => lines.push(...text.trim().split("\n")),
         stderr: () => undefined,
       }),
-    });
+    };
     const progress = () =>
       lines
         .map((line) => JSON.parse(line) as { event: string })
         .filter((value): value is Progress => value.event === "progress");
     process.env[apiKeyEnv] = secret;
     try {
-      await runPipeline({ ...options(1), through: "report" });
+      await runPipeline({ ...options, through: "report" });
       const events = progress();
       expect(events.length).toBeGreaterThan(0);
       for (const event of events) {
@@ -76,21 +78,16 @@ describe("replay progress", () => {
         events.some(({ judgeCalls }) => judgeCalls.done > 0) ||
           last.cells.done < last.cells.total,
       ).toBe(true);
-
-      lines.length = 0;
-      const { root: again, repo: second } = await lookupTableFixtureCopy(
-        "replay-progress-default",
-      );
-      await runPipeline({
-        ...options(),
-        repo: second,
-        traces: await lookupTableCases(again, ["router"]),
-        through: "report",
+      const indexOf = (line: string) => lines.indexOf(line);
+      const started = indexOf('{"event":"stage_started","stage":"replay"}');
+      const completed = indexOf('{"event":"stage_completed","stage":"replay"}');
+      expect(started).toBeGreaterThanOrEqual(0);
+      lines.forEach((line, index) => {
+        if (line.includes('"event":"progress"')) {
+          expect(index).toBeGreaterThan(started);
+          expect(index).toBeLessThan(completed);
+        }
       });
-      expect(progress()).toEqual([]);
-      expect(
-        lines.some((line) => line.includes('"event":"stage_completed"')),
-      ).toBe(true);
     } finally {
       delete process.env[apiKeyEnv];
       await stub.close();
