@@ -1195,6 +1195,25 @@ export async function runPipeline(
       context.reporter.event({ event: "stage_completed", stage });
       await markDetachedRunProgress(context, options.existingRunId, stage);
     }
+    // --judge-model is in no stage digest: with the replay stage current it
+    // judges nothing, but it is still checked and the run says so.
+    if (
+      context.judgeModel !== undefined &&
+      !executedStages.includes("replay") &&
+      stagesThrough(options.through).includes("replay") &&
+      routesReady(context)
+    ) {
+      const routes = replayRoutes(context);
+      await chooseJudgeModel(
+        context,
+        routes.judge,
+        await routeCatalog(() => routes.judge.callable()),
+      );
+      context.reporter.warning(
+        "judge_model_unused",
+        `${executedStages.length === 0 ? "Every stage is current" : "The replay stage is current"}, so ${context.judgeChoice!.id}, chosen with --judge-model, judges nothing in this run; it judges answers graded from now on.`,
+      );
+    }
     await completeRun(context.store, context.projectId, run.runId);
   } catch (error) {
     await failRun(context.store, context.projectId, run.runId);

@@ -2330,6 +2330,61 @@ describe("built CLI through plan routes", () => {
       }
     }
 
+    it("checks --judge-model on a store with nothing left to judge, and says it applies to new grades only", async () => {
+      const { root, repo } = await fixtureCopy("judge-model-current");
+      const stub = await startStub();
+      const args = (extra: readonly string[]) => [
+        "init",
+        "--traces",
+        tracesPath,
+        "--base-url",
+        `http://127.0.0.1:${stub.port}/v1`,
+        "--api-key-env",
+        apiKeyEnv,
+        "--policy",
+        join(root, "policy.json"),
+        ...extra,
+        "--output",
+        "json",
+        "--repo",
+        repo,
+      ];
+      try {
+        await writeFile(
+          join(root, "policy.json"),
+          await readFile(await writePolicy(root, 1), "utf8"),
+        );
+        const first = await runCli(args([]), {
+          env: planEnv(root, "judge-model-current"),
+        });
+        expect([0, 1], first.stderr).toContain(first.code);
+        const calls = chatModels(stub).length;
+
+        const unlisted = await runCli(args(["--judge-model", "nope/model-9"]), {
+          env: planEnv(root, "judge-model-current"),
+        });
+        expect(unlisted.code).toBe(2);
+        expect(lastStderrEvent(unlisted)).toMatchObject({
+          code: "invalid_option",
+        });
+
+        const current = await runCli(args(["--judge-model", "yotta/judge-2"]), {
+          env: planEnv(root, "judge-model-current"),
+        });
+        expect([0, 1], current.stderr).toContain(current.code);
+        expect(
+          (JSON.parse(current.stdout) as { executedStages: string[] })
+            .executedStages,
+        ).toEqual([]);
+        expect(warningMessages(current.stderr, "judge_model_unused")).toEqual([
+          "Every stage is current, so yotta/judge-2, chosen with --judge-model, judges nothing in this run; it judges answers graded from now on.",
+        ]);
+        expect(chatModels(stub)).toHaveLength(calls);
+      } finally {
+        await stub.close();
+      }
+    }, 180_000);
+
     it("refuses a model name that matches more than one listed id", async () => {
       const { result, chats } = await apiRun(
         "api-ambiguous-judge",
