@@ -896,6 +896,75 @@ describe("applySwaps", () => {
     expect(githubWrites(harness.stub)).toEqual([]);
   });
 
+  it("names every recorded model in the From cell when the call sites differ", async () => {
+    const harness = await createHarness();
+    const streamPath = "src/summarize-stream.ts";
+    await writeFile(
+      join(harness.repoDir, streamPath),
+      (await readFile(join(harness.repoDir, streamPath), "utf8")).replace(
+        "acme/large-1",
+        "acme/max-1",
+      ),
+    );
+    await git(harness.repoDir, [
+      "-c",
+      "user.name=Fixture Author",
+      "-c",
+      "user.email=fixture@example.com",
+      "commit",
+      "-am",
+      "chore: move the stream to max",
+    ]);
+    const revision = await git(harness.repoDir, ["rev-parse", "HEAD"]);
+    await control(harness.stub, "/__test/seed", {
+      ...repository,
+      defaultBranch: "main",
+      sha: revision,
+      tree: {
+        src: Object.fromEntries(
+          await Promise.all(
+            [sourcePath, streamPath].map(async (path) => [
+              path.slice("src/".length),
+              await readFile(join(harness.repoDir, path), "utf8"),
+            ]),
+          ),
+        ),
+      },
+    });
+    const steps = scan(harness.repoDir, createMatcherRegistry(), "project")
+      .filter(({ callSite }) =>
+        [sourcePath, streamPath].includes(callSite.path),
+      )
+      .map((step) => ({ ...step, family: harness.stepRecord.family }));
+    const single = applyVerdict(harness, { revision });
+    const both: ApplyVerdict = {
+      ...single,
+      swaps: steps.map((stepRecord) => ({
+        stepRecord,
+        fromModel: stepRecord.currentModel!,
+        toModel: "acme/small-1",
+      })),
+      listPrices: {
+        ...single.listPrices,
+        callSites: steps.map(({ stepId }) => ({ stepId, recorded: 0.000_001 })),
+      },
+    };
+
+    const one = await runApply(harness, [single], true);
+    const two = await runApply(harness, [both], true);
+
+    if (one.status !== "dry_run" || two.status !== "dry_run") {
+      throw new Error(`expected dry runs, got ${JSON.stringify([one, two])}`);
+    }
+    const fromCell = (body: string) =>
+      body
+        .split("\n")
+        .find((line) => line.startsWith(`| ${harness.stepRecord.family} |`))!
+        .split(" | ")[5];
+    expect(fromCell(one.body)).toBe("`acme/large-1`");
+    expect(fromCell(two.body)).toBe("`acme/large-1` (1), `acme/max-1` (1)");
+  });
+
   it("opens the cheaper families of a mixed run and lists the report-only ones", async () => {
     const harness = await createHarness();
     const cheaper = applyVerdict(harness);

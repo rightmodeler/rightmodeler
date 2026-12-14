@@ -410,13 +410,26 @@ function evidenceRow({
       `${invalidCaseIds} invalid case ID${invalidCaseIds === 1 ? "" : "s"} omitted`,
     );
   }
+  // Call sites of one family can record different models: name each, with its count.
+  const fromCounts = new Map<string, number>();
+  for (const { fromModel } of swaps) {
+    fromCounts.set(fromModel, (fromCounts.get(fromModel) ?? 0) + 1);
+  }
+  const from = [...fromCounts]
+    .sort(([left], [right]) => compareText(left, right))
+    .map(([model, count]) =>
+      fromCounts.size === 1
+        ? `\`${escapeCell(model)}\``
+        : `\`${escapeCell(model)}\` (${count})`,
+    )
+    .join(", ");
   return {
     family: escapeCell(verdict.familyId),
     decision: verdict.decision,
     evaluatorKinds: escapeCell(evaluators),
     cascade: cascadeStatus,
     worstCaseBound: percent(verdict.worstCaseBound),
-    from: `\`${escapeCell(swaps[0]!.fromModel)}\``,
+    from,
     to: `\`${escapeCell(swaps[0]!.toModel)}\``,
     incumbentCostPerCase: formatUsdPerCase(receipts.incumbentCostPerCaseUsd),
     winnerCostPerCase: formatUsdPerCase(receipts.winnerCostPerCaseUsd),
