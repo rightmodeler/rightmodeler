@@ -4824,7 +4824,7 @@ function reportFamiliesNotReplayed(
     if (abstainReason?.reason !== "holdout_below_floor_minimum") continue;
     context.reporter.warning(
       "family_holdout_below_minimum",
-      `Family ${familyId}: ${abstainReason.observed} held-out cases of the ${abstainReason.required} needed (about ${2 * abstainReason.required} traced cases in all); nothing is replayed for it. Add traced cases for this family.`,
+      `Family ${familyId}: ${abstainReason.observed} held-out ${abstainReason.observed === 1 ? "case" : "cases"} of the ${abstainReason.required} needed (about ${2 * abstainReason.required} traced cases in all); nothing is replayed for it. Add traced cases for this family.`,
     );
   }
   if (plan.namedCandidates.length > 0) return;
@@ -8113,7 +8113,7 @@ export function notReplayedAction(
     return undefined;
   }
   if (reason.reason === "holdout_below_floor_minimum") {
-    return `Add traced cases: ${reason.observed} held-out cases of the ${reason.required} needed (about ${2 * reason.required} traced cases in all).`;
+    return `Add traced cases: ${reason.observed} held-out ${reason.observed === 1 ? "case" : "cases"} of the ${reason.required} needed (about ${2 * reason.required} traced cases in all).`;
   }
   if (reason.reason === "no_capable_candidates") {
     return "No catalog model serves every call site: see the shortlist warnings, or name a capable model with --candidate <id>.";

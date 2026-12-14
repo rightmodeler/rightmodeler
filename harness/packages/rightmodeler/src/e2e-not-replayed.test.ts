@@ -88,7 +88,7 @@ describe("families skipped before any replay", () => {
       const noCheaper =
         "Family router: no catalog model costs less than the recorded model acme/lite-1, so nothing is replayed for it; pass --include-newer to try newer models at any price, or name models with --candidate <id>.";
       const tooFew =
-        /^Family enrich-summary: (\d+) held-out cases of the 22 needed \(about 44 traced cases in all\); nothing is replayed for it\. Add traced cases for this family\.$/u;
+        /^Family enrich-summary: (\d+) held-out cases? of the 22 needed \(about 44 traced cases in all\); nothing is replayed for it\. Add traced cases for this family\.$/u;
       for (const command of ["estimate", "init"]) {
         const result = await cli(command);
         expect(result.code, result.stderr).toBe(command === "init" ? 1 : 0);
@@ -117,7 +117,7 @@ describe("families skipped before any replay", () => {
       expect(report).toContain("\n- replay sample size (router): 0\n");
       expect(report).toContain("\n- replay sample size (enrich-summary): 0\n");
       expect(report).toMatch(
-        /^\| enrich-summary \| not-replayed \| Add traced cases: \d+ held-out cases of the 22 needed \(about 44 traced cases in all\)\. \|  \|$/mu,
+        /^\| enrich-summary \| not-replayed \| Add traced cases: \d+ held-out cases? of the 22 needed \(about 44 traced cases in all\)\. \|  \|$/mu,
       );
       expect(report).toContain(
         "\n| router | not-replayed | No candidate was shortlisted: see the shortlist warnings, or name models with --candidate <id>. |  |\n",

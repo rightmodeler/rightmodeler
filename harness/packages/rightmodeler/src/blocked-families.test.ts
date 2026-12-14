@@ -197,6 +197,11 @@ describe("blocked families", () => {
         "Add traced cases: 20 held-out cases of the 22 needed (about 44 traced cases in all).",
       ],
       [
+        notRun("holdout_below_floor_minimum", 1, 22),
+        [],
+        "Add traced cases: 1 held-out case of the 22 needed (about 44 traced cases in all).",
+      ],
+      [
         notRun("no_capable_candidates", 0, 1),
         none,
         "No catalog model serves every call site: see the shortlist warnings, or name a capable model with --candidate <id>.",
