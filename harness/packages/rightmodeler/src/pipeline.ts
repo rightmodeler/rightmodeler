@@ -9234,11 +9234,6 @@ export async function readStatus(options: {
       stderr: () => undefined,
     }),
   });
-  const stepCounts: Record<string, number> = {};
-  for (const key of await context.store.list(stepsPrefix(context.projectId))) {
-    const record = stepRecordSchema.parse(await readJson(context.store, key));
-    stepCounts[record.status] = (stepCounts[record.status] ?? 0) + 1;
-  }
   const ledger = await readPipelineLedger(context);
   const factCounts: Record<string, number> = {
     Execution: ledger.executions.length,
@@ -9259,7 +9254,6 @@ export async function readStatus(options: {
   }
   runs.sort((left, right) => compareText(right.startedAt, left.startedAt));
   return {
-    stepsByStatus: stepCounts,
     factCounts,
     droppedFacts: ledger.droppedRows,
     spend: spendSummary(ledger.spendEvents),
