@@ -4924,8 +4924,9 @@ async function reportShortlistAbstentions(
   }
 }
 
-// A family with no traced case tied to one call site is neither replayed nor priced, so
-// an estimate of nothing would read as a clean result. Name what the scan read instead.
+// When no family has a call site to replay on, the estimate prices nothing and would read
+// as a clean result. Name what the scan read for each family whose cases tie to no one call
+// site. With any family bound, familyShortlists shows the others with no candidate.
 async function reportUnboundFamilies(
   context: PipelineContext,
   plan: z.infer<typeof replayPlanSchema>,
@@ -4935,7 +4936,12 @@ async function reportUnboundFamilies(
       abstainReason?.reason === "unmatched_call_site_binding" ||
       abstainReason?.reason === "ambiguous_call_site_binding",
   );
-  if (unbound.length === 0) return;
+  if (
+    unbound.length === 0 ||
+    plan.familyPlans.some(({ stepIds }) => stepIds.length > 0)
+  ) {
+    return;
+  }
   const sites = (await loadReconcile(context)).records.filter(
     ({ callerKeyOf }) => callerKeyOf === undefined,
   );
@@ -5377,7 +5383,6 @@ async function executeReplay(
     selection.judgeVendorShortlists,
   );
   await reportShortlistAbstentions(context, plan, candidates);
-  await reportUnboundFamilies(context, plan);
   assertPricedCandidates(routes.candidates.label, candidates);
   reportCandidateSelection(
     context,

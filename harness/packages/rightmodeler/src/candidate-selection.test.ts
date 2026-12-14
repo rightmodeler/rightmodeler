@@ -106,9 +106,7 @@ async function project(
             code: string;
             message: string;
           };
-          // The demo app's support family ties to no one call site whatever the
-          // selection; unbound-family.test.ts covers that warning.
-          if (value.event === "warning" && value.code !== "unbound_family") {
+          if (value.event === "warning") {
             warnings.push({ code: value.code, message: value.message });
           }
         }
