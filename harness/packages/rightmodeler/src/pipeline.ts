@@ -741,7 +741,11 @@ interface PipelineCache {
     readonly candidates: RouteHandle;
     readonly judge: RouteHandle;
   };
-  modelList?: Promise<{ catalogIds?: string; unread?: string }>;
+  modelList?: Promise<{
+    catalogIds?: string;
+    modelIds?: string[];
+    unread?: string;
+  }>;
   modelListWarned?: boolean;
 }
 
@@ -1188,10 +1192,8 @@ export async function runPipeline(
 
       context.reporter.event({ event: "stage_started", stage });
       const outputKey = await executeStage(stage, context, digest, run.runId);
-      const catalogIds =
-        stage === "replay"
-          ? (await context.cache.modelList)?.catalogIds
-          : undefined;
+      const listed =
+        stage === "replay" ? await context.cache.modelList : undefined;
       await writeCheckpoint(context.store, context.projectId, stage, {
         inputDigest: digest,
         outputKey,
@@ -1199,7 +1201,12 @@ export async function runPipeline(
         ...(stage === "ingest" && context.traces !== undefined
           ? { traceSource: context.traces }
           : {}),
-        ...(catalogIds === undefined ? {} : { catalogIds }),
+        ...(listed?.catalogIds === undefined
+          ? {}
+          : { catalogIds: listed.catalogIds }),
+        ...(listed?.modelIds === undefined
+          ? {}
+          : { modelIds: listed.modelIds }),
       });
       executedStages.push(stage);
       context.reporter.event({ event: "stage_completed", stage });
@@ -2820,18 +2827,32 @@ async function inputDigest(
 function listedModelIds(
   context: PipelineContext,
   state: SetupState,
-): Promise<{ catalogIds?: string; unread?: string }> {
+): Promise<{ catalogIds?: string; modelIds?: string[]; unread?: string }> {
   context.cache.modelList ??= (async () => {
+    const stored = state.stages.replay;
     try {
-      return {
-        catalogIds: modelIdsDigest(
-          await replayRoutes(context).candidates.known(),
-        ),
-      };
+      const modelIds = sortedModelIds(
+        await replayRoutes(context).candidates.known(),
+      );
+      if (stored?.modelIds !== undefined) {
+        const before = new Set(stored.modelIds);
+        const added = modelIds.filter((id) => !before.has(id));
+        if (added.length > 0) {
+          context.reporter.warning(
+            "models_listed_since_last_run",
+            `${added.length} ${added.length === 1 ? "model was" : "models were"} listed since the last replay: ${added.join(", ")}. Replay runs again for the ones that qualify as candidates and reuses every earlier result; --max-cost-usd caps what it spends, and estimate shows that spend first.`,
+          );
+        }
+      }
+      return { catalogIds: digest(modelIds), modelIds };
     } catch (error) {
-      const catalogIds = state.stages.replay?.catalogIds;
       return {
-        ...(catalogIds === undefined ? {} : { catalogIds }),
+        ...(stored?.catalogIds === undefined
+          ? {}
+          : { catalogIds: stored.catalogIds }),
+        ...(stored?.modelIds === undefined
+          ? {}
+          : { modelIds: stored.modelIds }),
         unread: error instanceof Error ? error.message : String(error),
       };
     }
@@ -2839,8 +2860,12 @@ function listedModelIds(
   return context.cache.modelList;
 }
 
+function sortedModelIds(models: readonly { readonly id: string }[]) {
+  return [...new Set(models.map(({ id }) => id))].sort();
+}
+
 export function modelIdsDigest(models: readonly { readonly id: string }[]) {
-  return digest([...new Set(models.map(({ id }) => id))].sort());
+  return digest(sortedModelIds(models));
 }
 
 async function requiredInputDigest(

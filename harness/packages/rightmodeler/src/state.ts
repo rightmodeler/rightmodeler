@@ -18,6 +18,8 @@ const checkpointSchema = z.strictObject({
   // The digest of the candidate model ids the replay was planned against, kept so a rerun
   // that cannot read the model list still matches the stored replay.
   catalogIds: z.string().min(1).optional(),
+  // The ids themselves, so the next run can name the models listed since.
+  modelIds: z.array(z.string().min(1)).optional(),
 });
 
 const setupStateSchema = z.strictObject({

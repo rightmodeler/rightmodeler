@@ -224,6 +224,11 @@ describe("init on the same store, with the same commit, traces and options", () 
     ]);
     expect(run.listReads).toBe(1);
     expect(
+      warningMessages(run.result.stderr, "models_listed_since_last_run"),
+    ).toEqual([
+      "1 model was listed since the last replay: acme/lite-1. Replay runs again for the ones that qualify as candidates and reuses every earlier result; --max-cost-usd caps what it spends, and estimate shows that spend first.",
+    ]);
+    expect(
       new Set(run.candidateCalls.map(({ model }) => model as string)),
     ).toEqual(new Set(["acme/lite-1"]));
     expect(run.candidateCalls).toHaveLength(70);
@@ -241,6 +246,9 @@ describe("init on the same store, with the same commit, traces and options", () 
 
     // The list is unchanged now, so the next run calls no model.
     const again = await rerun(repo, ["yotta/judge-2"]);
+    expect(
+      warningMessages(again.result.stderr, "models_listed_since_last_run"),
+    ).toEqual([]);
     expect(again.executedStages).toEqual([]);
     expect(again.candidateCalls.length + again.judgeCalls.length).toBe(0);
   });
@@ -251,6 +259,9 @@ describe("init on the same store, with the same commit, traces and options", () 
     expect(run.exitCode).toBe(base.exitCode);
     expect(run.executedStages).toEqual([]);
     expect(run.listReads).toBe(1);
+    expect(
+      warningMessages(run.result.stderr, "models_listed_since_last_run"),
+    ).toEqual([]);
     expect(run.candidateCalls.length + run.judgeCalls.length).toBe(0);
     expect(run.verdicts).toEqual(base.verdicts);
   });
@@ -261,6 +272,11 @@ describe("init on the same store, with the same commit, traces and options", () 
     const run = await rerun(repo, ["acme/lite-1"]);
     expect([0, 1], run.result.stderr).toContain(run.exitCode);
     expect(run.listReads).toBe(1);
+    expect(
+      warningMessages(run.result.stderr, "models_listed_since_last_run"),
+    ).toEqual([
+      "1 model was listed since the last replay: yotta/judge-2. Replay runs again for the ones that qualify as candidates and reuses every earlier result; --max-cost-usd caps what it spends, and estimate shows that spend first.",
+    ]);
     expect(run.candidateCalls.length + run.judgeCalls.length).toBe(0);
     expect(run.verdicts).toEqual(base.verdicts);
   });
@@ -316,6 +332,9 @@ describe("a store whose replay was stored without model ids, as by 0.8.1", () =>
     ).toHaveLength(1);
 
     const first = await rerun(repo, baseOmitted);
+    expect(
+      warningMessages(first.result.stderr, "models_listed_since_last_run"),
+    ).toEqual([]);
     expect(first.executedStages).toEqual([
       "replay",
       "aggregate",
