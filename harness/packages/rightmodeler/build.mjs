@@ -20,6 +20,9 @@ const bundleRoot = resolve(packageRoot, "dist-bundle");
 // so the bundle is assembled here and then moved into place file by file via atomic rename.
 const stagingRoot = resolve(packageRoot, "dist-bundle.staging");
 const publishRoot = resolve(packageRoot, "dist/publish");
+// Outside dist/publish and dist-bundle, so it is neither published nor committed.
+// scripts/audit-shipped.mjs reads it to list the third-party packages inside cli.js.
+const metafilePath = resolve(packageRoot, "dist/bundle-meta.json");
 // Canonical paths, so a symlink or junction install, or a cwd whose letter case differs
 // from the disk's, still matches the driver esbuild loads.
 const replayDriver = realpathSync.native(
@@ -64,7 +67,7 @@ const manifest = JSON.parse(
 await rm(stagingRoot, { recursive: true, force: true });
 await mkdir(stagingRoot, { recursive: true });
 
-await build({
+const { metafile } = await build({
   entryPoints: [resolve(packageRoot, "src/cli.ts")],
   outfile: resolve(stagingRoot, "cli.js"),
   bundle: true,
@@ -85,12 +88,16 @@ await build({
   },
   legalComments: "none",
   sourcemap: false,
+  metafile: true,
 });
 if (!replacedRuntimeResolver) {
   throw new Error(
     `Expected to replace the replay runtime resolver in ${replayDriver}`,
   );
 }
+
+await mkdir(dirname(metafilePath), { recursive: true });
+await writeFile(metafilePath, JSON.stringify(metafile));
 
 await chmod(resolve(stagingRoot, "cli.js"), 0o755);
 await mkdir(resolve(stagingRoot, "proxy"), { recursive: true });
