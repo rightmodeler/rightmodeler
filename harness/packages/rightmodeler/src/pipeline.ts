@@ -92,6 +92,7 @@ import {
   ProviderConfigurationError,
   recordedAnswerText,
   releaseDateCount,
+  replayCorrelationKey,
   replayModeA,
   storedReplayWork,
   replayPreferences,
@@ -1312,6 +1313,85 @@ export async function runPipeline(
 const LOGIN_JUDGE_CALLS_PER_MINUTE = 12;
 const LONG_RUN_MINUTES = 30;
 
+// Per family whose shortlist cells are all stored and graded, the held-out winner the
+// replay picks from them, as executeReplay picks it, or null when it picks none. Such a
+// family's held-out half runs that winner alone, so the estimate prices no other.
+async function storedHoldoutWinners(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  candidates: readonly StepShortlist[],
+  stored: Awaited<ReturnType<typeof storedReplayWork>>,
+): Promise<Map<string, string | null>> {
+  const done = (stepId: string, caseId: string, candidateId: string) => {
+    const step = plan.steps.find((entry) => entry.stepId === stepId);
+    if (step === undefined) return false;
+    const key = replayCorrelationKey(
+      step.evidenceQuestionId,
+      caseId,
+      candidateId,
+    );
+    return stored.executed.has(key) && !stored.ungraded.has(key);
+  };
+  const settled = Object.keys(plan.sampleSizes).filter((family) => {
+    const cells = plan.cases
+      .filter(
+        ({ corpusSplit, family: caseFamily }) =>
+          corpusSplit === "shortlist" && caseFamily === family,
+      )
+      .flatMap((replayCase) =>
+        (
+          candidates.find(({ stepId }) => stepId === replayCase.stepId)
+            ?.candidates ?? []
+        ).map(({ id }) => ({ replayCase, id })),
+      );
+    return (
+      cells.length > 0 &&
+      cells.every(({ replayCase, id }) =>
+        done(replayCase.stepId, replayCase.caseId, id),
+      )
+    );
+  });
+  if (settled.length === 0) return new Map();
+  const verdicts = aggregate(
+    await materializeAggregationFacts(
+      context.release.gate,
+      await readPipelineLedger(context),
+      plan,
+      candidates,
+      {
+        evaluatorKind: "judge",
+        gateMetric: "replacement-quality",
+        assessmentAbsences: [],
+      },
+      await loadReferenceCeilings(context, plan),
+    ),
+    aggregateOptions(context.release.gate),
+  ).filter(({ corpusSplit }) => corpusSplit === "shortlist");
+  return new Map(
+    settled.map((family) => {
+      const familyVerdicts = verdicts.filter(
+        (verdict) => verdict.familyId === family,
+      );
+      const selection =
+        selectionEvidenceGap(
+          familyVerdicts,
+          familyCandidates(plan, candidates, family),
+        ) !== undefined
+          ? noShortlistSelection()
+          : selectWinner(
+              verdictsByCandidate(familyVerdicts),
+              context.release.gate,
+            );
+      return [
+        family,
+        selection.status === "confirmation_required"
+          ? selection.confirmedCandidateId
+          : null,
+      ];
+    }),
+  );
+}
+
 export async function estimateReplay(options: PipelineOptions): Promise<
   ReplayCostEstimate & {
     readonly judges?: readonly {
@@ -1433,12 +1513,20 @@ export async function estimateReplay(options: PipelineOptions): Promise<
           judges.set(key, selected);
           return selected;
         };
+  const stored = await storedReplayWork(context.store, context.projectId);
+  const holdoutWinners =
+    context.evaluator === undefined
+      ? await storedHoldoutWinners(context, plan, candidates, stored)
+      : undefined;
   const estimate = estimateReplayCost({
     steps: plan.steps,
     cases: plan.cases,
     candidates,
     judge,
-    stored: await storedReplayWork(context.store, context.projectId),
+    stored,
+    ...(holdoutWinners === undefined || holdoutWinners.size === 0
+      ? {}
+      : { holdoutWinners }),
     ...(context.release.reasoningOutputTokens === undefined
       ? {}
       : { reasoningOutputTokens: context.release.reasoningOutputTokens }),

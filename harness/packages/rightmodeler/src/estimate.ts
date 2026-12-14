@@ -127,6 +127,9 @@ export function estimateReplayCost(input: {
   readonly stored?: StoredReplayWork;
   // Reasoning room above each case's output limit, as replay sends it.
   readonly reasoningOutputTokens?: number;
+  // Per family whose stored shortlist results already choose the held-out winner,
+  // that winner, or null when none is chosen: replay runs no other held-out cell.
+  readonly holdoutWinners?: ReadonlyMap<string, string | null>;
 }): ReplayCostEstimate {
   const stepsById = new Map(input.steps.map((step) => [step.stepId, step]));
   const candidatesByStep = new Map(
@@ -234,7 +237,13 @@ export function estimateReplayCost(input: {
           .filter(({ stepId }) => familyStepIds.has(stepId))
           .flatMap(({ candidates }) => candidates.map(({ id }) => id)),
       ),
-    ].sort(compareText);
+    ]
+      .filter(
+        (id) =>
+          input.holdoutWinners?.has(family) !== true ||
+          input.holdoutWinners.get(family) === id,
+      )
+      .sort(compareText);
     let maximumFamily:
       | {
           readonly cost: number;
@@ -344,7 +353,7 @@ export function estimateReplayCost(input: {
     holdoutCases: input.cases.filter(
       ({ corpusSplit }) => corpusSplit === "holdout",
     ).length,
-    basis: `Worst-case candidate reservation from corpus token bounds and current provider catalog pricing; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell, the most there can be: an answer identical to the accepted one is not sent to the judge.${preferenceCalls === 0 ? "" : PREFERENCE_BASIS}${reused === 0 ? "" : REUSED_BASIS}`,
+    basis: `Worst-case candidate reservation from corpus token bounds and current provider catalog pricing; holdout uses the most expensive possible family winner${(input.holdoutWinners?.size ?? 0) === 0 ? "" : ", except where the stored shortlist results already choose it"}. Judge calls are priced at two calls per replayed cell, the most there can be: an answer identical to the accepted one is not sent to the judge.${preferenceCalls === 0 ? "" : PREFERENCE_BASIS}${reused === 0 ? "" : REUSED_BASIS}`,
     exclusions: [
       "External evaluator charges, which are not present in the provider catalog.",
     ],

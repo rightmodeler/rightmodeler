@@ -1,6 +1,6 @@
 import "./test-utils/hermetic-home.js";
 
-import { cp } from "node:fs/promises";
+import { cp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 
@@ -369,6 +369,27 @@ describe("estimate on a finished store", () => {
     const run = await rerun(repo, ["yotta/judge-2"]);
     expect(projected.candidateExecutions).toBe(run.candidateCalls.length);
     expect(projected.judgeCalls).toBe(run.judgeCalls.length);
+  });
+
+  it("counts no held-out call once the stored shortlist results have chosen the winner", async () => {
+    // A store replayed from scratch on two candidates: only the winner's held-out half
+    // was run, and the stored shortlist results choose that same winner again, so
+    // nothing is left to call.
+    const repo = await copyBase("estimate-two");
+    await rm(join(repo, ".rightmodeler"), { recursive: true, force: true });
+    const first = await rerun(repo, ["yotta/judge-2"]);
+    expect([0, 1], first.result.stderr).toContain(first.exitCode);
+    expect(await replayedCandidates(repo)).toEqual([
+      "acme/lite-1",
+      "acme/small-1",
+    ]);
+    expect(await estimate(repo, ["yotta/judge-2"])).toMatchObject({
+      candidateExecutions: 0,
+      judgeCalls: 0,
+      projectedCostUsd: 0,
+    });
+    const run = await rerun(repo, ["yotta/judge-2"]);
+    expect(run.candidateCalls.length + run.judgeCalls.length).toBe(0);
   });
 });
 
