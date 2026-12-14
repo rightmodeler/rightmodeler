@@ -787,6 +787,8 @@ interface PipelineContext {
   existingRunId?: string;
   approvedRunSpecDigest?: string;
   codeGraphPath?: string;
+  // init --plan: stages are planned, nothing runs.
+  planOnly: boolean;
   reporter: Reporter;
   cache: PipelineCache;
 }
@@ -977,7 +979,7 @@ export type ModeBConfig = z.infer<typeof modeBConfigSchema>;
 export async function planPipeline(
   options: PipelineOptions,
 ): Promise<Pick<PipelineResult, "stages" | "familyPlans" | "policy">> {
-  const context = createContext(options);
+  const context = createContext({ ...options, plan: true });
   return planStages(context, options);
 }
 
@@ -1177,13 +1179,7 @@ export async function runPipeline(
       const state = await readSetupState(context.store, context.projectId);
       const digest = await requiredInputDigest(stage, context, state);
       const checkpoint = state.stages[stage];
-      // A replay of newly listed models keeps the digest the next run computes, so the
-      // stages after it see an unchanged input and must run on its new output anyway.
-      const afterNewModels =
-        context.cache.settledReplayDigest !== undefined &&
-        executedStages.includes("replay");
       if (
-        !afterNewModels &&
         checkpoint?.inputDigest === digest &&
         (await checkpointOutputExists(context, stage, checkpoint))
       ) {
@@ -2401,6 +2397,7 @@ function createContext(options: PipelineOptions): PipelineContext {
     ...(options.codeGraphPath === undefined
       ? {}
       : { codeGraphPath: resolve(options.codeGraphPath) }),
+    planOnly: options.plan === true,
     reporter: options.reporter,
     cache: { setupArtifacts: new Map() },
   };
@@ -2791,8 +2788,21 @@ async function inputDigest(
         return settled;
       }
       const added = await newlySelectedCandidates(context, state, listed.known);
-      if (added.length === 0) return settled;
+      // Replay runs anyway when anything else changed; then nothing is said about new
+      // models, and the selection is stored with the new replay.
+      if (added.length === 0 || settled !== state.stages.replay?.inputDigest) {
+        return settled;
+      }
       const ids = [...new Set(added.map((pair) => pair.split(" ")[1]!))];
+      // A plan shows replay stale without starting the judge or saying it runs.
+      if (context.planOnly) {
+        return digest({
+          stage,
+          upstream: upstream.inputDigest,
+          ...extra,
+          newCandidates: added,
+        });
+      }
       if (!(await judgeRouteReady(context, ids))) return settled;
       context.cache.settledReplayDigest = settled;
       if (context.cache.newModelsWarned !== true) {
@@ -2806,6 +2816,10 @@ async function inputDigest(
     }
   }
   if (stage === "aggregate") {
+    // A replay of newly listed models keeps its digest, so aggregate follows the
+    // selection it was planned with; a replay stored without one (0.8.1) adds nothing.
+    const selection = state.stages.replay?.selectedCandidates;
+    if (selection !== undefined) extra.replaySelection = digest(selection);
     extra.gatePolicyVersion = context.release.gate.gatePolicyVersion;
     extra.qualityFloor = context.release.gate.qualityFloor;
     extra.availabilityFloor = context.release.gate.availabilityFloor;
@@ -2868,13 +2882,27 @@ async function newlySelectedCandidates(
   known: readonly ModelCatalogEntry[],
 ): Promise<string[]> {
   const plan = await loadReplayPlan(context);
+  // Candidates of a login judge's own vendor are left out by replay before they are
+  // stored, so they are never new; the vendor is known without starting the login.
+  const judgeKind = context.routes?.judge;
+  const judgeVendor =
+    judgeKind === undefined ||
+    judgeKind === "api" ||
+    context.sameVendorJudge !== undefined
+      ? undefined
+      : planRouteVendors[judgeKind];
   const selected = selectionPairs(
     replayCandidates(
       plan,
       known,
       undefined,
       candidateReleaseWindow(context, plan, known),
-    ).shortlists,
+    ).shortlists.map((assignment) => ({
+      ...assignment,
+      candidates: assignment.candidates.filter(
+        ({ family }) => family !== judgeVendor,
+      ),
+    })),
   );
   context.cache.replaySelection = selected;
   const checkpoint = state.stages.replay;

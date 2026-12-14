@@ -284,6 +284,60 @@ describe("init on the same store, with the same commit, traces and options", () 
   });
 });
 
+describe("a newly listed model across commands and runs", () => {
+  it("a replay command that tried the new model leaves aggregate to the next run, which then runs it", async () => {
+    const repo = await copyBase("replay-then-init");
+    const stub = await startStub(["yotta/judge-2"]);
+    try {
+      const replay = await runCli(["replay", ...initArgs(repo).slice(1)], env);
+      expect(replay.code, replay.stderr).toBe(0);
+      expect(
+        (JSON.parse(replay.stdout) as { executedStages: string[] })
+          .executedStages,
+      ).toEqual(["replay"]);
+    } finally {
+      await stub.close();
+    }
+    const run = await rerun(repo, ["yotta/judge-2"]);
+    expect(run.executedStages).toEqual(["aggregate", "confirm", "report"]);
+    expect(run.candidateCalls.length + run.judgeCalls.length).toBe(0);
+    const again = await rerun(repo, ["yotta/judge-2"]);
+    expect(again.executedStages).toEqual([]);
+  });
+
+  it("says nothing about new models when replay runs for another input, and init --plan names none", async () => {
+    const repo = await copyBase("other-input");
+    const stub = await startStub(["yotta/judge-2"]);
+    try {
+      const plan = await runCli(
+        ["init", "--plan", ...initArgs(repo).slice(1)],
+        env,
+      );
+      expect(plan.code, plan.stderr).toBe(0);
+      expect(
+        warningMessages(plan.stderr, "models_listed_since_last_run"),
+      ).toEqual([]);
+      expect(
+        (
+          JSON.parse(plan.stdout) as {
+            stages: Array<{ stage: string; state: string }>;
+          }
+        ).stages.find(({ stage }) => stage === "replay")?.state,
+      ).toBe("stale");
+      const named = await runCli(
+        [...initArgs(repo), "--candidate", "acme/lite-1"],
+        env,
+      );
+      expect([0, 1], named.stderr).toContain(named.code);
+      expect(
+        warningMessages(named.stderr, "models_listed_since_last_run"),
+      ).toEqual([]);
+    } finally {
+      await stub.close();
+    }
+  });
+});
+
 describe("estimate on a finished store", () => {
   async function estimate(repo: string, omitCatalogModels: string[]) {
     const stub = await startStub(omitCatalogModels);
@@ -320,7 +374,7 @@ describe("estimate on a finished store", () => {
 
 describe("a store whose replay was stored without its selection, as by 0.8.1", () => {
   // 0.8.1 computes the same replay digest and stores no selection, so a copy of the base
-  // store without the field is the store 0.8.1 leaves.
+  // store without the field, its aggregate settled once, is the store 0.8.1 leaves.
   async function storeOf081(label: string): Promise<string> {
     const repo = await copyBase(label);
     const store = new FsStore(join(repo, ".rightmodeler"));
@@ -329,6 +383,11 @@ describe("a store whose replay was stored without its selection, as by 0.8.1", (
     ).stages.replay!;
     expect(selectedCandidates).toEqual(expect.any(Array));
     await writeCheckpoint(store, "project", "replay", replay);
+    // The stored aggregate digest still follows the selection; one run with nothing
+    // new gives it the 0.8.1 form, re-aggregating stored results with no call.
+    const settle = await rerun(repo, baseOmitted);
+    expect(settle.executedStages).toEqual(["aggregate", "confirm", "report"]);
+    expect(settle.candidateCalls.length + settle.judgeCalls.length).toBe(0);
     return repo;
   }
 

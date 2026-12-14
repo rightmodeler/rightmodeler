@@ -1,6 +1,7 @@
 import "./test-utils/hermetic-home.js";
 
 import { cp, readFile, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -91,13 +92,13 @@ async function startStub(
   return stub;
 }
 
-function initArgs(repo: string): string[] {
+function initArgs(repo: string, url = `http://127.0.0.1:${port}/v1`): string[] {
   return [
     "init",
     "--traces",
     traces,
     "--base-url",
-    `http://127.0.0.1:${port}/v1`,
+    url,
     "--api-key-env",
     apiKeyEnv,
     "--judge-route",
@@ -131,6 +132,18 @@ async function run(
     ).stages.replay!;
     void selectedCandidates;
     await writeCheckpoint(store, "project", "replay", replay);
+    // Its aggregate digest still follows the selection; one run with the base list
+    // re-aggregates stored results (no call) into the 0.8.1 form.
+    const settleStub = await startStub(["acme/lite-1"]);
+    try {
+      const settle = await runCli(initArgs(repo), planEnv(`${label}-settle`));
+      expect(
+        (JSON.parse(settle.stdout) as { executedStages: string[] })
+          .executedStages,
+      ).toEqual(["aggregate", "confirm", "report"]);
+    } finally {
+      await settleStub.close();
+    }
   }
   const stub = await startStub(omit);
   try {
@@ -179,6 +192,7 @@ beforeAll(async () => {
       data: [
         ...catalog.data,
         priced("acme/lite-1", "0.0000001", "0.0000004"),
+        priced("anthropic/lite-1", "0.0000001", "0.0000004"),
         priced("acme/small-1", "0.0000002", "0.0000008"),
         priced("acme/large-1", "0.000001", "0.000003"),
         priced("acme/max-1", "0.000002", "0.000006"),
@@ -238,5 +252,110 @@ describe("a rerun with the judge on a login (signed in or out x newly listed mod
     ]);
     expect(new Set(rerun.candidateCalls)).toEqual(new Set(["acme/lite-1"]));
     expect(rerun.cliModelCalls).toBeGreaterThan(0);
+  });
+});
+
+describe("a candidate of the login judge's own vendor, left out by replay", () => {
+  it("is never taken for a newly listed model, so a 0.8.1 store with a signed-out judge reruns nothing", async () => {
+    // A proxy lists acme/lite-1 as anthropic/lite-1, a candidate the claude-login judge's
+    // vendor rule leaves out.
+    const upstream = await startStub([]);
+    const proxy: Server = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk as Buffer);
+      const answer = await fetch(
+        `http://127.0.0.1:${upstream.port}${request.url}`,
+        {
+          method: request.method,
+          headers: {
+            "content-type": "application/json",
+            authorization: request.headers.authorization ?? "",
+          },
+          ...(chunks.length === 0 ? {} : { body: Buffer.concat(chunks) }),
+        },
+      );
+      const text = await answer.text();
+      response.writeHead(answer.status, { "content-type": "application/json" });
+      response.end(
+        request.method === "GET" && request.url?.startsWith("/v1/models")
+          ? text.replaceAll('"acme/lite-1"', '"anthropic/lite-1"')
+          : text,
+      );
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(proxy.address() as { port: number }).port}/v1`;
+    try {
+      const copy = `${baseRoot}-own-vendor`;
+      temporaryDirectories.push(copy);
+      await cp(baseRoot, copy, { recursive: true });
+      const repo = join(copy, "demo-app");
+      const built = await runCli(
+        initArgs(repo, url),
+        planEnv("own-vendor-base"),
+      );
+      expect([0, 1], built.stderr).toContain(built.code);
+      expect(
+        warningMessages(built.stderr, "judge_vendor_candidates_dropped"),
+      ).toHaveLength(1);
+      // As 0.8.1 left it: no selection stored with the replay.
+      const store = new FsStore(join(repo, ".rightmodeler"));
+      const { selectedCandidates, ...replay } = (
+        await readSetupState(store, "project")
+      ).stages.replay!;
+      void selectedCandidates;
+      await writeCheckpoint(store, "project", "replay", replay);
+      const settle = await runCli(
+        initArgs(repo, url),
+        planEnv("own-vendor-settle"),
+      );
+      expect(
+        (JSON.parse(settle.stdout) as { executedStages: string[] })
+          .executedStages,
+      ).toEqual(["aggregate", "confirm", "report"]);
+
+      const rerun = await runCli(
+        initArgs(repo, url),
+        planEnv("own-vendor-rerun", { PLAN_STUB_FAULT: "logged-out" }),
+      );
+      expect(rerun.code, rerun.stderr).toBe(built.code);
+      expect(
+        (JSON.parse(rerun.stdout) as { executedStages: string[] })
+          .executedStages,
+      ).toEqual([]);
+      expect(warningMessages(rerun.stderr, "new_candidates_not_tried")).toEqual(
+        [],
+      );
+      expect(await cliRecords("own-vendor-rerun")).toEqual([]);
+    } finally {
+      await new Promise<void>((resolve) => proxy.close(() => resolve()));
+      await upstream.close();
+    }
+  });
+
+  it("init --plan with a newly listed model starts no judge CLI and names no model", async () => {
+    const copy = `${baseRoot}-plan-new`;
+    temporaryDirectories.push(copy);
+    await cp(baseRoot, copy, { recursive: true });
+    const repo = join(copy, "demo-app");
+    const stub = await startStub([]);
+    try {
+      const args = initArgs(repo);
+      const plan = await runCli(
+        [args[0]!, "--plan", ...args.slice(1)],
+        planEnv("plan-new"),
+      );
+      expect(plan.code, plan.stderr).toBe(0);
+      expect(plan.stderr).toBe("");
+      expect(
+        (
+          JSON.parse(plan.stdout) as {
+            stages: Array<{ stage: string; state: string }>;
+          }
+        ).stages.find(({ stage }) => stage === "replay")?.state,
+      ).toBe("stale");
+      expect(await cliRecords("plan-new")).toEqual([]);
+    } finally {
+      await stub.close();
+    }
   });
 });
