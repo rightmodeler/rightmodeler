@@ -5,12 +5,13 @@ import {
 } from "@rightmodeler/kernel";
 import {
   estimateInputTokens,
+  replayCorrelationKey,
   type ModelCatalogEntry,
   type StepShortlist,
 } from "@rightmodeler/replay";
 import { describe, expect, it } from "vitest";
 
-import { estimateReplayCost } from "./estimate.js";
+import { estimateReplayCost, REUSED_BASIS } from "./estimate.js";
 
 const first = model("provider/first", 0.001, 0.002);
 const second = model("provider/second", 0.002, 0.003);
@@ -341,6 +342,93 @@ describe("estimateReplayCost", () => {
       expect(judgeInput(false)).toBe(contextTokens);
       expect(judgeInput(false)).toBeLessThan(reserved);
     });
+  });
+});
+
+describe("estimateReplayCost with stored replay work (table: nothing stored, everything stored, one candidate missing)", () => {
+  const steps = [
+    { family: "family", stepId: "step-1", evidenceQuestionId: "eq-1" },
+    { family: "family", stepId: "step-2", evidenceQuestionId: "eq-1" },
+  ];
+  const cases = [
+    { ...replayCase("shortlist", "step-1", 100, 10), caseId: "a" },
+    { ...replayCase("shortlist", "step-2", 50, 5), caseId: "b" },
+    { ...replayCase("holdout", "step-1", 200, 20), caseId: "c" },
+    { ...replayCase("holdout", "step-2", 100, 10), caseId: "d" },
+  ];
+  const keys = (ids: readonly string[]) =>
+    new Set(
+      cases.flatMap(({ caseId }) =>
+        ids.map((id) => replayCorrelationKey("eq-1", caseId, id)),
+      ),
+    );
+  const estimate = (
+    stored?: Parameters<typeof estimateReplayCost>[0]["stored"],
+  ) =>
+    estimateReplayCost({
+      steps,
+      cases,
+      candidates,
+      judge: () => judge,
+      pricier: new Map([["family", new Set([second.id])]]),
+      ...(stored === undefined ? {} : { stored }),
+    });
+  const none = new Set<string>();
+
+  it("nothing stored: the same figures as without stored work", () => {
+    expect(
+      estimate({ executed: none, ungraded: none, preferenceAsked: none }),
+    ).toEqual(estimate());
+  });
+
+  it("every answer, grade and preference stored: nothing left to spend", () => {
+    const all = keys([first.id, second.id]);
+    const result = estimate({
+      executed: all,
+      ungraded: none,
+      preferenceAsked: all,
+    });
+    expect(result).toMatchObject({
+      projectedCostUsd: 0,
+      candidateExecutions: 0,
+      judgeCalls: 0,
+    });
+    expect(result.preferenceCalls).toBeUndefined();
+    expect(result.basis.endsWith(REUSED_BASIS)).toBe(true);
+  });
+
+  it("one candidate's cells missing: only that candidate's calls", () => {
+    const stored = keys([first.id]);
+    const netted = estimate({
+      executed: stored,
+      ungraded: none,
+      preferenceAsked: stored,
+    });
+    const alone = estimateReplayCost({
+      steps,
+      cases,
+      candidates: candidates.map((assignment) => ({
+        ...assignment,
+        candidates: [second],
+      })),
+      judge: () => judge,
+      pricier: new Map([["family", new Set([second.id])]]),
+    });
+    expect(netted.candidateExecutions).toBe(alone.candidateExecutions);
+    expect(netted.judgeCalls).toBe(alone.judgeCalls);
+    expect(netted.preferenceCalls).toBe(alone.preferenceCalls);
+    expect(netted.projectedCostUsd).toBeCloseTo(alone.projectedCostUsd);
+  });
+
+  it("an answer stored but not graded: its judge calls stay, its replay does not", () => {
+    const all = keys([first.id, second.id]);
+    const result = estimate({
+      executed: all,
+      ungraded: all,
+      preferenceAsked: all,
+    });
+    expect(result.candidateExecutions).toBe(0);
+    expect(result.judgeCalls).toBe(estimate().judgeCalls);
   });
 });
 

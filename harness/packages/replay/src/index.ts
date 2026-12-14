@@ -5,8 +5,10 @@ export * from "./confirm.js";
 export {
   preferenceAskable,
   recordedAnswerText,
+  replayCorrelationKey,
   replayModeA,
   replayPreferences,
+  storedReplayWork,
   toToolWireMessages,
   toWireMessages,
   type BlockedCell,
@@ -15,6 +17,7 @@ export {
   type ReplayModeAResult,
   type ReplayPreferencesInput,
   type ReplayPreferencesResult,
+  type StoredReplayWork,
 } from "./driver.js";
 export * from "./driver-modeb.js";
 export { detectPlanLogins, type PlanLoginStatus } from "./plan-logins.js";

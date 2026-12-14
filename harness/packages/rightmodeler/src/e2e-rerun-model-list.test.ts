@@ -93,10 +93,7 @@ async function replayCheckpoint(repo: string) {
       setupStateKey("project"),
     ),
   ) as {
-    stages: Record<
-      string,
-      { inputDigest: string; completedAt: string }
-    >;
+    stages: Record<string, { inputDigest: string; completedAt: string }>;
   };
   return state.stages.replay!;
 }
@@ -284,6 +281,40 @@ describe("init on the same store, with the same commit, traces and options", () 
         ),
       ),
     ]);
+  });
+});
+
+describe("estimate on a finished store", () => {
+  async function estimate(repo: string, omitCatalogModels: string[]) {
+    const stub = await startStub(omitCatalogModels);
+    try {
+      const result = await runCli(
+        ["estimate", ...initArgs(repo).slice(1)],
+        env,
+      );
+      expect(result.code, result.stderr).toBe(0);
+      expect(stub.getRequests()).toEqual([]);
+      return JSON.parse(result.stdout) as {
+        candidateExecutions: number;
+        judgeCalls: number;
+        projectedCostUsd: number;
+      };
+    } finally {
+      await stub.close();
+    }
+  }
+
+  it("counts nothing when everything is stored, and only a newly listed model's calls, which the run then makes", async () => {
+    const repo = await copyBase("estimate");
+    expect(await estimate(repo, baseOmitted)).toMatchObject({
+      candidateExecutions: 0,
+      judgeCalls: 0,
+      projectedCostUsd: 0,
+    });
+    const projected = await estimate(repo, ["yotta/judge-2"]);
+    const run = await rerun(repo, ["yotta/judge-2"]);
+    expect(projected.candidateExecutions).toBe(run.candidateCalls.length);
+    expect(projected.judgeCalls).toBe(run.judgeCalls.length);
   });
 });
 

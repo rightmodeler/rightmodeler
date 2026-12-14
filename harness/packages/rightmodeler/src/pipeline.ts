@@ -88,6 +88,7 @@ import {
   recordedAnswerText,
   releaseDateCount,
   replayModeA,
+  storedReplayWork,
   replayPreferences,
   resolveCurrentModel,
   resolveStepModel,
@@ -153,6 +154,7 @@ import {
 import {
   estimateReplayCost,
   PREFERENCE_BASIS,
+  REUSED_BASIS,
   type ReplayCostEstimate,
   type ReplayCostJudge,
 } from "./estimate.js";
@@ -1338,6 +1340,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     cases: plan.cases,
     candidates,
     judge,
+    stored: await storedReplayWork(context.store, context.projectId),
     pricier: withoutSameVendorPreference(
       context,
       plan,
@@ -1367,7 +1370,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     }),
     ...(usesPlanRoute(context)
       ? {
-          basis: `List-price equivalents from the price list ${context.catalogReference ?? DEFAULT_PLAN_PRICE_LIST} for calls made through a plan you are signed in to (charged to that plan's usage allowance, not billed in dollars), and current provider catalog pricing for any API route. Worst-case candidate reservation from corpus token bounds; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell. A plan route sets no output cap, so actual use can exceed this figure.${estimate.preferenceCalls === undefined ? "" : PREFERENCE_BASIS}`,
+          basis: `List-price equivalents from the price list ${context.catalogReference ?? DEFAULT_PLAN_PRICE_LIST} for calls made through a plan you are signed in to (charged to that plan's usage allowance, not billed in dollars), and current provider catalog pricing for any API route. Worst-case candidate reservation from corpus token bounds; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell. A plan route sets no output cap, so actual use can exceed this figure.${estimate.preferenceCalls === undefined ? "" : PREFERENCE_BASIS}${estimate.basis.endsWith(REUSED_BASIS) ? REUSED_BASIS : ""}`,
         }
       : {}),
     policy: context.release.effective,

@@ -237,6 +237,51 @@ async function replayFactState(
   return { completed, unusableJudges, unassessed };
 }
 
+// What a replay of the stored evidence would reuse, keyed by replayCorrelationKey: the
+// cells the driver skips, those of them still to be graded, and those whose preference
+// was already asked. An estimate leaves these calls out.
+export interface StoredReplayWork {
+  readonly executed: ReadonlySet<string>;
+  readonly ungraded: ReadonlySet<string>;
+  readonly preferenceAsked: ReadonlySet<string>;
+}
+
+export async function storedReplayWork(
+  store: Store,
+  projectId: string,
+): Promise<StoredReplayWork> {
+  const state = await replayFactState(store, projectId);
+  const ledger = await readLedger(store, projectId);
+  const asked = askedPreferences(ledger);
+  return {
+    executed: state.completed,
+    ungraded: new Set(state.unassessed.keys()),
+    preferenceAsked: new Set(
+      ledger.executions
+        .filter(({ executionId }) => asked.has(executionId))
+        .map((execution) =>
+          replayCorrelationKey(
+            execution.evidenceQuestionId,
+            execution.caseId,
+            execution.candidateId,
+          ),
+        ),
+    ),
+  };
+}
+
+function askedPreferences(
+  ledger: Awaited<ReturnType<typeof readLedger>>,
+): Set<string> {
+  return new Set(
+    ledger.preferences
+      .filter(
+        ({ rubricVersion }) => rubricVersion === PREFERENCE_RUBRIC_VERSION,
+      )
+      .map(({ executionId }) => executionId),
+  );
+}
+
 export async function terminalReplayCells(
   store: Store,
   projectId: string,
@@ -1564,13 +1609,7 @@ export async function replayPreferences(
       recordedCase,
     ]),
   );
-  const asked = new Set(
-    ledger.preferences
-      .filter(
-        ({ rubricVersion }) => rubricVersion === PREFERENCE_RUBRIC_VERSION,
-      )
-      .map(({ executionId }) => executionId),
-  );
+  const asked = askedPreferences(ledger);
   const gateByExecution = new Map(
     ledger.assessments
       .filter(
