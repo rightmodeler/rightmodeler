@@ -185,7 +185,11 @@ a model with no release date is left out while a window applies, and the run say
 `--released-since` and `--released-until` move the window. Inside the window, models are ranked
 cheapest first, a model placed behind any model that costs no more and is no older, and
 `shortlistTop` keeps the first ones per family, among models that serve every call site of the
-family. When the catalog's priced models carry fewer than two distinct release dates, the default
+family. While a window applies, the first place goes to the recorded model's newer sibling when
+the list has one: the dearest model from its vendor that costs less, was released after it inside
+the window, reads at least as much context and serves every call site, and is not the recorded
+model under another name; `shortlist_newer_sibling` names it when that puts it ahead of cheaper
+models. When the catalog's priced models carry fewer than two distinct release dates, the default
 window is not applied (`release_window_skipped`) and models are ranked by price. `--include-newer`
 adds a second list after that one: models priced above zero, at or above the recorded model's
 blended price, released strictly after it and inside the same window, ranked the same way and cut

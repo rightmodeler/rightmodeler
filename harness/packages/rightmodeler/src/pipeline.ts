@@ -1240,7 +1240,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
   const window = candidateReleaseWindow(context, plan, known);
   const selection =
     context.approvedRunSpecDigest === undefined
-      ? replayCandidatesForJudge(
+      ? selectReplayCandidates(
           context,
           plan,
           known,
@@ -1256,6 +1256,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
             context.approvedRunSpecDigest,
           ),
           emptiedByWindow: new Map<string, number>(),
+          judgeVendorShortlists: undefined,
         };
   const candidates = dropJudgeVendorCandidates(
     context,
@@ -4285,6 +4286,8 @@ export function replayCandidates(
   // The lists before a login judge's vendor was left out, which its warning
   // names.
   readonly judgeVendorShortlists?: StepShortlist[];
+  // The steps whose recorded model's newer sibling took the first slot.
+  readonly newerSiblings: ReadonlyMap<string, string>;
 } {
   const callableById = new Map(
     (callable ?? []).map((model) => [model.id, model] as const),
@@ -4366,23 +4369,31 @@ export function replayCandidates(
       ranked.set(assignment.stepId, assignment);
     }
   }
-  // The undated count is only for the messages; the stored lists keep their
-  // shape.
+  // The undated count and the newer sibling are only for the messages; the
+  // stored lists keep their shape.
   const undatedByStepId = new Map<string, number>();
+  const newerSiblings = new Map<string, string>();
   const shortlisted = shortlist(steps, shortlistModels, options).map(
     (assignment) => {
       const familyRanked = ranked.get(assignment.stepId);
-      const { droppedUndated = 0, ...counted } =
-        familyRanked === undefined
-          ? assignment
-          : {
-              ...assignment,
-              candidates: familyRanked.candidates,
-              droppedByTop: familyRanked.droppedByTop,
-              droppedByReleaseWindow: familyRanked.droppedByReleaseWindow,
-              droppedUndated: familyRanked.droppedUndated,
-            };
+      const {
+        droppedUndated = 0,
+        newerSibling,
+        ...counted
+      } = familyRanked === undefined
+        ? assignment
+        : {
+            ...assignment,
+            candidates: familyRanked.candidates,
+            droppedByTop: familyRanked.droppedByTop,
+            droppedByReleaseWindow: familyRanked.droppedByReleaseWindow,
+            droppedUndated: familyRanked.droppedUndated,
+            newerSibling: familyRanked.newerSibling,
+          };
       undatedByStepId.set(assignment.stepId, droppedUndated);
+      if (newerSibling !== undefined) {
+        newerSiblings.set(assignment.stepId, newerSibling);
+      }
       return {
         ...counted,
         candidates: counted.candidates.map(({ id }) => catalogById.get(id)!),
@@ -4440,7 +4451,7 @@ export function replayCandidates(
       candidates: assignment.candidates.filter(({ id }) => commonIds.has(id)),
     };
   });
-  return { shortlists, emptiedByWindow };
+  return { shortlists, emptiedByWindow, newerSiblings };
 }
 
 // Which candidates a judge on a login leaves out: its vendor's models, and
@@ -4464,8 +4475,8 @@ function judgeVendorLeftOut(
 
 // The candidates the judge leaves out are left out before each family is cut,
 // so other models take their places. The lists before that are kept for the
-// warning that names them.
-export function replayCandidatesForJudge(
+// warning that names them. A newer sibling that took a slot is named.
+export function selectReplayCandidates(
   context: PipelineContext,
   plan: z.infer<typeof replayPlanSchema>,
   known: readonly ModelCatalogEntry[],
@@ -4481,12 +4492,31 @@ export function replayCandidatesForJudge(
     selection.shortlists,
     judgeCatalog,
   );
-  return leftOut === undefined
-    ? selection
-    : {
-        ...replayCandidates(plan, known, callable, window, leftOut),
-        judgeVendorShortlists: selection.shortlists,
-      };
+  const selected =
+    leftOut === undefined
+      ? selection
+      : {
+          ...replayCandidates(plan, known, callable, window, leftOut),
+          judgeVendorShortlists: selection.shortlists,
+        };
+  const warned = new Set<string>();
+  for (const assignment of selected.shortlists) {
+    const sibling = selected.newerSiblings.get(assignment.stepId);
+    const step = plan.steps.find(({ stepId }) => stepId === assignment.stepId)!;
+    if (
+      sibling === undefined ||
+      warned.has(step.family) ||
+      !assignment.candidates.some(({ id }) => id === sibling)
+    ) {
+      continue;
+    }
+    warned.add(step.family);
+    context.reporter.warning(
+      "shortlist_newer_sibling",
+      `Family ${step.family}: ${sibling}, newer and cheaper than the recorded model ${assignment.resolvedCurrentModelId ?? step.currentModel} and from its vendor, takes the first candidate slot ahead of cheaper models; name the models to try with --candidate to choose otherwise.`,
+    );
+  }
+  return selected;
 }
 
 export function dropJudgeVendorCandidates(
@@ -5120,7 +5150,7 @@ async function executeReplay(
   const window = candidateReleaseWindow(context, plan, known);
   const selection =
     context.approvedRunSpecDigest === undefined
-      ? replayCandidatesForJudge(
+      ? selectReplayCandidates(
           context,
           plan,
           known,
@@ -5136,6 +5166,7 @@ async function executeReplay(
             context.approvedRunSpecDigest,
           ),
           emptiedByWindow: new Map<string, number>(),
+          judgeVendorShortlists: undefined,
         };
   const candidates = dropJudgeVendorCandidates(
     context,

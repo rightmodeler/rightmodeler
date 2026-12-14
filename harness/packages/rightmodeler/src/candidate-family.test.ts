@@ -6,7 +6,7 @@ import {
   cutForHoldout,
   dropJudgeVendorCandidates,
   replayCandidates,
-  replayCandidatesForJudge,
+  selectReplayCandidates,
 } from "./pipeline.js";
 import { Reporter } from "./protocol.js";
 
@@ -374,7 +374,7 @@ describe("candidates with the judge on a login, refilled (exhaustive)", () => {
           let ids: string[] = [];
           let code: unknown;
           try {
-            const selection = replayCandidatesForJudge(
+            const selection = selectReplayCandidates(
               context,
               routerPlan,
               catalog,
@@ -425,4 +425,38 @@ describe("candidates with the judge on a login, refilled (exhaustive)", () => {
       });
     }
   }
+});
+
+describe("the recorded model's newer sibling at the family level", () => {
+  it("gives it the first slot and names it in a warning with the flag that changes it", () => {
+    const catalog = [
+      model("acme/large-1", 10),
+      { ...model("acme/large-2", 8), releasedAt: since + 120 * day },
+      ...judgeVendorCatalog("beta", 0, 0).slice(1),
+    ];
+    const routerPlan = plan([
+      { family: "router", needs: "text" },
+      { family: "router", needs: "text" },
+    ]);
+    const { context, warnings } = judgeContext("api");
+    const selection = selectReplayCandidates(
+      context,
+      routerPlan,
+      catalog,
+      undefined,
+      window,
+      catalog,
+    );
+    expect(candidateIds(selection.shortlists)).toEqual([
+      ["acme/large-2", "beta/b-1", "beta/b-2"],
+      ["acme/large-2", "beta/b-1", "beta/b-2"],
+    ]);
+    expect(warnings).toEqual([
+      {
+        code: "shortlist_newer_sibling",
+        message:
+          "Family router: acme/large-2, newer and cheaper than the recorded model acme/large-1 and from its vendor, takes the first candidate slot ahead of cheaper models; name the models to try with --candidate to choose otherwise.",
+      },
+    ]);
+  });
 });

@@ -305,7 +305,9 @@ describe("lookup-table app with tool and JSON reference cases", () => {
     expect(
       estimate.shortlist.find(({ stepId }) => stepId === extractStep)
         ?.candidateIds,
-    ).toEqual(["acme/lite-1"]);
+      // The held-out cases carry one candidate: the first in rank order is
+      // acme/small-1, the recorded model's newer sibling.
+    ).toEqual(["acme/small-1"]);
     const spent = forms.ledger.spendEvents.reduce(
       (total, { costUsd }) => total + costUsd,
       0,

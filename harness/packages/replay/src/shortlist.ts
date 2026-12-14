@@ -49,6 +49,9 @@ export interface StepShortlist {
   droppedByReleaseWindow: number;
   // Of droppedByReleaseWindow, the models with no release date.
   droppedUndated?: number;
+  // The recorded model's newer sibling, when its slot put it among the
+  // candidates ahead of cheaper models.
+  newerSibling?: string;
   resolvedCurrentModelId?: string;
   currentModelSource?: "traces";
   namedCandidatesLeftOut?: readonly { modelId: string; reason: string }[];
@@ -320,8 +323,40 @@ export function shortlist(
               compareText(left.id, right.id),
           )
         : cheaperAndNewerFirst(inWindow);
+    // The recorded model's own newer, cheaper successor takes the first slot:
+    // the dearest model of its vendor released after it that reads at least as
+    // much context and is not the recorded model under another name, while a
+    // release window applies. The other slots are filled as before.
+    const sibling =
+      named !== undefined ||
+      window === undefined ||
+      typeof currentReleasedAt !== "number"
+        ? undefined
+        : inWindow
+            .filter(
+              (candidate) =>
+                candidate.family === current.family &&
+                typeof candidate.releasedAt === "number" &&
+                candidate.releasedAt > currentReleasedAt &&
+                candidate.contextLength >= current.contextLength &&
+                canonicalModelName(candidate.id) !==
+                  canonicalModelName(current.id),
+            )
+            .sort(
+              (left, right) =>
+                blendedPrice(right)! - blendedPrice(left)! ||
+                right.releasedAt! - left.releasedAt! ||
+                compareText(left.id, right.id),
+            )[0];
+    const newerSibling =
+      sibling !== undefined && !ranked.slice(0, top).includes(sibling)
+        ? sibling.id
+        : undefined;
     const candidates = [
-      ...ranked.slice(0, top),
+      ...(sibling === undefined
+        ? ranked
+        : [sibling, ...ranked.filter((candidate) => candidate !== sibling)]
+      ).slice(0, top),
       ...cheaperAndNewerFirst(newerInWindow).slice(0, top),
     ];
     const leftOutReason = (model: ModelCatalogEntry): string => {
@@ -368,6 +403,7 @@ export function shortlist(
         inWindow.length +
         (newer.length - newerInWindow.length),
       ...(droppedUndated === 0 ? {} : { droppedUndated }),
+      ...(newerSibling === undefined ? {} : { newerSibling }),
       ...(resolvedCurrentModelId === undefined
         ? {}
         : { resolvedCurrentModelId }),

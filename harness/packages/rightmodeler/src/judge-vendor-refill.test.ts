@@ -39,8 +39,11 @@ describe("a login judge's vendor among the cheapest models", () => {
     await writeFile(policy, JSON.stringify({ shortlistTop: 1 }));
     const codexHome = join(root, "codex-home");
     await mkdir(codexHome, { recursive: true });
+    // beta/small-1 is no sibling of the recorded acme/large-1, so the
+    // cheapest model ranks first.
     const stub = await startRenamedCatalogStub({
       "acme/lite-1": "openai/lite-1",
+      "acme/small-1": "beta/small-1",
     });
     const estimate = (judge: readonly string[]) =>
       runCli(
@@ -87,7 +90,7 @@ describe("a login judge's vendor among the cheapest models", () => {
             shortlist: Array<{ candidateIds: string[] }>;
           }
         ).shortlist.map(({ candidateIds }) => candidateIds),
-      ).toEqual([["acme/small-1"]]);
+      ).toEqual([["beta/small-1"]]);
       expect(
         warningMessages(codex.stderr, "judge_vendor_candidates_dropped"),
       ).toEqual([

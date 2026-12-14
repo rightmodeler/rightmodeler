@@ -20,7 +20,8 @@ import {
 } from "./test-utils/e2e.js";
 
 // A family whose held-out half can carry one candidate only: 48 router cases,
-// 24 of them held out, against the two cheaper models of the stub catalog.
+// 24 of them held out, against the two cheaper models of the stub catalog;
+// acme/small-1, the recorded model's newer sibling, ranks first.
 
 const casesPath = fileURLToPath(
   new URL(
@@ -71,13 +72,13 @@ describe("a family whose held-out cases carry fewer candidates than the shortlis
       const estimate = await estimateReplay(options);
       expect(
         estimate.shortlist.map(({ candidateIds }) => candidateIds),
-      ).toEqual([["acme/lite-1"]]);
+      ).toEqual([["acme/small-1"]]);
       const result = await runPipeline({ ...options, through: "report" });
       expect(
         stub
           .getRequests()
           .map(({ model }) => model)
-          .filter((model) => model === "acme/small-1"),
+          .filter((model) => model === "acme/lite-1"),
       ).toEqual([]);
       expect(
         result.verdicts.map(({ familyId, decision }) => ({
@@ -92,12 +93,12 @@ describe("a family whose held-out cases carry fewer candidates than the shortlis
         {
           code: "shortlist_cut_for_holdout",
           message:
-            "Family router: its 24 held-out cases can clear the 0.85 quality floor for at most 1 candidate, so acme/small-1 is left out. Add cases, or name at most 1 model with --candidate.",
+            "Family router: its 24 held-out cases can clear the 0.85 quality floor for at most 1 candidate, so acme/lite-1 is left out. Add cases, or name at most 1 model with --candidate.",
         },
         {
           code: "shortlist_cut_for_holdout",
           message:
-            "Family router: its 24 held-out cases can clear the 0.85 quality floor for at most 1 candidate, so acme/small-1 is left out. Add cases, or name at most 1 model with --candidate.",
+            "Family router: its 24 held-out cases can clear the 0.85 quality floor for at most 1 candidate, so acme/lite-1 is left out. Add cases, or name at most 1 model with --candidate.",
         },
       ]);
     } finally {

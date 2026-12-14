@@ -5,7 +5,8 @@ import { shortlist, type ReplayStep } from "./shortlist.js";
 // Exhaustive over a small stated domain: model acme/twin-a and a second model
 // acme/twin-b that costs the same or less and is released the same day or a
 // day earlier, with and without a dearer, newer beta/dear-1; inside a release
-// window, so the cheaper-and-newer rounds rank them.
+// window, so the cheaper-and-newer rounds rank them. The recorded model is
+// another vendor's, so no newer-sibling slot applies.
 
 const day = 86_400;
 const since = Date.UTC(2026, 6, 17) / 1000;
@@ -30,7 +31,7 @@ function model(
 const step: ReplayStep = {
   stepId: "step-1",
   evidenceQuestionId: "question-1",
-  currentModel: "acme/current",
+  currentModel: "omega/current",
   needsTools: false,
   needsStructuredOutput: false,
   observedContextTokens: 64,
@@ -72,7 +73,7 @@ describe("shortlist order of two models (exhaustive)", () => {
       const want = expected[name]!;
       it(`${name}, ${dearer ? "with" : "without"} a dearer newer model`, () => {
         const catalog = [
-          model("acme/current", 5, released - 100 * day),
+          model("omega/current", 5, released - 100 * day),
           model("acme/twin-a", 1, released),
           model("acme/twin-b", twin.price, twin.releasedAt),
           ...(dearer ? [model("beta/dear-1", 2, released + 5 * day)] : []),
@@ -97,7 +98,7 @@ describe("shortlist order of two models (exhaustive)", () => {
       const [result] = shortlist(
         [step],
         [
-          model("acme/current", 5, released - 100 * day),
+          model("omega/current", 5, released - 100 * day),
           model(first!, 1, released),
           model(second!, 1, released),
           model("beta/dear-1", 2, released + 5 * day),
