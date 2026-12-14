@@ -8,6 +8,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { FsStore, setupStateKey } from "@rightmodeler/core";
 
+import { readSetupState, writeCheckpoint } from "./state.js";
+
 import {
   fixtureCopy,
   narrowDemoFixtureForApply,
@@ -41,9 +43,6 @@ const baseOmitted = ["acme/lite-1", "yotta/judge-2"];
 // input, stays the same while the provider behind it changes or goes away.
 type ProxyMode = "forward" | "down";
 let proxyMode: ProxyMode = "forward";
-// Refuses the model list read with this number, counted from when it is set.
-let refuseListRead: number | undefined;
-let listReads = 0;
 let upstreamPort = 0;
 let proxy: Server;
 let proxyPort = 0;
@@ -96,7 +95,7 @@ async function replayCheckpoint(repo: string) {
   ) as {
     stages: Record<
       string,
-      { inputDigest: string; completedAt: string; catalogIds?: string }
+      { inputDigest: string; completedAt: string }
     >;
   };
   return state.stages.replay!;
@@ -164,19 +163,6 @@ beforeAll(async () => {
       request.socket.destroy();
       return;
     }
-    if (request.method === "GET" && request.url?.startsWith("/v1/models")) {
-      listReads += 1;
-    }
-    if (
-      refuseListRead === listReads &&
-      request.method === "GET" &&
-      request.url?.startsWith("/v1/models")
-    ) {
-      refuseListRead = undefined;
-      response.writeHead(401, { "content-type": "application/json" });
-      response.end('{"error":"refused once"}');
-      return;
-    }
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk as Buffer);
     const upstream = await fetch(
@@ -226,7 +212,7 @@ describe("init on the same store, with the same commit, traces and options", () 
     expect(
       warningMessages(run.result.stderr, "models_listed_since_last_run"),
     ).toEqual([
-      "1 model was listed since the last replay: acme/lite-1. Replay runs again for the ones that qualify as candidates and reuses every earlier result; --max-cost-usd caps what it spends, and estimate shows that spend first.",
+      "1 model listed since the last replay qualifies as a candidate: acme/lite-1. Replay runs it and reuses every earlier result; --max-cost-usd caps what it spends, and estimate shows that spend first.",
     ]);
     expect(
       new Set(run.candidateCalls.map(({ model }) => model as string)),
@@ -266,17 +252,16 @@ describe("init on the same store, with the same commit, traces and options", () 
     expect(run.verdicts).toEqual(base.verdicts);
   });
 
-  it("calls no model when the list gains only a model that is no candidate", async () => {
+  it("runs no stage and calls no model when the list gains only a model that is no candidate", async () => {
     // yotta/judge-2 costs more than the recorded models and is not the preferred judge.
     const repo = await copyBase("gains-judge");
     const run = await rerun(repo, ["acme/lite-1"]);
     expect([0, 1], run.result.stderr).toContain(run.exitCode);
     expect(run.listReads).toBe(1);
+    expect(run.executedStages).toEqual([]);
     expect(
       warningMessages(run.result.stderr, "models_listed_since_last_run"),
-    ).toEqual([
-      "1 model was listed since the last replay: yotta/judge-2. Replay runs again for the ones that qualify as candidates and reuses every earlier result; --max-cost-usd caps what it spends, and estimate shows that spend first.",
-    ]);
+    ).toEqual([]);
     expect(run.candidateCalls.length + run.judgeCalls.length).toBe(0);
     expect(run.verdicts).toEqual(base.verdicts);
   });
@@ -302,50 +287,53 @@ describe("init on the same store, with the same commit, traces and options", () 
   });
 });
 
-describe("a store whose replay was stored without model ids, as by 0.8.1", () => {
-  it("reruns the last four stages once with no model call, then skips every stage; an unreadable list keeps its result", async () => {
-    // The first list read, the one that decides whether replay runs, is refused, so the
-    // replay digest is computed without model ids exactly as 0.8.1 computes it; replay
-    // itself then reads the list again and runs, and its checkpoint is stored without ids.
-    const { root, repo } = await fixtureCopy("rerun-model-list-081");
-    await narrowDemoFixtureForApply(root, repo);
-    const stub = await startStub(baseOmitted);
-    listReads = 0;
-    refuseListRead = 1;
-    try {
-      const result = await runCli(initArgs(repo), env);
-      expect([0, 1], result.stderr).toContain(result.code);
-      expect(refuseListRead).toBeUndefined();
-    } finally {
-      refuseListRead = undefined;
-      await stub.close();
-    }
-    expect((await replayCheckpoint(repo)).catalogIds).toBeUndefined();
+describe("a store whose replay was stored without its selection, as by 0.8.1", () => {
+  // 0.8.1 computes the same replay digest and stores no selection, so a copy of the base
+  // store without the field is the store 0.8.1 leaves.
+  async function storeOf081(label: string): Promise<string> {
+    const repo = await copyBase(label);
+    const store = new FsStore(join(repo, ".rightmodeler"));
+    const { selectedCandidates, ...replay } = (
+      await readSetupState(store, "project")
+    ).stages.replay!;
+    expect(selectedCandidates).toEqual(expect.any(Array));
+    await writeCheckpoint(store, "project", "replay", replay);
+    return repo;
+  }
 
-    const copy = `${root}-unreadable`;
-    temporaryDirectories.push(copy);
-    await cp(root, copy, { recursive: true });
-    const unreadable = await rerun(join(copy, "demo-app"), "down");
+  it("skips every stage with no model call when nothing that qualifies was listed, also when the list cannot be read", async () => {
+    const repo = await storeOf081("from-081");
+    const first = await rerun(repo, baseOmitted);
+    expect(first.exitCode).toBe(base.exitCode);
+    expect(first.executedStages).toEqual([]);
+    expect(first.listReads).toBe(1);
+    expect(first.candidateCalls.length + first.judgeCalls.length).toBe(0);
+    expect(first.verdicts).toEqual(base.verdicts);
+    const second = await rerun(repo, ["acme/lite-1"]);
+    expect(second.executedStages).toEqual([]);
+    expect(second.candidateCalls.length + second.judgeCalls.length).toBe(0);
+
+    const unreadable = await rerun(await storeOf081("from-081-down"), "down");
+    expect(unreadable.exitCode).toBe(base.exitCode);
     expect(unreadable.executedStages).toEqual([]);
     expect(
       warningMessages(unreadable.result.stderr, "model_list_unavailable"),
     ).toHaveLength(1);
+  });
 
-    const first = await rerun(repo, baseOmitted);
-    expect(
-      warningMessages(first.result.stderr, "models_listed_since_last_run"),
-    ).toEqual([]);
+  it("replays only a newly listed model that qualifies, then skips every stage", async () => {
+    const repo = await storeOf081("from-081-new");
+    const first = await rerun(repo, ["yotta/judge-2"]);
     expect(first.executedStages).toEqual([
       "replay",
       "aggregate",
       "confirm",
       "report",
     ]);
-    expect(first.candidateCalls.length + first.judgeCalls.length).toBe(0);
-    expect((await replayCheckpoint(repo)).catalogIds).toEqual(
-      expect.any(String),
-    );
-    const second = await rerun(repo, baseOmitted);
+    expect(
+      new Set(first.candidateCalls.map(({ model }) => model as string)),
+    ).toEqual(new Set(["acme/lite-1"]));
+    const second = await rerun(repo, ["yotta/judge-2"]);
     expect(second.executedStages).toEqual([]);
     expect(second.candidateCalls.length + second.judgeCalls.length).toBe(0);
   });

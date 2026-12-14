@@ -741,12 +741,14 @@ interface PipelineCache {
     readonly candidates: RouteHandle;
     readonly judge: RouteHandle;
   };
-  modelList?: Promise<{
-    catalogIds?: string;
-    modelIds?: string[];
-    unread?: string;
-  }>;
+  modelList?: Promise<{ known?: ModelCatalogEntry[]; unread?: string }>;
   modelListWarned?: boolean;
+  newModelsWarned?: boolean;
+  // The candidate selection replay is planned against, and the replay digest without the
+  // models new to it, which is what the next run computes once they are replayed.
+  replaySelection?: string[];
+  settledReplayDigest?: string;
+  judgeReady?: Promise<boolean>;
 }
 
 interface PipelineContext {
@@ -1173,7 +1175,13 @@ export async function runPipeline(
       const state = await readSetupState(context.store, context.projectId);
       const digest = await requiredInputDigest(stage, context, state);
       const checkpoint = state.stages[stage];
+      // A replay of newly listed models keeps the digest the next run computes, so the
+      // stages after it see an unchanged input and must run on its new output anyway.
+      const afterNewModels =
+        context.cache.settledReplayDigest !== undefined &&
+        executedStages.includes("replay");
       if (
+        !afterNewModels &&
         checkpoint?.inputDigest === digest &&
         (await checkpointOutputExists(context, stage, checkpoint))
       ) {
@@ -1192,21 +1200,19 @@ export async function runPipeline(
 
       context.reporter.event({ event: "stage_started", stage });
       const outputKey = await executeStage(stage, context, digest, run.runId);
-      const listed =
-        stage === "replay" ? await context.cache.modelList : undefined;
+      const selection =
+        stage === "replay" ? context.cache.replaySelection : undefined;
       await writeCheckpoint(context.store, context.projectId, stage, {
-        inputDigest: digest,
+        inputDigest:
+          stage === "replay"
+            ? (context.cache.settledReplayDigest ?? digest)
+            : digest,
         outputKey,
         completedAt: new Date().toISOString(),
         ...(stage === "ingest" && context.traces !== undefined
           ? { traceSource: context.traces }
           : {}),
-        ...(listed?.catalogIds === undefined
-          ? {}
-          : { catalogIds: listed.catalogIds }),
-        ...(listed?.modelIds === undefined
-          ? {}
-          : { modelIds: listed.modelIds }),
+        ...(selection === undefined ? {} : { selectedCandidates: selection }),
       });
       executedStages.push(stage);
       context.reporter.event({ event: "stage_completed", stage });
@@ -2762,16 +2768,15 @@ async function inputDigest(
       context.existingRunId === undefined &&
       context.approvedRunSpecDigest === undefined
     ) {
-      const listed = await listedModelIds(context, state);
-      if (listed.catalogIds !== undefined) extra.catalogIds = listed.catalogIds;
-      if (listed.unread !== undefined) {
-        const value = digest({
-          stage,
-          upstream: upstream.inputDigest,
-          ...extra,
-        });
+      const settled = digest({
+        stage,
+        upstream: upstream.inputDigest,
+        ...extra,
+      });
+      const listed = await readCandidateList(context);
+      if (listed.known === undefined) {
         if (
-          value === state.stages.replay?.inputDigest &&
+          settled === state.stages.replay?.inputDigest &&
           context.cache.modelListWarned !== true
         ) {
           context.cache.modelListWarned = true;
@@ -2780,8 +2785,21 @@ async function inputDigest(
             `The model list at ${context.baseUrl} could not be read (${listed.unread}), so the stored replay result is kept and a model listed since the last run is not tried.`,
           );
         }
-        return value;
+        return settled;
       }
+      const added = await newlySelectedCandidates(context, state, listed.known);
+      if (added.length === 0) return settled;
+      const ids = [...new Set(added.map((pair) => pair.split(" ")[1]!))];
+      if (!(await judgeRouteReady(context, ids))) return settled;
+      context.cache.settledReplayDigest = settled;
+      if (context.cache.newModelsWarned !== true) {
+        context.cache.newModelsWarned = true;
+        context.reporter.warning(
+          "models_listed_since_last_run",
+          `${ids.length} ${ids.length === 1 ? "model" : "models"} listed since the last replay ${ids.length === 1 ? "qualifies" : "qualify"} as ${ids.length === 1 ? "a candidate" : "candidates"}: ${ids.join(", ")}. Replay runs ${ids.length === 1 ? "it" : "them"} and reuses every earlier result; --max-cost-usd caps what it spends, and estimate shows that spend first.`,
+        );
+      }
+      extra.newCandidates = added;
     }
   }
   if (stage === "aggregate") {
@@ -2821,51 +2839,102 @@ async function inputDigest(
   return digest({ stage, upstream: upstream.inputDigest, ...extra });
 }
 
-// Model ids, not prices, decide whether replay runs again, so a model the provider lists
-// after the last replay is tried on an unchanged rerun. The list is read once per run;
-// when it cannot be read, the ids stored with the last replay stand in for it.
-function listedModelIds(
+// The candidates' model list is read once per run; a failure is kept too, so a provider
+// that cannot be reached is not retried for every stage.
+function readCandidateList(
   context: PipelineContext,
-  state: SetupState,
-): Promise<{ catalogIds?: string; modelIds?: string[]; unread?: string }> {
-  context.cache.modelList ??= (async () => {
-    const stored = state.stages.replay;
-    try {
-      const modelIds = sortedModelIds(
-        await replayRoutes(context).candidates.known(),
-      );
-      if (stored?.modelIds !== undefined) {
-        const before = new Set(stored.modelIds);
-        const added = modelIds.filter((id) => !before.has(id));
-        if (added.length > 0) {
-          context.reporter.warning(
-            "models_listed_since_last_run",
-            `${added.length} ${added.length === 1 ? "model was" : "models were"} listed since the last replay: ${added.join(", ")}. Replay runs again for the ones that qualify as candidates and reuses every earlier result; --max-cost-usd caps what it spends, and estimate shows that spend first.`,
-          );
-        }
-      }
-      return { catalogIds: digest(modelIds), modelIds };
-    } catch (error) {
-      return {
-        ...(stored?.catalogIds === undefined
-          ? {}
-          : { catalogIds: stored.catalogIds }),
-        ...(stored?.modelIds === undefined
-          ? {}
-          : { modelIds: stored.modelIds }),
+): Promise<{ known?: ModelCatalogEntry[]; unread?: string }> {
+  context.cache.modelList ??= replayRoutes(context)
+    .candidates.known()
+    .then(
+      (known) => ({ known }),
+      (error: unknown) => ({
         unread: error instanceof Error ? error.message : String(error),
-      };
-    }
-  })();
+      }),
+    );
   return context.cache.modelList;
 }
 
-function sortedModelIds(models: readonly { readonly id: string }[]) {
-  return [...new Set(models.map(({ id }) => id))].sort();
+// Replay runs again for a model the provider lists after the last replay only when the
+// same selection replay uses picks it for a step. The pairs ("<stepId> <modelId>") are
+// compared with the selection stored with the last replay, or, for a replay stored
+// before selections were kept, with the candidates its artifact holds.
+async function newlySelectedCandidates(
+  context: PipelineContext,
+  state: SetupState,
+  known: readonly ModelCatalogEntry[],
+): Promise<string[]> {
+  const plan = await loadReplayPlan(context);
+  const selected = selectionPairs(
+    replayCandidates(
+      plan,
+      known,
+      undefined,
+      candidateReleaseWindow(context, plan, known),
+    ).shortlists,
+  );
+  context.cache.replaySelection = selected;
+  const checkpoint = state.stages.replay;
+  if (checkpoint === undefined) return [];
+  let baseline = checkpoint.selectedCandidates;
+  if (baseline === undefined) {
+    try {
+      baseline = selectionPairs(
+        replayOutputSchema.parse(
+          await readJson(context.store, checkpoint.outputKey),
+        ).candidates,
+      );
+    } catch {
+      return [];
+    }
+  }
+  const before = new Set(baseline);
+  return selected.filter((pair) => !before.has(pair));
 }
 
-export function modelIdsDigest(models: readonly { readonly id: string }[]) {
-  return digest(sortedModelIds(models));
+function selectionPairs(
+  shortlists: readonly {
+    readonly stepId: string;
+    readonly candidates: readonly { readonly id: string }[];
+  }[],
+): string[] {
+  return [
+    ...new Set(
+      shortlists.flatMap(({ stepId, candidates }) =>
+        candidates.map(({ id }) => `${stepId} ${id}`),
+      ),
+    ),
+  ].sort(compareText);
+}
+
+// A judge on a login is brought up only when a newly listed model is to be judged. When
+// it cannot be, the run keeps the stored result and says which models it did not try.
+function judgeRouteReady(
+  context: PipelineContext,
+  ids: readonly string[],
+): Promise<boolean> {
+  context.cache.judgeReady ??= bringUpJudgeRoute(context, ids);
+  return context.cache.judgeReady;
+}
+
+async function bringUpJudgeRoute(
+  context: PipelineContext,
+  ids: readonly string[],
+): Promise<boolean> {
+  if (context.routes?.judge === "api" || context.evaluator !== undefined) {
+    return true;
+  }
+  try {
+    await routeCatalog(() => replayRoutes(context).judge.callable());
+    return true;
+  } catch (error) {
+    if (!(error instanceof ProtocolError)) throw error;
+    context.reporter.warning(
+      "new_candidates_not_tried",
+      `${ids.join(", ")} ${ids.length === 1 ? "is" : "are"} listed and ${ids.length === 1 ? "qualifies" : "qualify"} as ${ids.length === 1 ? "a candidate" : "candidates"}, but the judge on ${context.routes?.judge} cannot run (${error.message}), so ${ids.length === 1 ? "it was" : "they were"} not tried and the stored result is kept. ${error.remedy} Or judge on another route with --judge or --judge-route.`,
+    );
+    return false;
+  }
 }
 
 async function requiredInputDigest(

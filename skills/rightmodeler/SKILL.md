@@ -427,8 +427,9 @@ this skill is older than the CLI. Candidate selection can add `release_window_sk
 `shortlist_no_capable_candidates`, `newer_release_date_unknown`, `report_only_candidate`, and
 `scanned_model_not_in_catalog` (the model written in the code is not in the catalog, so the model
 the recorded cases ran is used, and `apply` will not edit that call). A rerun can add
-`models_listed_since_last_run`, which names the models the provider listed since the last replay
-(those that qualify are replayed, capped by `--max-cost-usd`), and `model_list_unavailable`: the
+`models_listed_since_last_run`, which names the newly listed models that qualify as candidates
+(only they are replayed, capped by `--max-cost-usd`); `new_candidates_not_tried`, which means the
+judge's login could not be used, so those models were not tried: relay its fix; and `model_list_unavailable`: the
 provider's model list could not be read, so the stored result was kept and a newly listed model
 was not tried. Planning can add
 `family_cases_left_out` and `recorded_messages_not_replayable`, which say how many cases were left
