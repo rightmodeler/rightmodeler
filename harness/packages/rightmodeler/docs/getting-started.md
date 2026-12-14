@@ -290,7 +290,7 @@ Some gateways choose the upstream, the cache policy, or a trace tag from request
 
 The default store is `.rightmodeler/` inside the analyzed repository. Completed stages resume when their inputs and outputs are still current. A complete run writes `.rightmodeler/project/reports/report.md`. The JSON report is kept inside the versioned store and is never written as a plain file, so read the final `result` event from `--output json` or `--output jsonl` for the machine-readable outcome.
 
-The report's Blocked families table lists each family that is not recommended for a reason other than a rejected candidate, with an issue class and the next action. A family whose only blocker is sandbox confirmation has the class `confirmation`, and its action is that blocker, as the Confirm table also shows; when no gate failed and no case names a cause, the action is the family's abstain reason.
+The report's Blocked families table lists each family that is not recommended for a reason other than a rejected candidate, with an issue class and the next action. A family whose only blocker is sandbox confirmation has the class `confirmation`, and its action is that blocker, as the Confirm table also shows. A family skipped before any replay (no cheaper model, no capable model, or too few held-out cases) has the class `not-replayed`, no gate rows and a replay sample size of 0, and its action says what to do. When no gate failed and no case names a cause, the action is the family's abstain reason.
 
 Read the generated [command reference](commands.md), the [evaluator guide](evaluators.md), [Mode B configuration](modeb.md), the [gateway guide](gateways.md), and the [exit-code convention](exit-codes.md) before automating a full run.
 

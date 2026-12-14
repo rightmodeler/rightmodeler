@@ -80,6 +80,8 @@ These arrive as `warning` events before any model call and do not change the exi
 
 - `release_window_skipped`: the catalog's priced models carry fewer than two distinct release dates, so the default release window is not applied and candidates are ranked by price.
 - `shortlist_no_recent_candidates`: the release window left a family no cheaper model (with `--include-newer`, no cheaper or newer model) at any of its call sites; the message counts the models it left out.
+- `shortlist_no_cheaper_candidates`: no model in the catalog costs less than a family's recorded model, so nothing is replayed for that family and it abstains; pass `--include-newer` to try newer models at any price, or name models with `--candidate <id>`.
+- `family_holdout_below_minimum`: a family has fewer held-out cases than the quality floor needs; the message counts them and the cases needed, nothing is replayed for that family, and it abstains with `holdout_below_floor_minimum`. Add traced cases for it.
 - `shortlist_candidate_left_out`: a model named with `--candidate` cannot be tried in a family, with the reason.
 - `shortlist_no_capable_candidates`: a call site of a family needs tool calls or structured output and no model in the catalog other than the recorded one supports it; the message names the step, the capability and how many models the catalog lists. It is printed once per family. A swap has to work at every call site of a family, so nothing is replayed for that family, not even its other call sites, and it abstains with `no_capable_candidates`. If the catalog publishes no supported parameters, pass `--catalog-reference <url>`.
 - `newer_release_date_unknown`: the catalog gives a family's recorded model no release date, so `--include-newer` adds no models there.

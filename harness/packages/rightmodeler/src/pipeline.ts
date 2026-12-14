@@ -1267,6 +1267,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     selection.emptiedByWindow,
   );
   reportNewerAndPricierCandidates(context, plan, known, candidates);
+  reportFamiliesNotReplayed(context, plan, known, candidates);
   const referenceFamilyByStepId = referenceFamiliesByStep(
     plan,
     candidates,
@@ -4739,6 +4740,67 @@ function reportNewerAndPricierCandidates(
   }
 }
 
+// A family that is skipped before any replay, because its recorded model is
+// the cheapest priced one or its held-out half is too small, is named with
+// why and what to do.
+function reportFamiliesNotReplayed(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  known: readonly ModelCatalogEntry[],
+  candidates: readonly StepShortlist[],
+): void {
+  for (const { familyId, abstainReason } of [...plan.familyPlans].sort(
+    (left, right) => compareText(left.familyId, right.familyId),
+  )) {
+    if (abstainReason?.reason !== "holdout_below_floor_minimum") continue;
+    context.reporter.warning(
+      "family_holdout_below_minimum",
+      `Family ${familyId}: ${abstainReason.observed} held-out cases of the ${abstainReason.required} needed (about ${2 * abstainReason.required} traced cases in all); nothing is replayed for it. Add traced cases for this family.`,
+    );
+  }
+  if (plan.namedCandidates.length > 0) return;
+  for (const family of [
+    ...new Set(plan.steps.map(({ family }) => family)),
+  ].sort(compareText)) {
+    const steps = plan.steps.filter((step) => step.family === family);
+    const assignments = steps.map(({ stepId }) =>
+      candidates.find((assignment) => assignment.stepId === stepId),
+    );
+    if (
+      assignments.some(
+        (assignment) =>
+          assignment === undefined ||
+          assignment.abstention !== undefined ||
+          assignment.candidates.length > 0,
+      )
+    ) {
+      continue;
+    }
+    for (const step of steps) {
+      const resolution = resolveStepModel(known, step);
+      if (resolution.kind !== "exact" && resolution.kind !== "resolved") {
+        continue;
+      }
+      const price = blendedPrice(resolution.model);
+      if (
+        price !== null &&
+        !known.some(
+          (model) =>
+            model.id !== resolution.model.id &&
+            blendedPrice(model) !== null &&
+            blendedPrice(model)! < price,
+        )
+      ) {
+        context.reporter.warning(
+          "shortlist_no_cheaper_candidates",
+          `Family ${family}: no catalog model costs less than the recorded model ${resolution.model.id}, so nothing is replayed for it; pass --include-newer to try newer models at any price, or name models with --candidate <id>.`,
+        );
+        break;
+      }
+    }
+  }
+}
+
 function lowerFirst(text: string): string {
   return `${text[0]!.toLowerCase()}${text.slice(1)}`;
 }
@@ -4965,6 +5027,7 @@ async function executeReplay(
     selection.emptiedByWindow,
   );
   reportNewerAndPricierCandidates(context, plan, known, candidates);
+  reportFamiliesNotReplayed(context, plan, known, candidates);
   const referenceFamilyByStepId = referenceFamiliesByStep(
     plan,
     candidates,
@@ -7826,15 +7889,19 @@ interface ReportData {
   }>;
   receipts: FamilyReceipt[];
   // The kernel's diagnosis, or a class the report names itself (a family
-  // whose only blocker is confirmation) with an action in words.
+  // whose only blocker is confirmation, a family skipped before any replay)
+  // with an action in words.
   blockedFamilies: Array<{
     familyId: string;
     diagnosis: {
-      issueClass: Diagnosis["issueClass"] | "confirmation";
+      issueClass: Diagnosis["issueClass"] | "confirmation" | "not-replayed";
       nextAction: string;
       triggerCaseIds: readonly string[];
     };
   }>;
+  // Present only when a family was skipped before any replay; it has no gate
+  // rows, so other reports are unchanged.
+  notReplayedFamilies?: string[];
   apply: Array<{
     runSpecDigest: string;
     repo: string;
@@ -7889,6 +7956,44 @@ interface CostsMoreRow {
   // Present only for a family with tool cases, where the preference is not
   // asked.
   toolCases?: true;
+}
+
+// The next action for a family skipped before any replay, or undefined for a
+// family that was replayed. Its abstain reason and verdict stay as stored.
+export function notReplayedAction(
+  family: Pick<FamilyOutcome, "familyId" | "verdict">,
+  plan: Pick<z.infer<typeof replayPlanSchema>, "steps">,
+  candidates: readonly Pick<
+    z.infer<typeof replayOutputSchema>["candidates"][number],
+    "stepId" | "candidates"
+  >[],
+): string | undefined {
+  const { verdict } = family;
+  const reason = verdict.abstainReason;
+  if (
+    verdict.decision !== "abstain" ||
+    verdict.nExecutions !== 0 ||
+    reason === undefined
+  ) {
+    return undefined;
+  }
+  if (reason.reason === "holdout_below_floor_minimum") {
+    return `Add traced cases: ${reason.observed} held-out cases of the ${reason.required} needed (about ${2 * reason.required} traced cases in all).`;
+  }
+  if (reason.reason === "no_capable_candidates") {
+    return "No catalog model serves every call site: see the shortlist warnings, or name a capable model with --candidate <id>.";
+  }
+  const stepIds = new Set(
+    plan.steps
+      .filter((step) => step.family === family.familyId)
+      .map(({ stepId }) => stepId),
+  );
+  const assignments = candidates.filter(({ stepId }) => stepIds.has(stepId));
+  return reason.reason === "selection_missing_shortlist_verdicts" &&
+    assignments.length > 0 &&
+    assignments.every((assignment) => assignment.candidates.length === 0)
+    ? "No candidate was shortlisted: see the shortlist warnings, or name models with --candidate <id>."
+    : undefined;
 }
 
 export function blockedFamilyDiagnosis(
@@ -8387,6 +8492,12 @@ async function buildReport(
   );
   const toolSteps = toolStepRows(plan, aggregationFacts);
   const routeLeftOut = leftOutByRoute(plan.familyPlans);
+  const notReplayed = new Map(
+    decisionOutput.families.flatMap((family) => {
+      const action = notReplayedAction(family, plan, replay.candidates);
+      return action === undefined ? [] : [[family.familyId, action] as const];
+    }),
+  );
   return {
     verdicts,
     families: decisionOutput.families,
@@ -8410,7 +8521,7 @@ async function buildReport(
       ...Object.entries(plan.sampleSizes).map(([family, value]) => ({
         name: "replay sample size",
         family,
-        value,
+        value: notReplayed.has(family) ? 0 : value,
       })),
       ...replay.candidates.map(({ stepId, droppedByTop }) => ({
         name: "droppedByTop",
@@ -8444,9 +8555,23 @@ async function buildReport(
     candidateErrors: candidateErrorReport(ledger, plan, replay),
     receipts,
     blockedFamilies: decisionOutput.families.flatMap((family) => {
-      const blocked = blockedFamilyDiagnosis(family, aggregationFacts);
+      const action = notReplayed.get(family.familyId);
+      const blocked =
+        action === undefined
+          ? blockedFamilyDiagnosis(family, aggregationFacts)
+          : {
+              familyId: family.familyId,
+              diagnosis: {
+                issueClass: "not-replayed" as const,
+                nextAction: action,
+                triggerCaseIds: [],
+              },
+            };
       return blocked === undefined ? [] : [blocked];
     }),
+    ...(notReplayed.size === 0
+      ? {}
+      : { notReplayedFamilies: [...notReplayed.keys()] }),
     apply: lifecycleReport(ledger.lifecycleEvents),
     ...(codeContext === undefined ? {} : { codeContext }),
     ...(callerKeyed.length === 0 ? {} : { callerKeySites: callerKeyed }),
@@ -8618,7 +8743,10 @@ function renderReport(report: ReportData): string {
     "| Family | Gate | Result | Reason |",
     "| --- | --- | --- | --- |",
     ...report.families.flatMap((family) =>
-      family.gates.map(
+      (report.notReplayedFamilies?.includes(family.familyId)
+        ? []
+        : family.gates
+      ).map(
         (gate) =>
           `| ${family.familyId} | ${gate.id} | ${gate.pass ? "pass" : "fail"} | ${gate.reason} |`,
       ),

@@ -195,7 +195,11 @@ and whatever its release date; it still needs a per-token price, and a zero-pric
 `--include-free`. Each step's `droppedByReleaseWindow` counts the models the window left out. A
 family whose shortlist is empty abstains with `selection_missing_shortlist_verdicts`; when the window emptied a call
 site, the run warns `shortlist_no_recent_candidates`, and when no call site has a candidate it
-stops with exit 2 `no_recent_candidates`.
+stops with exit 2 `no_recent_candidates`. When no catalog model costs less than the recorded
+model, the run warns `shortlist_no_cheaper_candidates`; a family with too few held-out cases is
+not replayed either and the run warns `family_holdout_below_minimum`. The report lists such a
+family under Blocked families as `not-replayed` with what to do, with no gate rows and a replay
+sample size of 0.
 
 A candidate whose blended list price is above the recorded model's at any call site of the family
 with a known recorded price is report only (`report_only_candidate`, before any spend). It goes

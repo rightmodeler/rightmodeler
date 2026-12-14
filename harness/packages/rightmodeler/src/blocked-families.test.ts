@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import {
   blockedFamilyDiagnosis,
   familyDecision,
+  notReplayedAction,
   withConfirmation,
 } from "./pipeline.js";
 
@@ -155,6 +156,57 @@ describe("blocked families", () => {
               },
             },
       );
+    }
+  });
+
+  // Exhaustive over the family outcomes {replayed recommend, replayed
+  // abstain, empty shortlist, empty shortlist with a candidate left,
+  // held-out half too small, no capable candidate}.
+  it("exhaustive: names the action only for a family skipped before any replay", () => {
+    const plan = { steps: [{ family: "f", stepId: "s" }] } as Parameters<
+      typeof notReplayedAction
+    >[1];
+    const none = [{ stepId: "s", candidates: [] }];
+    const one = [
+      { stepId: "s", candidates: [{ id: candidateId }] },
+    ] as unknown as typeof none;
+    const notRun = (reason: string, observed: number, required: number) => ({
+      ...verdict("abstain", { reason, observed, required }),
+      nExecutions: 0,
+    });
+    const cases: Array<[FamilyVerdict, typeof none, string | undefined]> = [
+      [verdict("recommend"), one, undefined],
+      [
+        verdict("abstain", {
+          reason: "insufficient_availability",
+          observed: 0.5,
+          required: 0.7,
+        }),
+        one,
+        undefined,
+      ],
+      [
+        notRun("selection_missing_shortlist_verdicts", 0, 1),
+        none,
+        "No candidate was shortlisted: see the shortlist warnings, or name models with --candidate <id>.",
+      ],
+      [notRun("selection_missing_shortlist_verdicts", 0, 1), one, undefined],
+      [
+        notRun("holdout_below_floor_minimum", 20, 22),
+        [],
+        "Add traced cases: 20 held-out cases of the 22 needed (about 44 traced cases in all).",
+      ],
+      [
+        notRun("no_capable_candidates", 0, 1),
+        none,
+        "No catalog model serves every call site: see the shortlist warnings, or name a capable model with --candidate <id>.",
+      ],
+    ];
+    for (const [familyVerdict, candidates, action] of cases) {
+      expect(
+        notReplayedAction(family(familyVerdict), plan, candidates),
+        familyVerdict.abstainReason?.reason ?? familyVerdict.decision,
+      ).toBe(action);
     }
   });
 
