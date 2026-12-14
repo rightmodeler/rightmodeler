@@ -141,7 +141,8 @@ export interface PlanAdapter {
   checkLogin(run: RunCli): Promise<void>;
   // isDefault marks the model the user has set up as the CLI's default, read
   // from the CLI's own settings without a model call; leftOut gives why the
-  // route never calls a model the CLI knows.
+  // route never calls a model the CLI knows, and excluded marks a listed model
+  // left out for its billing.
   listModels(
     run: RunCli,
     env: NodeJS.ProcessEnv,
@@ -151,6 +152,7 @@ export interface PlanAdapter {
       readonly contextWindow?: number;
       readonly isDefault?: boolean;
       readonly leftOut?: string;
+      readonly excluded?: "fable" | "1m";
     }>
   >;
   call(
@@ -477,6 +479,22 @@ export function createPlanProvider(
       const priced = await knownModels();
       const entries: ModelCatalogEntry[] = [];
       const unpriced: string[] = [];
+      const excluded = listed.filter((entry) => entry.excluded !== undefined);
+      if (excluded.length > 0) {
+        const one = excluded.length === 1;
+        const reasons = [
+          ...(excluded.some((entry) => entry.excluded === "fable")
+            ? ["Fable models"]
+            : []),
+          ...(excluded.some((entry) => entry.excluded === "1m")
+            ? ["1M-context variants"]
+            : []),
+        ].join(" and ");
+        options.warning?.(
+          "plan_model_excluded",
+          `${adapter.command} lists ${excluded.map(({ cliModel }) => cliModel).join(", ")}; ${one ? "it is" : "they are"} left out because Claude Code can bill ${reasons} to usage credits without asking in non-interactive mode.`,
+        );
+      }
       for (const { cliModel, contextWindow, isDefault, leftOut } of listed) {
         if (leftOut !== undefined) {
           leftOutByName.set(cliModel, leftOut);

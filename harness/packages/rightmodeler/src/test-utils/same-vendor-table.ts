@@ -204,7 +204,9 @@ export function sameVendorTable(
               value.code !== "call_sites_collapsed" &&
               // Says how many calls a login judge runs at a time, whatever
               // the judge-vendor rule does.
-              value.code !== "login_judge_concurrency"
+              value.code !== "login_judge_concurrency" &&
+              // The fake claude lists Fable models; plan-route tests cover it.
+              value.code !== "plan_model_excluded"
             ) {
               warnings.add(value.code);
             }

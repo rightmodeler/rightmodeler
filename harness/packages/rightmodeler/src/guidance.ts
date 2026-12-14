@@ -158,6 +158,11 @@ type RouteStreams = PromptStreams & {
   readonly saved?: { readonly route: ModelRoute; readonly flags: string };
   readonly hasEnv: (name: string) => boolean;
   readonly priceList: string;
+  // Whether an endpoint's model list publishes prices; undefined when the
+  // list cannot be read, for example while its key is not set.
+  readonly publishesPrices?: (
+    api: ModelRouteApi,
+  ) => Promise<boolean | undefined>;
 };
 
 export function isApiKeyEnvName(value: string): boolean {
@@ -368,7 +373,27 @@ async function askApi(
       ? `${apiKeyEnv} is set.\n`
       : `${apiKeyEnv} is not set in this shell. Set it in your own shell before replay; rightmodeler never asks for the key and never stores it.\n`,
   );
-  return { preset, baseUrl, apiKeyEnv };
+  const api = { preset, baseUrl, apiKeyEnv };
+  // Another endpoint may list no prices; then its price list is saved too.
+  if (preset !== "other" || (await options.publishesPrices?.(api)) !== false) {
+    return api;
+  }
+  const listed = await question(
+    options,
+    `This endpoint publishes no prices. Price list URL or file [${options.priceList}]: `,
+    () => true,
+  );
+  if (listed.cancelled) return undefined;
+  const answer = listed.answer.trim();
+  return {
+    ...api,
+    catalogReference:
+      answer === ""
+        ? options.priceList
+        : /^https?:\/\//iu.test(answer)
+          ? answer
+          : resolve(answer),
+  };
 }
 
 async function consented(

@@ -127,7 +127,8 @@ fi
 ```
 
 Both help commands must exit 0. If either exits 10 or greater, stop and report the
-installation or command-line failure. There is no fallback engine.
+installation or command-line failure. Running `rightmodeler` with no command prints the help and
+exits 2 (`missing_command`), which is not a failure. There is no fallback engine.
 
 Compare the version the CLI prints with the version this runbook is for:
 
@@ -187,8 +188,9 @@ Previewing is read-only and needs neither traces nor provider credentials:
 
 Require exit 0. Parse stdout as one JSON object. Its `stages` array names each stage
 and marks it `pending`, `stale`, or `complete`; `executedStages` must be empty.
-Present the stage plan before starting the run. A parse failure is a runtime failure,
-not an empty plan.
+This first look shows the store as it is, for the options it was given. A parse failure is
+a runtime failure, not an empty plan. Before the run, section 5 previews the plan of the
+exact command it will run; present that plan, not this one.
 
 ## 5. Run through the agreed stage
 
@@ -253,8 +255,13 @@ You may choose the judge model with `--judge-model <id>` (a model the judge's ro
 default, and on an API route rightmodeler ranks the judge. When you are unsure which model
 should judge, ask the user.
 
-This run never reads a route saved by an interactive `init` or `estimate`. To reuse one, ask
-the user for the flags that run printed.
+Without a route flag (`--route`, `--base-url`, `--api-key-env` or `--header`), `init` and
+`estimate` use the model route saved for this repository and say so with a `saved_model_route`
+warning that gives it as flags. So before asking the user for a provider, run `estimate`
+without route flags: when it prints `saved_model_route`, leave `PROVIDER_BASE_URL` empty and
+`ROUTE_ARGS` empty and tell the user which route will be used. On a store whose replay was
+made with other options, `init` keeps that replay instead and prints `saved_model_route_not_used`
+with the flags that replay on the saved route; pass them only after the user agrees to the new replay's spend.
 
 Leave `CANDIDATE_ARGS` empty unless the user named models to try, asked for newer models, or
 asked for older or specific release dates, for example
@@ -284,7 +291,27 @@ CAP_ARGS=()
 if [ -n "$MAX_COST_USD" ]; then
   CAP_ARGS=(--max-cost-usd "$MAX_COST_USD")
 fi
+```
 
+Preview the plan of the exact run with the same arguments. Route, candidate and API options
+change which stages are stale, so a preview without them can show complete stages that the
+run will replay and pay for:
+
+```bash
+"${RIGHTMODELER[@]}" init --plan \
+  --through "$THROUGH" \
+  --traces "$TRACES" \
+  "${ROUTE_ARGS[@]}" \
+  "${CANDIDATE_ARGS[@]}" \
+  "${API_ARGS[@]}" \
+  "${CAP_ARGS[@]}" \
+  --output json \
+  --repo "$REPO"
+```
+
+Read it as in section 4 and present its stage plan, then run:
+
+```bash
 if "${RIGHTMODELER[@]}" init \
   --yes \
   --through "$THROUGH" \
@@ -437,10 +464,16 @@ event with its `code` and `message`; on a plan route these include `plan_route_k
 `plan_usage_warning`, `codex_global_instructions`, `judge_vendor_candidates_dropped`,
 `same_vendor_judge`, `judge_vendor_family_left_out`, `same_vendor_grades_unused`,
 `judge_default_model_unused`, `judge_model_unused`, `login_judge_concurrency`, `judge_call_failed`,
-and `plan_route_cases_left_out`. Any command can add `skill_outdated` when an installed copy of
+`plan_model_excluded` (the Claude models the login route leaves out), and
+`plan_route_cases_left_out`. `init` and `estimate` can add `saved_model_route` and
+`saved_model_route_not_used` (section 5). Any command can add `skill_outdated` when an installed copy of
 this skill is older than the CLI. Candidate selection can add `release_window_skipped`,
-`shortlist_no_recent_candidates`, `shortlist_newer_sibling`, `shortlist_kept_with_results`, `shortlist_cut_for_holdout`, `shortlist_candidate_left_out`,
-`shortlist_no_capable_candidates`, `newer_release_date_unknown`, `report_only_candidate`, and
+`shortlist_no_recent_candidates`, `shortlist_no_cheaper_candidates`,
+`family_holdout_below_minimum`, `shortlist_newer_sibling`, `shortlist_kept_with_results`,
+`shortlist_cut_for_holdout`, `shortlist_candidate_left_out`,
+`shortlist_no_capable_candidates`, `newer_release_date_unknown`, `report_only_candidate`,
+`scrub_in_expected_output` (scrubbing put a placeholder in accepted outputs, so a family whose
+answer is an email address or phone number is graded against the placeholder), and
 `scanned_model_not_in_catalog` (the model written in the code is not in the catalog, so the model
 the recorded cases ran is used, and `apply` will not edit that call). A rerun can add
 `models_listed_since_last_run`, which names the newly listed models that qualify as candidates
@@ -465,7 +498,10 @@ or a JSON object) is graded against the one the user accepted, and no tool is ru
 with such steps, relay the report's `Tool and JSON steps (held-out half)` table: per candidate, the
 answers judged equivalent (including answers identical to the accepted one, which pass with no
 judge call; the report's judge line counts them), judged not equivalent, invalid output (failed
-without a judge call), and no answer within the limit. Never say that replay ran the user's tools or validated the whole
+without a judge call), and no answer within the limit. When the report lists a family under Blocked
+families as `answers-cut-off`, say that the candidate's answers were cut off at the replay output
+limit and that more cases will not help; relay its action (another candidate, or for a reasoning
+candidate more room with the release policy's `reasoningOutputTokens`). Never say that replay ran the user's tools or validated the whole
 agent; only sandbox confirmation runs the app. A family whose steps follow the model's own earlier
 tool calls shows `recommend (unconfirmed)` until `confirm` runs with `--modeb-config`. When such a
 family is replayed on a call site that takes its functionId from the caller, sandbox confirmation

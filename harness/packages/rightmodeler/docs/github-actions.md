@@ -12,7 +12,7 @@ This workflow runs rightmodeler in GitHub Actions with the job's built-in `GITHU
 ## Setup
 
 1. Let GitHub Actions open pull requests. In the repository settings, under Actions, General, Workflow permissions, turn on "Allow GitHub Actions to create and approve pull requests", or run `gh api -X PUT repos/<owner>/<repo>/actions/permissions/workflow -F can_approve_pull_request_reviews=true`. This is the only repository setting the workflow needs. In a repository owned by an organization, the organization must allow it first.
-2. Set the repository variable `RIGHTMODELER_PROVIDER_BASE_URL` and the repository secret `RIGHTMODELER_PROVIDER_API_KEY`, for example with `gh variable set` and `gh secret set`.
+2. Set the repository variable `RIGHTMODELER_PROVIDER_BASE_URL` and the repository secret `RIGHTMODELER_PROVIDER_API_KEY`, for example with `gh variable set` and `gh secret set`. If the variable is unset, `init` stops with `invalid_option` before any stage.
 3. Commit traces under `traces/`, or change `RIGHTMODELER_TRACES` and the `paths` filter together.
 4. Change `main` if the default branch has another name, and adjust `RIGHTMODELER_MAX_COST_USD`.
 5. Save the workflow below as `.github/workflows/rightmodeler.yml`.

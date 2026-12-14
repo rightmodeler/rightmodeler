@@ -199,6 +199,7 @@ describe("packed CLI bundle", () => {
         "dist-bundle/proxy/container-supervisor.mjs",
         "dist-bundle/proxy/headers.js",
         "dist-bundle/proxy/proxy-runtime.mjs",
+        "dist-bundle/skill/SKILL.md",
         "dist-bundle/transport/stream.js",
       ].map((path) => access(join(installedRoot, path))),
     );
@@ -341,6 +342,7 @@ describe("packed CLI bundle", () => {
         "dist-bundle/proxy/container-supervisor.mjs",
         "dist-bundle/proxy/headers.js",
         "dist-bundle/proxy/proxy-runtime.mjs",
+        "dist-bundle/skill/SKILL.md",
         "dist-bundle/transport/stream.js",
         ...docs,
         "package.json",
@@ -467,6 +469,7 @@ async function assertPackedDocumentation(
       .sort(),
   ).toEqual([
     "README.md",
+    "dist-bundle/skill/SKILL.md",
     "docs/commands.md",
     "docs/evaluators.md",
     "docs/exit-codes.md",
@@ -521,6 +524,12 @@ async function assertPackedDocumentation(
       stdout: `${await readFile(join(installedRoot, "docs", `${name}.md`), "utf8")}\n`,
     });
   }
+  // The installed package prints the skill its build copied from the source.
+  expect(await runInstalled(binary, ["docs", "skill"], cwd)).toEqual({
+    code: 0,
+    stderr: "",
+    stdout: `${await readFile(new URL("../../../../skills/rightmodeler/SKILL.md", import.meta.url), "utf8")}\n`,
+  });
 }
 
 async function collectMarkdown(root: string): Promise<string[]> {

@@ -244,7 +244,7 @@ Planning warns with `caller_key_binding`, once per such call, when the shortlist
 src/lib/llm.ts:12 takes its functionId from the caller. Families enrich-keywords, enrich-summary, router are replayed on it by the functionId in their traces, not by a literal in the code. apply will not edit this call.
 ```
 
-The report adds the section `Call sites that take their functionId from the caller`, with each call and its families, and each `estimate` entry for such a step names its `family` and `binding: caller_key`. A family that abstains at planning has no step on the call and is named in neither place.
+The report adds the section `Call sites that take their functionId from the caller`, with each call and its families, and each `estimate` entry for such a step names `binding: caller_key` beside its `family`, call site and current model. A family that abstains at planning has no step on the call and is named in neither place.
 
 `apply` never edits such a call, because a model change there applies to every family it serves. When the call writes the model itself as a literal, as in `model: gateway("acme/large-1")`, it refuses with `shared_call_site`:
 

@@ -252,6 +252,10 @@ describe("built CLI through plan routes", () => {
           "ANTHROPIC_API_KEY is set; rightmodeler keeps it away from claude so your plan is used, not a key.",
         ],
       );
+      // The fake claude lists two Fable models: named once in the run.
+      expect(warningMessages(result.stderr, "plan_model_excluded")).toEqual([
+        "claude lists claude-fable-5-1, claude-fable-5; they are left out because Claude Code can bill Fable models to usage credits without asking in non-interactive mode.",
+      ]);
       const records = await stubRecords(run.root, "first");
       expect(modelCalls(records).length).toBeGreaterThan(0);
       // Every claude start that is not the model list names its model.
@@ -1840,7 +1844,7 @@ describe("built CLI through plan routes", () => {
 
       expect(result.code, result.stderr).toBe(0);
       expect(warningMessages(result.stderr, "report_only_candidate")).toEqual([
-        "Family summarize: acme/max-1 costs more than the recorded model acme/small-1 (3 vs 0.35 USD per million tokens); it is replayed, judged and reported, and rightmodeler will not open a pull request for it.",
+        "acme/max-1 costs more than the recorded model in family summarize (recorded acme/small-1, 3 vs 0.35 USD per million tokens); it is replayed, judged and reported, and rightmodeler will not open a pull request for it.",
       ]);
       const storeRoot = join(repo, ".rightmodeler");
       const ledger = await readLedger(new FsStore(storeRoot), "project");

@@ -34,6 +34,7 @@ import type { CliIo } from "./protocol.js";
 import { codexRollout } from "./test-utils/codex-rollout.js";
 import { hermeticPath, linkFakeCli } from "./test-utils/fake-cli.js";
 import { makeGitFixture } from "./test-utils/git-fixture.js";
+import { startStub, startUnpricedCatalogStub } from "./test-utils/e2e.js";
 import { promptAnswers } from "./test-utils/prompt-answers.js";
 
 const temporaryDirectories: string[] = [];
@@ -685,6 +686,151 @@ describe("CLI exit codes", () => {
     }
   });
 
+  // Exhaustive over --base-url values x the commands that take it: an empty
+  // or relative value is refused before any stage starts.
+  it("exhaustive: refuses an empty or unparsable --base-url before any stage", async () => {
+    const missingRepo = join(tmpdir(), "rightmodeler-no-such-repo-base-url");
+    const values: Array<[string, boolean]> = [
+      ["", false],
+      ["   ", false],
+      ["not a url", false],
+      ["/v1", false],
+      ["http://127.0.0.1:1/v1", true],
+      ["https://x.example/v1", true],
+    ];
+    for (const command of ["init", "estimate", "replay", "confirm"]) {
+      for (const [value, accepted] of values) {
+        const output = captureIo();
+        const label = `${command} ${JSON.stringify(value)}`;
+        const code = await executeCli(
+          [
+            "--output",
+            "jsonl",
+            "--repo",
+            missingRepo,
+            command,
+            "--base-url",
+            value,
+            "--api-key-env",
+            "RIGHTMODELER_BASE_URL_TEST_KEY",
+            "--traces",
+            missingRepo,
+          ],
+          output.io,
+        );
+        const events = `${output.stdout()}${output.stderr()}`
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                code?: string;
+                message?: string;
+                event?: string;
+              },
+          );
+        const refusal = events.find(
+          ({ code, message }) =>
+            code === "invalid_option" && message?.startsWith("--base-url"),
+        );
+        if (accepted) {
+          expect(refusal, label).toBeUndefined();
+        } else {
+          expect(code, label).toBe(2);
+          expect(refusal?.message, label).toBe(
+            "--base-url is empty or not a URL; set it to the provider's OpenAI-compatible base URL (in GitHub Actions, the RIGHTMODELER_PROVIDER_BASE_URL variable).",
+          );
+        }
+      }
+    }
+    // On a repository with traces, nothing starts either.
+    const { repo, older } = await fixture();
+    const output = captureIo();
+    expect(
+      await executeCli(
+        [
+          "--output",
+          "jsonl",
+          "--repo",
+          repo,
+          "init",
+          "--base-url",
+          "",
+          "--api-key-env",
+          "RIGHTMODELER_BASE_URL_TEST_KEY",
+          "--traces",
+          older,
+        ],
+        output.io,
+      ),
+    ).toBe(2);
+    expect(output.stdout()).not.toContain("stage_started");
+    expect(output.stderr()).toContain('"code":"invalid_option"');
+  });
+
+  // Exhaustive over a small set of command lines: only a missing command
+  // exits 2 (needs input); a broken command line stays a usage error.
+  it("exhaustive: prints help and exits 2 when no command is given", async () => {
+    const table: Array<[readonly string[], number, string]> = [
+      [[], 2, "human"],
+      [["--repo", "."], 2, "human"],
+      [["--output", "json"], 2, "json"],
+      [["--output", "jsonl"], 2, "jsonl"],
+      [["bogus"], 10, "human"],
+      [["--output", "json", "bogus"], 10, "json"],
+      [["init", "--bogus"], 10, "human"],
+    ];
+    for (const [argv, exit, mode] of table) {
+      const output = captureIo();
+      expect(await executeCli(argv, output.io), argv.join(" ")).toBe(exit);
+      expect(output.stdout(), argv.join(" ")).toBe("");
+      if (exit === 2 && mode === "human") {
+        expect(output.stderr()).toContain(
+          "Usage: rightmodeler [options] [command]",
+        );
+      }
+      if (exit === 2 && mode !== "human") {
+        expect(JSON.parse(output.stderr().trim())).toEqual({
+          code: "missing_command",
+          message: expect.stringContaining("Usage: rightmodeler"),
+          remedy:
+            "Pass a command, for example rightmodeler init; rightmodeler --help lists them.",
+        });
+      }
+    }
+  });
+
+  // report writes report.md beside the store's own data; the report data
+  // itself is printed with --output json, never written as report.json.
+  it("describes report by the file it writes", async () => {
+    const output = captureIo();
+    expect(await executeCli(["report", "--help"], output.io)).toBe(0);
+    expect(output.stdout()).toContain(
+      "write report.md; with --output json, also print the report data",
+    );
+    expect(output.stdout()).not.toContain("report.json");
+  });
+
+  it("prints the skill built from skills/rightmodeler and names it near the top of the help", async () => {
+    const skill = captureIo();
+    expect(await executeCli(["docs", "skill"], skill.io)).toBe(0);
+    expect(skill.stdout()).toBe(
+      `${await readFile(new URL("../../../../skills/rightmodeler/SKILL.md", import.meta.url), "utf8")}\n`,
+    );
+
+    const list = captureIo();
+    expect(await executeCli(["docs", "--output", "json"], list.io)).toBe(0);
+    expect(list.stdout()).toContain('"skill"');
+
+    const help = captureIo();
+    expect(await executeCli(["--help"], help.io)).toBe(0);
+    const lines = help.stdout().split("\n");
+    expect(lines.slice(0, 5).join("\n")).toContain(
+      "Coding agents: run rightmodeler docs skill for the runbook to drive it.",
+    );
+  });
+
   it("prints packaged documentation and rejects unknown names", async () => {
     const list = captureIo();
     expect(await executeCli(["docs"], list.io)).toBe(0);
@@ -1263,11 +1409,11 @@ describe("CLI model routes", () => {
       ],
       [
         ["init", "--judge-route", "api"],
-        "--judge-route needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use in a terminal (run init in a terminal without route flags once to choose and save one)",
+        "--judge-route needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use (run init in a terminal without route flags once to choose and save one)",
       ],
       [
         ["init", "--judge-route", "claude-login"],
-        "--judge-route needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use in a terminal (run init in a terminal without route flags once to choose and save one)",
+        "--judge-route needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use (run init in a terminal without route flags once to choose and save one)",
       ],
       [["init", ...bothPlan, ...api], apiOnlyMessage],
       [["init", ...bothPlan, "--api-key-env", "PROVIDER_KEY"], apiOnlyMessage],
@@ -1818,8 +1964,6 @@ describe("CLI model route question", () => {
   }, 120_000);
 
   it.each([
-    { name: "machine output", args: ["--output", "json", "init"], tty: true },
-    { name: "no terminal", args: ["init"], tty: false },
     {
       name: "route flags",
       args: ["init", "--route", "codex-login", "--judge-route", "claude-login"],
@@ -1837,41 +1981,73 @@ describe("CLI model route question", () => {
       tty: true,
     },
     { name: "header", args: ["init", "--header", "x-a: b"], tty: true },
-    { name: "plan", args: ["init", "--plan"], tty: true },
     {
       name: "through shortlist",
       args: ["init", "--through", "shortlist"],
       tty: true,
     },
   ])(
-    "never asks or reads a saved route with machine output, without a terminal, with a route or API flag, with --plan, or with --through shortlist ($name)",
+    "never asks or reads a saved route with a route or API flag, or with --through shortlist ($name)",
     async ({ args, tty }) => {
       const { root, repo, homeDir } = await routeRepo();
       const clis = await planClis(root, ["claude", "codex"]);
       await saveModelRoute({ repo }, otherUnset);
       const run = terminal(homeDir, [""], clis.env, tty);
-      const code = args.includes("--plan") ? 0 : 2;
 
       expect(
         await executeCli([...args, "--repo", repo], run.io, run.runtime),
-      ).toBe(code);
-      if (code === 2) expect(run.stderr()).toContain(noTraces);
+      ).toBe(2);
+      expect(run.stderr()).toContain(noTraces);
       expect(run.stdout()).not.toContain(question);
       expect(run.stdout()).not.toContain("saved for this repository");
+      expect(`${run.stdout()}${run.stderr()}`).not.toContain(
+        "model route saved for this repository",
+      );
       expect(run.stdout()).not.toContain("Using the saved model route");
       expect(await clis.records()).toEqual([]);
     },
   );
 
-  it("never reads the saved route in a non-interactive run", async () => {
-    const { root, repo, homeDir } = await routeRepo(demoAppPath);
-    const clis = await planClis(root, ["claude", "codex"]);
-    await saveModelRoute({ repo }, otherUnset);
-    for (const args of [
-      ["--output", "json", "init"],
-      ["init", "--yes"],
-    ]) {
-      const run = terminal(homeDir, [], clis.env, false);
+  // An agent runs without a terminal, often with machine output; a plan
+  // previews the run it stands for. Each uses the saved route without asking
+  // and says so in one line.
+  it.each([
+    {
+      name: "machine output",
+      args: ["--output", "json", "init"],
+      tty: true,
+      line: `${JSON.stringify({ event: "warning", code: "saved_model_route", message: `Using the model route saved for this repository: ${otherUnsetFlags}. --route, --base-url, --api-key-env or --header replace it; --judge-route changes only the judge.` })}\n`,
+      stream: "stderr",
+    },
+    {
+      name: "no terminal",
+      args: ["init"],
+      tty: false,
+      line: `WARNING: Using the model route saved for this repository: ${otherUnsetFlags}. --route, --base-url, --api-key-env or --header replace it; --judge-route changes only the judge.\n`,
+      stream: "stderr",
+    },
+    {
+      name: "no terminal, --yes",
+      args: ["init", "--yes"],
+      tty: false,
+      line: `WARNING: Using the model route saved for this repository: ${otherUnsetFlags}.`,
+      stream: "stderr",
+    },
+    {
+      name: "plan",
+      args: ["init", "--plan"],
+      tty: true,
+      line: `Using the saved model route: ${otherUnsetFlags}\n`,
+      stream: "stdout",
+    },
+  ] as const)(
+    "uses the saved route without asking and says so ($name)",
+    async ({ args, tty, line, stream }) => {
+      const { root, repo, homeDir } = await routeRepo(demoAppPath);
+      const clis = await planClis(root, ["claude", "codex"]);
+      await saveModelRoute({ repo }, otherUnset);
+      const run = terminal(homeDir, [""], clis.env, tty);
+      const plan = (args as readonly string[]).includes("--plan");
 
       expect(
         await executeCli(
@@ -1879,13 +2055,123 @@ describe("CLI model route question", () => {
           run.io,
           run.runtime,
         ),
-        args.join(" "),
-      ).toBe(2);
-      expect(run.stderr(), args.join(" ")).toContain(noProvider);
-      expect(run.stdout(), args.join(" ")).not.toContain(
-        "Using the saved model route",
+      ).toBe(plan ? 0 : 2);
+      // The saved route reaches replay, which refuses its unset key.
+      if (!plan) expect(run.stderr()).toContain(unsetKey);
+      expect(run[stream]()).toContain(line);
+      expect(run.stdout()).not.toContain(question);
+      expect(await clis.records()).toEqual([]);
+    },
+    120_000,
+  );
+
+  it("saves a price list for another endpoint that lists no prices, and the next run uses it", async () => {
+    const { root, repo, homeDir } = await routeRepo(demoAppPath);
+    const { env } = await planClis(root, []);
+    const priced = await startStub();
+    const unpriced = await startUnpricedCatalogStub();
+    try {
+      const key = "RM_FN21_ENDPOINT_KEY";
+      vi.stubEnv(key, "fn21-secret");
+      const keyEnv = { ...env, [key]: "fn21-secret" };
+      const prices = join(root, "prices.json");
+      await writeFile(
+        prices,
+        await (
+          await fetch(`http://127.0.0.1:${priced.port}/v1/models`, {
+            headers: { authorization: "Bearer fn21-secret" },
+          })
+        ).text(),
       );
+      const url = `http://127.0.0.1:${unpriced.port}/v1`;
+      const asked = terminal(homeDir, ["2", "5", url, key, prices], keyEnv);
+
+      expect(
+        await executeCli(
+          ["estimate", "--traces", validTracePath, "--repo", repo],
+          asked.io,
+          asked.runtime,
+        ),
+        asked.stderr(),
+      ).toBe(0);
+      expect(asked.stdout()).toContain(
+        "This endpoint publishes no prices. Price list URL or file [https://ai-gateway.vercel.sh/v1/models]: ",
+      );
+      expect(JSON.parse((await savedRoute(repo))!)).toEqual({
+        version: 1,
+        route: "api",
+        judgeRoute: "api",
+        api: {
+          preset: "other",
+          baseUrl: url,
+          apiKeyEnv: key,
+          catalogReference: prices,
+        },
+      });
+
+      const again = terminal(homeDir, [], keyEnv);
+      expect(
+        await executeCli(
+          ["estimate", "--yes", "--traces", validTracePath, "--repo", repo],
+          again.io,
+          again.runtime,
+        ),
+        again.stderr(),
+      ).toBe(0);
+      expect(again.stdout()).toContain(
+        `Using the saved model route: --base-url ${url} --api-key-env ${key} --catalog-reference ${prices}\n`,
+      );
+
+      // A flag passed with the saved route is used, not shown as saved.
+      await saveModelRoute(
+        { repo },
+        {
+          route: "api",
+          judgeRoute: "api",
+          api: { preset: "other", baseUrl: url, apiKeyEnv: key },
+        },
+      );
+      const flagged = terminal(homeDir, [], keyEnv);
+      await executeCli(
+        [
+          "estimate",
+          "--yes",
+          "--catalog-reference",
+          prices,
+          "--traces",
+          validTracePath,
+          "--repo",
+          repo,
+        ],
+        flagged.io,
+        flagged.runtime,
+      );
+      expect(flagged.stdout()).toContain(
+        `Using the saved model route: --base-url ${url} --api-key-env ${key}\n`,
+      );
+    } finally {
+      await unpriced.close();
+      await priced.close();
     }
+  }, 120_000);
+
+  it("names the saved route when a command that does not read it needs a provider", async () => {
+    const { root, repo, homeDir } = await routeRepo(demoAppPath);
+    const clis = await planClis(root, ["claude", "codex"]);
+    await saveModelRoute({ repo }, otherUnset);
+    const run = terminal(homeDir, [], clis.env, false);
+
+    expect(
+      await executeCli(
+        ["replay", "--traces", validTracePath, "--repo", repo],
+        run.io,
+        run.runtime,
+      ),
+    ).toBe(2);
+    expect(run.stderr()).toContain(
+      `${noProvider} A model route is saved for this repository (${otherUnsetFlags}); it is not read by replay, only by init and estimate. Pass those flags here.`,
+    );
+    expect(await clis.records()).toEqual([]);
   }, 120_000);
 
   it("ignores an unreadable saved route and asks again", async () => {

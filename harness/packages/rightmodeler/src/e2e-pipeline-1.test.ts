@@ -1018,7 +1018,7 @@ describe("built CLI pipeline", () => {
           event: "warning",
           code: "report_only_candidate",
           message:
-            "Family summarize: acme/max-1 costs more than the recorded model acme/large-1 (3 vs 1.5 USD per million tokens); it is replayed, judged and reported, and rightmodeler will not open a pull request for it.",
+            "acme/max-1 costs more than the recorded model in family summarize (recorded acme/large-1, 3 vs 1.5 USD per million tokens); it is replayed, judged and reported, and rightmodeler will not open a pull request for it.",
         },
       ]);
 

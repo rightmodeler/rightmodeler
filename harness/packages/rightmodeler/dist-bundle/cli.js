@@ -32984,6 +32984,15 @@ function createPlanProvider(adapter, options) {
       const priced = await knownModels();
       const entries = [];
       const unpriced = [];
+      const excluded = listed.filter((entry) => entry.excluded !== void 0);
+      if (excluded.length > 0) {
+        const one = excluded.length === 1;
+        const reasons = [
+          ...excluded.some((entry) => entry.excluded === "fable") ? ["Fable models"] : [],
+          ...excluded.some((entry) => entry.excluded === "1m") ? ["1M-context variants"] : []
+        ].join(" and ");
+        options.warning?.("plan_model_excluded", `${adapter.command} lists ${excluded.map(({ cliModel }) => cliModel).join(", ")}; ${one ? "it is" : "they are"} left out because Claude Code can bill ${reasons} to usage credits without asking in non-interactive mode.`);
+      }
       for (const { cliModel, contextWindow, isDefault, leftOut } of listed) {
         if (leftOut !== void 0) {
           leftOutByName.set(cliModel, leftOut);
@@ -33169,15 +33178,18 @@ async function configuredModel(env) {
   }
   return [env.ANTHROPIC_MODEL, settings2?.model, env.ANTHROPIC_DEFAULT_MODEL].find((value) => typeof value === "string" && value !== "") ?? "default";
 }
-function excludedReason(value, resolvedModel) {
-  if (resolvedModel.startsWith("claude-fable")) {
-    return "Claude Code can bill a Fable model to usage credits without asking in non-interactive mode";
-  }
+function excludedKind(value, resolvedModel) {
+  if (resolvedModel.startsWith("claude-fable"))
+    return "fable";
   if (resolvedModel.includes("[1m]") || typeof value === "string" && value.includes("[1m]")) {
-    return "Claude Code can bill a 1M-context variant to usage credits without asking in non-interactive mode";
+    return "1m";
   }
   return void 0;
 }
+var excludedReasons = {
+  fable: "Claude Code can bill a Fable model to usage credits without asking in non-interactive mode",
+  "1m": "Claude Code can bill a 1M-context variant to usage credits without asking in non-interactive mode"
+};
 function unreportedPayment() {
   return new PlanRouteUnavailableError("claude did not report how the call was paid for, so this claude version changed a shape rightmodeler relies on.", updateRemedy);
 }
@@ -33260,21 +33272,27 @@ var claudeAdapter = {
       if (typeof resolvedModel !== "string" || resolvedModel.length === 0) {
         continue;
       }
-      const reason = excludedReason(value, resolvedModel);
-      if (reason === void 0)
+      const kind = excludedKind(value, resolvedModel);
+      if (kind === void 0)
         kept.add(resolvedModel);
       else
-        leftOut.set(resolvedModel, reason);
+        leftOut.set(resolvedModel, kind);
     }
     const chosenModel = typeof chosen?.resolvedModel === "string" ? chosen.resolvedModel : void 0;
-    const chosenReason = chosen === void 0 ? "claude does not list it" : excludedReason(chosen.value, chosenModel ?? "");
+    const chosenKind = chosen === void 0 ? void 0 : excludedKind(chosen.value, chosenModel ?? "");
+    const chosenReason = chosen === void 0 ? "claude does not list it" : chosenKind === void 0 ? void 0 : excludedReasons[chosenKind];
     return [
       ...[...kept].map((cliModel) => ({
         cliModel,
         ...cliModel === chosenModel && chosenReason === void 0 ? { isDefault: true } : {}
       })),
-      ...[...leftOut].filter(([cliModel]) => !kept.has(cliModel)).map(([cliModel, reason]) => ({ cliModel, leftOut: reason })),
-      ...chosenReason === void 0 ? [] : [
+      ...[...leftOut].filter(([cliModel]) => !kept.has(cliModel)).map(([cliModel, kind]) => ({
+        cliModel,
+        excluded: kind,
+        leftOut: excludedReasons[kind],
+        ...cliModel === chosenModel && chosenReason !== void 0 ? { isDefault: true } : {}
+      })),
+      ...chosenReason === void 0 || chosenModel !== void 0 && leftOut.has(chosenModel) && !kept.has(chosenModel) ? [] : [
         {
           cliModel: chosenModel ?? setting,
           isDefault: true,
@@ -52779,8 +52797,8 @@ async function askApi(options, preset) {
     const asked = await question(
       options,
       "Base URL of the endpoint, usually ending in /v1: ",
-      (answer) => {
-        if (isShareableBaseUrl(answer.trim())) return true;
+      (answer2) => {
+        if (isShareableBaseUrl(answer2.trim())) return true;
         output2.write(
           "Enter an http or https URL without a user name, password or query string, such as https://litellm.example.com/v1.\n"
         );
@@ -52794,8 +52812,8 @@ async function askApi(options, preset) {
   const named = await question(
     options,
     `Environment variable that holds ${apiPresets[preset].key} [${fallback}]: `,
-    (answer) => {
-      const name = answer.trim();
+    (answer2) => {
+      const name = answer2.trim();
       if (name === "" || isApiKeyEnvName(name)) return true;
       output2.write(
         "Enter the variable's name, such as OPENROUTER_API_KEY, not the key itself.\n"
@@ -52810,7 +52828,21 @@ async function askApi(options, preset) {
 ` : `${apiKeyEnv} is not set in this shell. Set it in your own shell before replay; rightmodeler never asks for the key and never stores it.
 `
   );
-  return { preset, baseUrl, apiKeyEnv };
+  const api = { preset, baseUrl, apiKeyEnv };
+  if (preset !== "other" || await options.publishesPrices?.(api) !== false) {
+    return api;
+  }
+  const listed = await question(
+    options,
+    `This endpoint publishes no prices. Price list URL or file [${options.priceList}]: `,
+    () => true
+  );
+  if (listed.cancelled) return void 0;
+  const answer = listed.answer.trim();
+  return {
+    ...api,
+    catalogReference: answer === "" ? options.priceList : /^https?:\/\//iu.test(answer) ? answer : resolve9(answer)
+  };
 }
 async function consented(options, route) {
   const kinds = [route.route, route.judgeRoute].filter(isPlanRouteKind);
@@ -54589,6 +54621,13 @@ async function readSavedModelRoute(options) {
   const { route, judgeRoute, api } = parsed2.data;
   return { route, judgeRoute, ...api === void 0 ? {} : { api } };
 }
+async function replayWouldRestart(options) {
+  const context2 = createContext(options);
+  const state = await readSetupState(context2.store, context2.projectId);
+  const stored = state.stages.replay;
+  if (stored === void 0) return false;
+  return await inputDigest("replay", context2, state) !== stored.inputDigest;
+}
 async function saveModelRoute(options, route) {
   const context2 = createHeadlessContext(options);
   await putMutableJson(
@@ -54750,6 +54789,8 @@ async function estimateReplay(options) {
     selection.emptiedByWindow
   );
   reportNewerAndPricierCandidates(context2, plan, known, candidates);
+  reportFamiliesNotReplayed(context2, plan, known, candidates);
+  reportScrubbedExpectedOutputs(context2, plan);
   const referenceFamilyByStepId = referenceFamiliesByStep(
     plan,
     candidates,
@@ -54818,14 +54859,10 @@ async function estimateReplay(options) {
       `The judging alone is projected to take about ${judgeMinutes} minutes (${loginJudgeCalls} judge calls through the ${judgeRoute} judge at about ${LOGIN_JUDGE_CALLS_PER_MINUTE} calls a minute; a rough figure). To shorten it, name fewer models with --candidate, leave models out with --exclude-model, or grade through an API route with --judge-route api.`
     );
   }
-  const derivedFamilies = new Map(
-    (await loadReconcile(context2)).records.flatMap(
-      ({ stepId, callerKeyOf, family }) => callerKeyOf === void 0 ? [] : [[stepId, family]]
-    )
-  );
   const priced = new Map(
     [...judges.values()].map((judge2) => [judge2.modelId, judge2])
   );
+  const records = (await loadReconcile(context2)).records;
   return {
     ...estimate,
     ...priced.size === 0 ? {} : {
@@ -54841,8 +54878,16 @@ async function estimateReplay(options) {
       judge: context2.routes?.judge ?? "api"
     }),
     shortlist: estimate.shortlist.map(({ stepId, ...entry }) => {
-      const family = derivedFamilies.get(stepId);
-      return family === void 0 ? { stepId, ...entry } : { stepId, family, binding: "caller_key", ...entry };
+      const step = plan.steps.find((planned) => planned.stepId === stepId);
+      const record2 = records.find((reconciled) => reconciled.stepId === stepId);
+      return {
+        stepId,
+        family: step.family,
+        ...record2 === void 0 ? {} : { callSite: `${record2.callSite.path}:${record2.callSite.line}` },
+        currentModel: step.currentModel,
+        ...record2?.callerKeyOf === void 0 ? {} : { binding: "caller_key" },
+        ...entry
+      };
     }),
     ...usesPlanRoute(context2) ? {
       basis: `List-price equivalents from the price list ${context2.catalogReference ?? DEFAULT_PLAN_PRICE_LIST} for calls made through a plan you are signed in to (charged to that plan's usage allowance, not billed in dollars), and current provider catalog pricing for any API route. Worst-case candidate reservation from corpus token bounds; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell, the most there can be: an answer identical to the accepted one is not sent to the judge. A plan route sets no output cap, so actual use can exceed this figure.${estimate.preferenceCalls === void 0 ? "" : PREFERENCE_BASIS}${estimate.basis.endsWith(REUSED_BASIS) ? REUSED_BASIS : ""}`
@@ -57748,20 +57793,90 @@ function reportNewerAndPricierCandidates(context2, plan, known, candidates) {
     }
   }
   const priced = withCurrentPricing(plan, known, candidates);
+  const byCandidate = /* @__PURE__ */ new Map();
   for (const [familyId, candidateIds] of [
     ...pricierCandidatesByFamily(plan, priced)
   ].sort(([left], [right]) => compareText(left, right))) {
-    for (const candidateId3 of [...candidateIds].sort(compareText)) {
+    for (const candidateId3 of candidateIds) {
       const { candidateUsdPerMillion, recordedUsdPerMillion } = reportOnlyFor(
         familyListPricing(plan, priced, familyId, candidateId3)
       );
       const recordedModel = candidates.map(({ stepId }) => recorded(stepId)).find(
         ({ family, model }) => family === familyId && model !== void 0 && blendedPrice(model) !== null && usdPerMillion(blendedPrice(model)) === recordedUsdPerMillion
       ).model;
-      context2.reporter.warning(
-        "report_only_candidate",
-        `Family ${familyId}: ${candidateId3} costs more than the recorded model ${recordedModel.id} (${candidateUsdPerMillion} vs ${recordedUsdPerMillion} USD per million tokens); it is replayed, judged and reported, and rightmodeler will not open a pull request for it.`
-      );
+      byCandidate.set(candidateId3, [
+        ...byCandidate.get(candidateId3) ?? [],
+        `${familyId} (recorded ${recordedModel.id}, ${candidateUsdPerMillion} vs ${recordedUsdPerMillion} USD per million tokens)`
+      ]);
+    }
+  }
+  for (const [candidateId3, families] of [...byCandidate].sort(
+    ([left], [right]) => compareText(left, right)
+  )) {
+    context2.reporter.warning(
+      "report_only_candidate",
+      `${candidateId3} costs more than the recorded model in ${families.length === 1 ? "family" : "families"} ${families.join(", ")}; it is replayed, judged and reported, and rightmodeler will not open a pull request for it.`
+    );
+  }
+}
+function reportScrubbedExpectedOutputs(context2, plan) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const { family, referenceOutput } of plan.cases) {
+    const count2 = counts.get(family) ?? { scrubbed: 0, cases: 0 };
+    counts.set(family, count2);
+    count2.cases += 1;
+    if (/\[REDACTED:(?:email|phone)\]/u.test(JSON.stringify(referenceOutput))) {
+      count2.scrubbed += 1;
+    }
+  }
+  for (const [family, { scrubbed, cases }] of [...counts].sort(
+    ([left], [right]) => compareText(left, right)
+  )) {
+    if (scrubbed === 0) continue;
+    context2.reporter.warning(
+      "scrub_in_expected_output",
+      `Family ${family}: the accepted output of ${scrubbed} of ${cases} replayed cases holds a scrub placeholder ([REDACTED:email] or [REDACTED:phone]) where the traces had an email address or phone number, so candidates are graded against the placeholder, not the value.`
+    );
+  }
+}
+function reportFamiliesNotReplayed(context2, plan, known, candidates) {
+  for (const { familyId, abstainReason } of [...plan.familyPlans].sort(
+    (left, right) => compareText(left.familyId, right.familyId)
+  )) {
+    if (abstainReason?.reason !== "holdout_below_floor_minimum") continue;
+    context2.reporter.warning(
+      "family_holdout_below_minimum",
+      `Family ${familyId}: ${abstainReason.observed} held-out ${abstainReason.observed === 1 ? "case" : "cases"} of the ${abstainReason.required} needed (about ${2 * abstainReason.required} traced cases in all); nothing is replayed for it. Add traced cases for this family.`
+    );
+  }
+  if (plan.namedCandidates.length > 0) return;
+  for (const family of [
+    ...new Set(plan.steps.map(({ family: family2 }) => family2))
+  ].sort(compareText)) {
+    const steps = plan.steps.filter((step) => step.family === family);
+    const assignments = steps.map(
+      ({ stepId }) => candidates.find((assignment) => assignment.stepId === stepId)
+    );
+    if (assignments.some(
+      (assignment) => assignment === void 0 || assignment.abstention !== void 0 || assignment.candidates.length > 0
+    )) {
+      continue;
+    }
+    for (const step of steps) {
+      const resolution = resolveStepModel(known, step);
+      if (resolution.kind !== "exact" && resolution.kind !== "resolved") {
+        continue;
+      }
+      const price2 = blendedPrice(resolution.model);
+      if (price2 !== null && !known.some(
+        (model) => model.id !== resolution.model.id && blendedPrice(model) !== null && blendedPrice(model) < price2
+      )) {
+        context2.reporter.warning(
+          "shortlist_no_cheaper_candidates",
+          `Family ${family}: no catalog model costs less than the recorded model ${resolution.model.id}, so nothing is replayed for it; pass --include-newer to try newer models at any price, or name models with --candidate <id>.`
+        );
+        break;
+      }
     }
   }
 }
@@ -57977,6 +58092,8 @@ async function executeReplay(context2, inputDigestValue, runId) {
     selection.emptiedByWindow
   );
   reportNewerAndPricierCandidates(context2, plan, known, candidates);
+  reportFamiliesNotReplayed(context2, plan, known, candidates);
+  reportScrubbedExpectedOutputs(context2, plan);
   const referenceFamilyByStepId = referenceFamiliesByStep(
     plan,
     candidates,
@@ -59098,13 +59215,7 @@ async function executeConfirm(context2, inputDigestValue, runId) {
           confirmation
         };
       }
-      const blocked = confirmation.status === "blocked";
-      return {
-        ...family,
-        confirmation,
-        effectiveRecommendation: blocked ? false : family.effectiveRecommendation,
-        decisionDisplay: blocked ? "recommend (unconfirmed)" : family.decisionDisplay
-      };
+      return withConfirmation(family, confirmation);
     }
     return {
       ...family,
@@ -59124,6 +59235,15 @@ async function executeConfirm(context2, inputDigestValue, runId) {
     confirmedFamilies
   });
   return key;
+}
+function withConfirmation(family, confirmation) {
+  const blocked = confirmation.status === "blocked" && family.effectiveRecommendation;
+  return {
+    ...family,
+    confirmation,
+    effectiveRecommendation: blocked ? false : family.effectiveRecommendation,
+    decisionDisplay: blocked ? "recommend (unconfirmed)" : family.decisionDisplay
+  };
 }
 function familyNeedsConfirmation(familyId, plan, records) {
   const ids = new Set(
@@ -60193,9 +60313,67 @@ function normalizePipelineError(error62, context2) {
 function isMissing2(error62) {
   return error62.code === "ENOENT";
 }
-function blockedFamilyDiagnosis(family, aggregationFacts) {
+function cutOffExecutions(ledger) {
+  const atLimit = new Set(
+    ledger.requestAttempts.filter(({ finishReason }) => finishReason === "length").map(({ executionId }) => executionId)
+  );
+  return new Set(
+    ledger.executions.filter(
+      ({ executionId, attribution }) => attribution === "silent-failure" && atLimit.has(executionId)
+    ).map(({ executionId }) => executionId)
+  );
+}
+function noAnswerCounts(facts, cutOff) {
+  const rows = /* @__PURE__ */ new Map();
+  for (const { execution, familyId } of facts) {
+    const key = JSON.stringify([familyId, execution.candidateId]);
+    const row2 = rows.get(key) ?? {
+      familyId,
+      candidateId: execution.candidateId,
+      cases: 0,
+      noAnswer: 0,
+      cutOff: 0
+    };
+    rows.set(key, row2);
+    row2.cases += 1;
+    if (execution.attribution === "silent-failure") row2.noAnswer += 1;
+    if (cutOff.has(execution.executionId)) row2.cutOff += 1;
+  }
+  return [...rows.values()].filter(({ noAnswer }) => noAnswer > 0).sort(
+    (left, right) => compareText(left.familyId, right.familyId) || compareText(left.candidateId, right.candidateId)
+  );
+}
+function notReplayedAction(family, plan, candidates) {
+  const { verdict } = family;
+  const reason = verdict.abstainReason;
+  if (verdict.decision !== "abstain" || verdict.nExecutions !== 0 || reason === void 0) {
+    return void 0;
+  }
+  if (reason.reason === "holdout_below_floor_minimum") {
+    return `Add traced cases: ${reason.observed} held-out ${reason.observed === 1 ? "case" : "cases"} of the ${reason.required} needed (about ${2 * reason.required} traced cases in all).`;
+  }
+  if (reason.reason === "no_capable_candidates") {
+    return "No catalog model serves every call site: see the shortlist warnings, or name a capable model with --candidate <id>.";
+  }
+  const stepIds = new Set(
+    plan.steps.filter((step) => step.family === family.familyId).map(({ stepId }) => stepId)
+  );
+  const assignments = candidates.filter(({ stepId }) => stepIds.has(stepId));
+  return reason.reason === "selection_missing_shortlist_verdicts" && assignments.length > 0 && assignments.every((assignment) => assignment.candidates.length === 0) ? "No candidate was shortlisted: see the shortlist warnings, or name models with --candidate <id>." : void 0;
+}
+function blockedFamilyDiagnosis(family, aggregationFacts, cutOff = /* @__PURE__ */ new Set()) {
   if (clearedEveryGate(family) || family.verdict.decision === "reject") {
     return void 0;
+  }
+  if (family.decisionDisplay === "recommend (unconfirmed)") {
+    return {
+      familyId: family.familyId,
+      diagnosis: {
+        issueClass: "confirmation",
+        nextAction: family.confirmation?.blocker ?? "Sandbox confirmation did not confirm the swap; see the Confirm table.",
+        triggerCaseIds: []
+      }
+    };
   }
   const reason = family.verdict.abstainReason?.reason;
   const missingEvidence = family.verdict.nExecutions === 0 || family.verdict.coveredEvidenceCases < family.verdict.nExecutions;
@@ -60208,15 +60386,18 @@ function blockedFamilyDiagnosis(family, aggregationFacts) {
   if (selectionGate !== void 0 && !gates.some(({ id }) => id === selectionGate)) {
     gates.push({ id: selectionGate, status: "fail" });
   }
-  const cases = aggregationFacts.filter(
+  const splitFacts = aggregationFacts.filter(
     ({ execution, familyId }) => familyId === family.familyId && execution.candidateId === family.verdict.candidateId && execution.corpusSplit === family.verdict.corpusSplit
-  ).map(({ execution, assessment, assessmentAbsentReason }) => ({
-    caseId: execution.caseId,
-    pipelineFamily: "structured-check",
-    terminalVerdict: execution.terminalOutcome === "failure" || assessment?.passed === false ? "fail" : execution.terminalOutcome === "abstain" || assessment === void 0 ? "abstain" : "pass",
-    failureCode: assessmentAbsentReason ?? (assessment === void 0 ? "missing_evidence" : null),
-    evidenceRefs: assessment === void 0 ? [] : [assessment.assessmentId]
-  }));
+  );
+  const cases = splitFacts.map(
+    ({ execution, assessment, assessmentAbsentReason }) => ({
+      caseId: execution.caseId,
+      pipelineFamily: "structured-check",
+      terminalVerdict: execution.terminalOutcome === "failure" || assessment?.passed === false ? "fail" : execution.terminalOutcome === "abstain" || assessment === void 0 ? "abstain" : "pass",
+      failureCode: assessmentAbsentReason ?? (assessment === void 0 ? "missing_evidence" : null),
+      evidenceRefs: assessment === void 0 ? [] : [assessment.assessmentId]
+    })
+  );
   const syntheticCaseId = `family:${family.familyId}`;
   if (familyFailureCode !== null) {
     cases.push({
@@ -60232,10 +60413,25 @@ function blockedFamilyDiagnosis(family, aggregationFacts) {
     cases,
     replayObserved: reason === "replay_operational_block" || reason === "provider_catalog_drift"
   });
+  const unexplained = diagnosis.issueClass === "insufficient-evidence" && gates.every(({ status }) => status === "pass") && cases.every(({ failureCode }) => failureCode === null);
+  const cutOffCases = splitFacts.filter(({ execution }) => cutOff.has(execution.executionId)).map(({ execution }) => execution.caseId);
+  if (diagnosis.issueClass === "insufficient-evidence" && cutOffCases.length > 0 && splitFacts.every(
+    ({ execution, assessment }) => assessment !== void 0 || cutOff.has(execution.executionId)
+  )) {
+    return {
+      familyId: family.familyId,
+      diagnosis: {
+        issueClass: "answers-cut-off",
+        nextAction: `${cutOffCases.length} of ${splitFacts.length} answers of ${family.verdict.candidateId} were cut off at the replay output limit, so more cases will not help; try another candidate with --candidate <id>, or, for a reasoning candidate, set reasoningOutputTokens in the --policy file and rerun with a fresh store.`,
+        triggerCaseIds: [...new Set(cutOffCases)].sort(compareText)
+      }
+    };
+  }
   return {
     familyId: family.familyId,
     diagnosis: {
       ...diagnosis,
+      ...unexplained && family.verdict.abstainReason !== void 0 ? { nextAction: formatAbstention(family.verdict.abstainReason) } : {},
       triggerCaseIds: diagnosis.triggerCaseIds.filter(
         (caseId) => caseId !== syntheticCaseId
       )
@@ -60508,6 +60704,19 @@ async function buildReport(context2, ledger) {
   );
   const toolSteps = toolStepRows(plan, aggregationFacts);
   const routeLeftOut = leftOutByRoute(plan.familyPlans);
+  const cutOff = cutOffExecutions(ledger);
+  const screeningNoAnswer = noAnswerCounts(
+    aggregationFacts.filter(
+      ({ execution }) => execution.corpusSplit === "shortlist"
+    ),
+    cutOff
+  );
+  const notReplayed = new Map(
+    decisionOutput.families.flatMap((family) => {
+      const action2 = notReplayedAction(family, plan, replay.candidates);
+      return action2 === void 0 ? [] : [[family.familyId, action2]];
+    })
+  );
   return {
     verdicts,
     families: decisionOutput.families,
@@ -60531,7 +60740,7 @@ async function buildReport(context2, ledger) {
       ...Object.entries(plan.sampleSizes).map(([family, value]) => ({
         name: "replay sample size",
         family,
-        value
+        value: notReplayed.has(family) ? 0 : value
       })),
       ...replay.candidates.map(({ stepId, droppedByTop }) => ({
         name: "droppedByTop",
@@ -60561,13 +60770,27 @@ async function buildReport(context2, ledger) {
     candidateErrors: candidateErrorReport(ledger, plan, replay),
     receipts,
     blockedFamilies: decisionOutput.families.flatMap((family) => {
-      const blocked = blockedFamilyDiagnosis(family, aggregationFacts);
+      const action2 = notReplayed.get(family.familyId);
+      const blocked = action2 === void 0 ? blockedFamilyDiagnosis(family, aggregationFacts, cutOff) : {
+        familyId: family.familyId,
+        diagnosis: {
+          issueClass: "not-replayed",
+          nextAction: action2,
+          triggerCaseIds: []
+        }
+      };
       return blocked === void 0 ? [] : [blocked];
     }),
+    ...notReplayed.size === 0 ? {} : { notReplayedFamilies: [...notReplayed.keys()] },
     apply: lifecycleReport(ledger.lifecycleEvents),
     ...codeContext === void 0 ? {} : { codeContext },
     ...callerKeyed.length === 0 ? {} : { callerKeySites: callerKeyed },
-    ...candidates === void 0 ? {} : { candidates },
+    ...candidates === void 0 ? {} : {
+      candidates: {
+        ...candidates,
+        ...screeningNoAnswer.length === 0 ? {} : { screeningNoAnswer }
+      }
+    },
     ...toolSteps.length === 0 ? {} : { toolSteps },
     ...routeLeftOut === void 0 ? {} : { leftOutByRoute: routeLeftOut }
   };
@@ -60694,7 +60917,7 @@ function renderReport(report) {
     "| Family | Gate | Result | Reason |",
     "| --- | --- | --- | --- |",
     ...report.families.flatMap(
-      (family) => family.gates.map(
+      (family) => (report.notReplayedFamilies?.includes(family.familyId) ? [] : family.gates).map(
         (gate) => `| ${family.familyId} | ${gate.id} | ${gate.pass ? "pass" : "fail"} | ${gate.reason} |`
       )
     ),
@@ -60876,7 +61099,7 @@ function candidateSections(families, candidates) {
       "| --- | --- | --- | --- | --- | --- | --- |",
       ...screened.flatMap(
         ({ family, rows }) => rows.map(
-          (row2) => `| ${family.familyId} | ${row2.candidateId} | ${row2.usdPerMillion ?? "n/a"} | ${row2.passes}/${row2.trials} (${formatRate2(row2.trials === 0 ? 0 : row2.passes / row2.trials)}) | ${row2.passedScreen ? "pass" : "fail"} | ${screeningOutcome(row2.outcome, family.decisionDisplay)} | ${row2.costsMore && row2.preference !== void 0 ? formatPreferenceCell(row2.preference) : "not asked: does not cost more"} |`
+          (row2) => `| ${family.familyId} | ${row2.candidateId} | ${row2.usdPerMillion ?? "n/a"} | ${row2.passes}/${row2.trials} (${formatRate2(row2.trials === 0 ? 0 : row2.passes / row2.trials)})${noAnswerText(candidates.screeningNoAnswer, family.familyId, row2.candidateId)} | ${row2.passedScreen ? "pass" : "fail"} | ${screeningOutcome(row2.outcome, family.decisionDisplay)} | ${row2.costsMore && row2.preference !== void 0 ? formatPreferenceCell(row2.preference) : "not asked: does not cost more"} |`
         )
       ),
       ""
@@ -60899,6 +61122,13 @@ function candidateSections(families, candidates) {
       ...candidates.costsMore.some(({ toolCases }) => toolCases === true) ? [PREFERENCE_NOT_ON_TOOL_CALLS, ""] : []
     ]
   ];
+}
+function noAnswerText(counts, familyId, candidateId3) {
+  const count2 = counts?.find(
+    (row2) => row2.familyId === familyId && row2.candidateId === candidateId3
+  );
+  if (count2 === void 0) return "";
+  return `; no answer on ${count2.noAnswer} of ${count2.cases} cases${count2.cutOff === 0 ? "" : count2.cutOff === count2.noAnswer ? ", cut off at the output limit" : ` (${count2.cutOff} cut off at the output limit)`}`;
 }
 function screeningOutcome(outcome, decisionDisplay) {
   return outcome === "winner" ? `winner on held-out cases: ${decisionDisplay}` : outcome === "not_sent_to_holdout" ? "passed; not sent to the held-out half: a cheaper candidate passed" : "screened out";
@@ -61136,11 +61366,6 @@ async function readStatus(options) {
       stderr: () => void 0
     })
   });
-  const stepCounts = {};
-  for (const key of await context2.store.list(stepsPrefix(context2.projectId))) {
-    const record2 = stepRecordSchema.parse(await readJson(context2.store, key));
-    stepCounts[record2.status] = (stepCounts[record2.status] ?? 0) + 1;
-  }
   const ledger = await readPipelineLedger(context2);
   const factCounts = {
     Execution: ledger.executions.length,
@@ -61161,7 +61386,6 @@ async function readStatus(options) {
   }
   runs.sort((left, right) => compareText(right.startedAt, left.startedAt));
   return {
-    stepsByStatus: stepCounts,
     factCounts,
     droppedFacts: ledger.droppedRows,
     spend: spendSummary(ledger.spendEvents),
@@ -62053,17 +62277,31 @@ var version2 = true ? "0.8.1" : JSON.parse(
 ).version;
 
 // src/cli-docs.ts
-import { readFileSync as readFileSync8, readdirSync as readdirSync3 } from "node:fs";
+import { existsSync as existsSync2, readFileSync as readFileSync8, readdirSync as readdirSync3 } from "node:fs";
 var docsUrl = new URL("../docs/", import.meta.url);
+var skillUrls = [
+  new URL("./skill/SKILL.md", import.meta.url),
+  new URL("../../../../skills/rightmodeler/SKILL.md", import.meta.url)
+];
 function docNames() {
   try {
-    return readdirSync3(docsUrl).filter((name) => name.endsWith(".md")).map((name) => name.slice(0, -3)).sort();
+    return [
+      ...readdirSync3(docsUrl).filter((name) => name.endsWith(".md")).map((name) => name.slice(0, -3)),
+      "skill"
+    ].sort();
   } catch {
     return [];
   }
 }
 function readDoc(name) {
-  return readFileSync8(new URL(`${name}.md`, docsUrl), "utf8");
+  if (name !== "skill") {
+    return readFileSync8(new URL(`${name}.md`, docsUrl), "utf8");
+  }
+  const found = skillUrls.find((url2) => existsSync2(url2));
+  if (found === void 0) {
+    throw new Error("The rightmodeler skill is not packaged with this CLI.");
+  }
+  return readFileSync8(found, "utf8");
 }
 
 // src/skill-check.ts
@@ -62196,7 +62434,7 @@ function createProgram(io = processIo, runtime = processRuntime) {
     return value === "~" || value.startsWith("~/") || value.startsWith("~\\") ? join22(runtime.homeDir, value.slice(2)) : value;
   };
   const program2 = new Command().name("rightmodeler").description(
-    "Validate swaps to cheaper or newer models on your own traces."
+    "Validate swaps to cheaper or newer models on your own traces.\nCoding agents: run rightmodeler docs skill for the runbook to drive it."
   ).addHelpText(
     "after",
     "\nExit codes are command-specific: apply uses 0 success, 1 refused, 2 needs a completed run, >=10 runtime error; rollback uses 0 success, 1 refused, >=10 runtime error; drift uses 0 success, 2 needs input, >=10 runtime error; watch uses 0 quiet, 1 actions taken, 2 lock held elsewhere (result on stdout) or needs a completed run (error on stderr), >=10 runtime error; pipeline commands use 0 no recommendation, 1 recommendation exists, 2 needs input, 3 budget, >=10 runtime error.\n"
@@ -62223,18 +62461,21 @@ function createProgram(io = processIo, runtime = processRuntime) {
       try {
         code = await action2(reporter, global);
       } catch (error62) {
-        code = reporter.error(error62);
+        code = reporter.error(
+          await namingSavedRoute(error62, command, global, runtime, reporter)
+        );
       }
     });
   };
   const init = addPipelineOptions(
-    program2.command("init").description("run the resumable Phase A pipeline"),
+    program2.command("init").description("scan, replay and judge your traces (resumable)"),
     true,
     pathArg
   );
   run(init, async (reporter, global) => {
     const local = init.opts();
     const prepared = await guidedPipelineOptions(
+      "init",
       global,
       local,
       reporter,
@@ -62264,6 +62505,7 @@ function createProgram(io = processIo, runtime = processRuntime) {
   run(estimate, async (reporter, global) => {
     const local = estimate.opts();
     const prepared = await guidedPipelineOptions(
+      "estimate",
       global,
       local,
       reporter,
@@ -62550,7 +62792,9 @@ function createProgram(io = processIo, runtime = processRuntime) {
     reporter.result(result2);
     return result2.status === "lock_held" ? 2 : result2.status === "actions_taken" ? 1 : 0;
   });
-  const report = program2.command("report").description("write report.md and report.json").option(
+  const report = program2.command("report").description(
+    "write report.md; with --output json, also print the report data"
+  ).option(
     "--code-graph <path>",
     "Graphify graph.json for static code context in the report; never evidence",
     pathArg
@@ -62846,6 +63090,11 @@ function pipelineOptions(global, given, reporter) {
     }
     requestHeaders2.set(name, value);
   }
+  if (local.baseUrl !== void 0 && !URL.canParse(local.baseUrl.trim())) {
+    throw invalidOption(
+      "--base-url is empty or not a URL; set it to the provider's OpenAI-compatible base URL (in GitHub Actions, the RIGHTMODELER_PROVIDER_BASE_URL variable)."
+    );
+  }
   const planCandidates = local.route !== void 0 && isPlanRouteKind(local.route);
   const planJudge = local.judgeRoute !== void 0 && isPlanRouteKind(local.judgeRoute);
   if (planCandidates && local.judgeRoute === void 0) {
@@ -62855,7 +63104,7 @@ function pipelineOptions(global, given, reporter) {
   }
   if (local.judgeRoute !== void 0 && local.route === void 0 && local.baseUrl === void 0) {
     throw invalidOption(
-      `${judgeFlag} needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use in a terminal (run init in a terminal without route flags once to choose and save one)`
+      `${judgeFlag} needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use (run init in a terminal without route flags once to choose and save one)`
     );
   }
   if (planCandidates && planJudge && (local.baseUrl !== void 0 || local.apiKeyEnv !== void 0 || local.header !== void 0)) {
@@ -62908,27 +63157,61 @@ function pipelineOptions(global, given, reporter) {
     reporter
   };
 }
-async function guidedPipelineOptions(global, local, reporter, runtime) {
+async function guidedPipelineOptions(command, global, local, reporter, runtime) {
   const given = local;
   local = withJudgeRoute(given);
   const interactive = global.output === "human" && runtime.stdin.isTTY === true && runtime.stdout.isTTY === true;
-  const readsSaved = interactive && !local.plan && (local.through === void 0 || PIPELINE_STAGES.indexOf(local.through) >= PIPELINE_STAGES.indexOf("replay")) && local.route === void 0 && local.baseUrl === void 0 && local.apiKeyEnv === void 0 && local.header === void 0;
+  const asks = interactive && !local.plan && !local.yes;
+  const readsSaved = (local.through === void 0 || PIPELINE_STAGES.indexOf(local.through) >= PIPELINE_STAGES.indexOf("replay")) && local.route === void 0 && local.baseUrl === void 0 && local.apiKeyEnv === void 0 && local.header === void 0;
   let options = pipelineOptions(
     global,
     readsSaved ? { ...local, judgeRoute: void 0 } : given,
     reporter
   );
+  if (local.route !== void 0 || local.baseUrl !== void 0 || local.apiKeyEnv !== void 0 || local.header !== void 0) {
+    const stored = await readSavedModelRoute(options);
+    if (stored !== void 0) {
+      const text = `Not using the saved model route (${routeFlags(routeOptions(stored, {}))}): route flags were given.`;
+      if (interactive) {
+        reporter.io.stdout(`${text}
+`);
+      } else {
+        reporter.warning("saved_model_route_not_used", text);
+      }
+    }
+  }
   if (readsSaved) {
     const stored = await readSavedModelRoute(options);
     const usable = local.modebConfig !== void 0 && (stored?.route !== "api" || stored.judgeRoute !== "api") ? void 0 : stored;
-    const saved = usable === void 0 || local.judgeRoute === void 0 ? usable : savedWithJudge(usable, local.judgeRoute);
-    if (local.yes && saved !== void 0) {
-      reporter.io.stdout(
-        `Using the saved model route: ${routeFlags(routeOptions(saved, local))}
-`
+    const found = usable === void 0 || local.judgeRoute === void 0 ? usable : savedWithJudge(usable, local.judgeRoute);
+    const keepsReplay = command === "init" && !interactive && usable !== void 0 && found !== void 0 && await keepsStoredReplay(global, usable, local, reporter);
+    const saved = keepsReplay ? void 0 : found;
+    if (keepsReplay) {
+      reporter.warning(
+        "saved_model_route_not_used",
+        `The model route saved for this repository was not used: the replay this store holds was made with other options, and the saved route would start a new paid replay, so the stored one is resumed as it is. To replay on the saved route, pass its flags: ${routeFlags(routeOptions(found, {}))}`
       );
+    } else if (!asks && saved !== void 0) {
+      const flags = routeFlags(routeOptions(saved, {}));
+      const judgeFlags = [
+        ...given.judge === void 0 ? [] : [`--judge ${given.judge}`],
+        ...given.judgeRoute === void 0 ? [] : [`--judge-route ${given.judgeRoute}`],
+        ...given.judgeModel === void 0 ? [] : [`--judge-model ${given.judgeModel}`]
+      ];
+      const judgeNote = judgeFlags.length === 0 ? "" : ` The judge comes from ${judgeFlags.join(" ")}, not from the saved route (its judge route is ${usable.judgeRoute}).`;
+      if (interactive) {
+        reporter.io.stdout(
+          `Using the saved model route: ${flags}${judgeNote === "" ? "" : `.${judgeNote}`}
+`
+        );
+      } else {
+        reporter.warning(
+          "saved_model_route",
+          `Using the model route saved for this repository: ${flags}. --route, --base-url, --api-key-env or --header replace it; --judge-route changes only the judge.${judgeNote}`
+        );
+      }
     }
-    const route = local.yes || local.judgeRoute !== void 0 && saved === void 0 ? saved : await promptForModelRoute({
+    const route = !asks || local.judgeRoute !== void 0 && saved === void 0 ? saved : await promptForModelRoute({
       input: runtime.stdin,
       output: promptOutput(reporter.io, runtime.stdout.isTTY),
       plans: local.modebConfig === void 0 ? () => detectPlanLogins(runtime.env, [
@@ -62937,10 +63220,22 @@ async function guidedPipelineOptions(global, local, reporter, runtime) {
       ]) : void 0,
       saved: saved && {
         route: saved,
-        flags: routeFlags(routeOptions(saved, local))
+        flags: routeFlags(routeOptions(saved, {}))
       },
       hasEnv: (name) => (runtime.env[name] ?? "") !== "",
-      priceList: DEFAULT_PLAN_PRICE_LIST
+      priceList: DEFAULT_PLAN_PRICE_LIST,
+      publishesPrices: async ({ baseUrl, apiKeyEnv }) => {
+        if ((runtime.env[apiKeyEnv] ?? "") === "") return void 0;
+        try {
+          const models = await apiRoute({
+            baseUrl,
+            apiKeyEnv
+          }).provider.listModels();
+          return models.length === 0 ? void 0 : models.some(({ pricing }) => pricing !== null);
+        } catch {
+          return void 0;
+        }
+      }
     });
     if (route !== void 0) {
       const chosen = routeOptions(route, local);
@@ -62991,6 +63286,47 @@ async function guidedPipelineOptions(global, local, reporter, runtime) {
     candidates,
     ...traces === void 0 ? {} : { selectedDiscoveredTrace: traces }
   };
+}
+async function keepsStoredReplay(global, saved, local, reporter) {
+  const restartsOn = (route, options) => replayWouldRestart(
+    pipelineOptions(global, routeOptions(route, options), reporter)
+  );
+  if (local.judgeRoute === void 0) return restartsOn(saved, local);
+  const {
+    judgeRoute,
+    judgeModel: _model,
+    sameVendorJudge: _sameVendor,
+    ...asSaved
+  } = local;
+  return await restartsOn(savedWithJudge(saved, judgeRoute), local) && await restartsOn(saved, asSaved);
+}
+async function namingSavedRoute(error62, command, global, runtime, reporter) {
+  if (!(error62 instanceof ProtocolError)) return error62;
+  const judgeAlone = /^(--judge(?:-route)?) needs --route or --base-url/u.exec(
+    error62.message
+  );
+  if (error62.code !== "missing_provider_configuration" && judgeAlone === null) {
+    return error62;
+  }
+  const options = { repo: resolve15(global.repo), store: global.store };
+  const saved = await readSavedModelRoute(options).catch(() => void 0);
+  if (saved === void 0) return error62;
+  const local = command.opts();
+  const name = command.name();
+  const interactive = global.output === "human" && runtime.stdin.isTTY === true && runtime.stdout.isTTY === true;
+  const reason = name !== "init" && name !== "estimate" ? `by ${name}, only by init and estimate` : local.through !== void 0 && PIPELINE_STAGES.indexOf(local.through) < PIPELINE_STAGES.indexOf("replay") ? "with --through before replay" : local.route !== void 0 || local.baseUrl !== void 0 || local.apiKeyEnv !== void 0 || local.header !== void 0 ? "when route flags are given" : local.modebConfig !== void 0 && (saved.route !== "api" || saved.judgeRoute !== "api") ? "with --modeb-config, which confirms only through an API key" : name === "init" && !interactive && await keepsStoredReplay(
+    global,
+    saved,
+    withJudgeRoute(local),
+    reporter
+  ) ? "by init without a terminal when the replay this store holds was made with other options" : "in this run";
+  const flags = routeFlags(routeOptions(saved, {}));
+  return new ProtocolError({
+    exitCode: error62.exitCode,
+    code: error62.code,
+    message: judgeAlone === null ? `${error62.message} A model route is saved for this repository (${flags}); it is not read ${reason}. Pass those flags here.` : `${judgeAlone[1]} needs --route or --base-url to say where candidates replay. The saved model route is not read ${reason}; pass its flags: ${flags}`,
+    remedy: error62.remedy
+  });
 }
 function savedWithJudge(saved, judgeRoute) {
   return {
@@ -63358,6 +63694,17 @@ async function executeCli(argv, io = processIo, runtime = processRuntime) {
     if (error62 instanceof CommanderError) {
       if (error62.exitCode === 0) return 0;
       const usage2 = handle.usageOutput();
+      if (error62.code === "commander.help") {
+        if (reporter.mode === "human") {
+          io.stderr(usage2);
+        } else {
+          io.stderr(
+            `${JSON.stringify({ code: "missing_command", message: usage2.trim(), remedy: "Pass a command, for example rightmodeler init; rightmodeler --help lists them." })}
+`
+          );
+        }
+        return 2;
+      }
       if (reporter.mode === "human") {
         io.stderr(usage2);
       } else {

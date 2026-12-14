@@ -108,21 +108,25 @@ async function configuredModel(env: NodeJS.ProcessEnv): Promise<string> {
 
 // Why the route leaves a model of the initialize answer out: in non-interactive
 // mode Claude Code can bill these to usage credits without asking.
-function excludedReason(
+function excludedKind(
   value: unknown,
   resolvedModel: string,
-): string | undefined {
-  if (resolvedModel.startsWith("claude-fable")) {
-    return "Claude Code can bill a Fable model to usage credits without asking in non-interactive mode";
-  }
+): "fable" | "1m" | undefined {
+  if (resolvedModel.startsWith("claude-fable")) return "fable";
   if (
     resolvedModel.includes("[1m]") ||
     (typeof value === "string" && value.includes("[1m]"))
   ) {
-    return "Claude Code can bill a 1M-context variant to usage credits without asking in non-interactive mode";
+    return "1m";
   }
   return undefined;
 }
+
+const excludedReasons = {
+  fable:
+    "Claude Code can bill a Fable model to usage credits without asking in non-interactive mode",
+  "1m": "Claude Code can bill a 1M-context variant to usage credits without asking in non-interactive mode",
+} as const;
 
 function unreportedPayment(): PlanRouteUnavailableError {
   return new PlanRouteUnavailableError(
@@ -238,25 +242,32 @@ export const claudeAdapter: PlanAdapter = {
         (model) => model?.value === setting || model?.resolvedModel === setting,
       );
     const kept = new Set<string>();
-    const leftOut = new Map<string, string>();
+    const leftOut = new Map<string, "fable" | "1m">();
     for (const model of models) {
       const value = object(model)?.value;
       const resolvedModel = object(model)?.resolvedModel;
       if (typeof resolvedModel !== "string" || resolvedModel.length === 0) {
         continue;
       }
-      const reason = excludedReason(value, resolvedModel);
-      if (reason === undefined) kept.add(resolvedModel);
-      else leftOut.set(resolvedModel, reason);
+      const kind = excludedKind(value, resolvedModel);
+      if (kind === undefined) kept.add(resolvedModel);
+      else leftOut.set(resolvedModel, kind);
     }
     const chosenModel =
       typeof chosen?.resolvedModel === "string"
         ? chosen.resolvedModel
         : undefined;
+    const chosenKind =
+      chosen === undefined
+        ? undefined
+        : excludedKind(chosen.value, chosenModel ?? "");
     const chosenReason =
       chosen === undefined
         ? "claude does not list it"
-        : excludedReason(chosen.value, chosenModel ?? "");
+        : chosenKind === undefined
+          ? undefined
+          : excludedReasons[chosenKind];
+    // A model left out here but listed through another entry is kept.
     return [
       ...[...kept].map((cliModel) => ({
         cliModel,
@@ -266,8 +277,18 @@ export const claudeAdapter: PlanAdapter = {
       })),
       ...[...leftOut]
         .filter(([cliModel]) => !kept.has(cliModel))
-        .map(([cliModel, reason]) => ({ cliModel, leftOut: reason })),
-      ...(chosenReason === undefined
+        .map(([cliModel, kind]) => ({
+          cliModel,
+          excluded: kind,
+          leftOut: excludedReasons[kind],
+          ...(cliModel === chosenModel && chosenReason !== undefined
+            ? { isDefault: true }
+            : {}),
+        })),
+      ...(chosenReason === undefined ||
+      (chosenModel !== undefined &&
+        leftOut.has(chosenModel) &&
+        !kept.has(chosenModel))
         ? []
         : [
             {

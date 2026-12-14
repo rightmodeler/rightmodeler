@@ -808,6 +808,61 @@ describe("candidate selection", { timeout: 120_000 }, () => {
     ]);
   });
 
+  it("warns once per family when scrubbing put a placeholder in accepted outputs", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rightmodeler-scrub-"));
+    temporaryDirectories.push(root);
+    const traces = JSON.parse(await readFile(tracesPath, "utf8")) as Array<{
+      attributes: Record<string, unknown>;
+    }>;
+    let changed = 0;
+    for (const { attributes } of traces) {
+      if (changed === 6) break;
+      const output = attributes["gen_ai.output.messages"] as Array<{
+        parts: Array<{ content: string }>;
+      }>;
+      output[0]!.parts[0]!.content +=
+        " Contact press@city.example or 555-201-3344.";
+      changed += 1;
+    }
+    const withEmails = join(root, "traces.json");
+    await writeFile(withEmails, JSON.stringify(traces));
+    const { estimate, warnings } = await project({ traces: withEmails });
+
+    await estimate({});
+
+    const scrubbed = warnings.filter(
+      ({ code }) => code === "scrub_in_expected_output",
+    );
+    expect(scrubbed).toHaveLength(1);
+    expect(scrubbed[0]!.message).toMatch(
+      /^Family summarize: the accepted output of [1-6] of \d+ replayed cases holds a scrub placeholder \(\[REDACTED:email\] or \[REDACTED:phone\]\) where the traces had an email address or phone number, so candidates are graded against the placeholder, not the value\.$/u,
+    );
+
+    // Traces without such values: no warning.
+    const plain = await project();
+    await plain.estimate({});
+    expect(
+      plain.warnings.filter(({ code }) => code === "scrub_in_expected_output"),
+    ).toEqual([]);
+  });
+
+  it("names each estimate entry's family, call site and current model beside its step id", async () => {
+    const { estimate } = await project();
+
+    const estimated = await estimate({});
+
+    expect(estimated.shortlist.length).toBeGreaterThan(0);
+    for (const entry of estimated.shortlist) {
+      expect(entry).toMatchObject({
+        stepId: expect.stringMatching(/^[0-9a-f]{64}$/u),
+        family: "summarize",
+        callSite: expect.stringMatching(/^src\/[\w./-]+\.ts:\d+$/u),
+        currentModel: "acme/large-1",
+      });
+      expect(entry).not.toHaveProperty("binding");
+    }
+  });
+
   it("tries a named model that costs more than the recorded model", async () => {
     const { estimate, warnings } = await project();
 
@@ -827,7 +882,7 @@ describe("candidate selection", { timeout: 120_000 }, () => {
       {
         code: "report_only_candidate",
         message:
-          "Family summarize: acme/max-1 costs more than the recorded model acme/large-1 (3 vs 1.5 USD per million tokens); it is replayed, judged and reported, and rightmodeler will not open a pull request for it.",
+          "acme/max-1 costs more than the recorded model in family summarize (recorded acme/large-1, 3 vs 1.5 USD per million tokens); it is replayed, judged and reported, and rightmodeler will not open a pull request for it.",
       },
     ]);
   });
@@ -836,7 +891,7 @@ describe("candidate selection", { timeout: 120_000 }, () => {
     const { estimate, shortlist, warnings } = await project();
     const reportOnly = (candidate: string, price: number) => ({
       code: "report_only_candidate",
-      message: `Family summarize: ${candidate} costs more than the recorded model acme/large-1 (${price} vs 1.5 USD per million tokens); it is replayed, judged and reported, and rightmodeler will not open a pull request for it.`,
+      message: `${candidate} costs more than the recorded model in family summarize (recorded acme/large-1, ${price} vs 1.5 USD per million tokens); it is replayed, judged and reported, and rightmodeler will not open a pull request for it.`,
     });
 
     expect(await shortlist()).not.toHaveProperty("includeNewer");

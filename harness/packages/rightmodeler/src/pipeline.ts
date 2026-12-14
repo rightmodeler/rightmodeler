@@ -1137,6 +1137,18 @@ export async function readSavedModelRoute(options: {
   return { route, judgeRoute, ...(api === undefined ? {} : { api }) };
 }
 
+// Whether the store holds a replay that these options would not resume, so
+// running with them starts a new paid replay.
+export async function replayWouldRestart(
+  options: PipelineOptions,
+): Promise<boolean> {
+  const context = createContext(options);
+  const state = await readSetupState(context.store, context.projectId);
+  const stored = state.stages.replay;
+  if (stored === undefined) return false;
+  return (await inputDigest("replay", context, state)) !== stored.inputDigest;
+}
+
 export async function saveModelRoute(
   options: { readonly repo: string; readonly store?: string },
   route: ModelRoute,
@@ -1383,6 +1395,8 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     selection.emptiedByWindow,
   );
   reportNewerAndPricierCandidates(context, plan, known, candidates);
+  reportFamiliesNotReplayed(context, plan, known, candidates);
+  reportScrubbedExpectedOutputs(context, plan);
   const referenceFamilyByStepId = referenceFamiliesByStep(
     plan,
     candidates,
@@ -1448,8 +1462,8 @@ export async function estimateReplay(options: PipelineOptions): Promise<
       `The worst-case estimate of ${estimate.projectedCostUsd.toFixed(4)} USD is above --max-cost-usd ${context.maxCostUsd}, so the run may stop at the cap (budget_cap_refusal) before it finishes. To shrink it, name fewer or cheaper models with --candidate, choose a cheaper judge with --judge-model, or leave models out with --exclude-model; or raise --max-cost-usd.`,
     );
   }
-  // A login judge grades one call at a time per CLI process, so its calls take wall-clock
-  // time worth saying. The store keeps no duration for a judge call, so the rate is the one
+  // A login judge starts a CLI process for each call, so its calls take wall-clock time
+  // worth saying. The store keeps no duration for a judge call, so the rate is the one
   // a login judge kept in a measured run.
   const judgeRoute = context.routes?.judge;
   const loginJudgeCalls =
@@ -1465,18 +1479,14 @@ export async function estimateReplay(options: PipelineOptions): Promise<
       `The judging alone is projected to take about ${judgeMinutes} minutes (${loginJudgeCalls} judge calls through the ${judgeRoute} judge at about ${LOGIN_JUDGE_CALLS_PER_MINUTE} calls a minute; a rough figure). To shorten it, name fewer models with --candidate, leave models out with --exclude-model, or grade through an API route with --judge-route api.`,
     );
   }
-  // A step derived from a helper names its family and binding, so it is never read as a
-  // literal match; every other entry stays as it was.
-  const derivedFamilies = new Map(
-    (await loadReconcile(context)).records.flatMap(
-      ({ stepId, callerKeyOf, family }) =>
-        callerKeyOf === undefined ? [] : [[stepId, family] as const],
-    ),
-  );
   // The judges the estimate priced, one entry per model.
   const priced = new Map(
     [...judges.values()].map((judge) => [judge.modelId, judge]),
   );
+  // Each entry names its family, call site and current model beside the step
+  // id. A step derived from a helper also names its binding, so it is never
+  // read as a literal match.
+  const records = (await loadReconcile(context)).records;
   return {
     ...estimate,
     ...(priced.size === 0
@@ -1494,10 +1504,20 @@ export async function estimateReplay(options: PipelineOptions): Promise<
       judge: context.routes?.judge ?? "api",
     }),
     shortlist: estimate.shortlist.map(({ stepId, ...entry }) => {
-      const family = derivedFamilies.get(stepId);
-      return family === undefined
-        ? { stepId, ...entry }
-        : { stepId, family, binding: "caller_key" as const, ...entry };
+      const step = plan.steps.find((planned) => planned.stepId === stepId)!;
+      const record = records.find((reconciled) => reconciled.stepId === stepId);
+      return {
+        stepId,
+        family: step.family,
+        ...(record === undefined
+          ? {}
+          : { callSite: `${record.callSite.path}:${record.callSite.line}` }),
+        currentModel: step.currentModel,
+        ...(record?.callerKeyOf === undefined
+          ? {}
+          : { binding: "caller_key" as const }),
+        ...entry,
+      };
     }),
     ...(usesPlanRoute(context)
       ? {
@@ -5634,10 +5654,12 @@ function reportNewerAndPricierCandidates(
     }
   }
   const priced = withCurrentPricing(plan, known, candidates);
+  // One warning per candidate, naming each family where it costs more.
+  const byCandidate = new Map<string, string[]>();
   for (const [familyId, candidateIds] of [
     ...pricierCandidatesByFamily(plan, priced),
   ].sort(([left], [right]) => compareText(left, right))) {
-    for (const candidateId of [...candidateIds].sort(compareText)) {
+    for (const candidateId of candidateIds) {
       const { candidateUsdPerMillion, recordedUsdPerMillion } = reportOnlyFor(
         familyListPricing(plan, priced, familyId, candidateId),
       )!;
@@ -5651,10 +5673,107 @@ function reportNewerAndPricierCandidates(
             blendedPrice(model) !== null &&
             usdPerMillion(blendedPrice(model)!) === recordedUsdPerMillion,
         )!.model!;
-      context.reporter.warning(
-        "report_only_candidate",
-        `Family ${familyId}: ${candidateId} costs more than the recorded model ${recordedModel.id} (${candidateUsdPerMillion} vs ${recordedUsdPerMillion} USD per million tokens); it is replayed, judged and reported, and rightmodeler will not open a pull request for it.`,
-      );
+      byCandidate.set(candidateId, [
+        ...(byCandidate.get(candidateId) ?? []),
+        `${familyId} (recorded ${recordedModel.id}, ${candidateUsdPerMillion} vs ${recordedUsdPerMillion} USD per million tokens)`,
+      ]);
+    }
+  }
+  for (const [candidateId, families] of [...byCandidate].sort(
+    ([left], [right]) => compareText(left, right),
+  )) {
+    context.reporter.warning(
+      "report_only_candidate",
+      `${candidateId} costs more than the recorded model in ${families.length === 1 ? "family" : "families"} ${families.join(", ")}; it is replayed, judged and reported, and rightmodeler will not open a pull request for it.`,
+    );
+  }
+}
+
+// Scrubbing replaces each email address and phone number in the traces with
+// one placeholder, also in the accepted output a candidate is graded against.
+// A family whose answer is such a value is then graded against the
+// placeholder; the run says so, once per family.
+function reportScrubbedExpectedOutputs(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+): void {
+  const counts = new Map<string, { scrubbed: number; cases: number }>();
+  for (const { family, referenceOutput } of plan.cases) {
+    const count = counts.get(family) ?? { scrubbed: 0, cases: 0 };
+    counts.set(family, count);
+    count.cases += 1;
+    if (/\[REDACTED:(?:email|phone)\]/u.test(JSON.stringify(referenceOutput))) {
+      count.scrubbed += 1;
+    }
+  }
+  for (const [family, { scrubbed, cases }] of [...counts].sort(
+    ([left], [right]) => compareText(left, right),
+  )) {
+    if (scrubbed === 0) continue;
+    context.reporter.warning(
+      "scrub_in_expected_output",
+      `Family ${family}: the accepted output of ${scrubbed} of ${cases} replayed cases holds a scrub placeholder ([REDACTED:email] or [REDACTED:phone]) where the traces had an email address or phone number, so candidates are graded against the placeholder, not the value.`,
+    );
+  }
+}
+
+// A family that is skipped before any replay, because its recorded model is
+// the cheapest priced one or its held-out half is too small, is named with
+// why and what to do.
+function reportFamiliesNotReplayed(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  known: readonly ModelCatalogEntry[],
+  candidates: readonly StepShortlist[],
+): void {
+  for (const { familyId, abstainReason } of [...plan.familyPlans].sort(
+    (left, right) => compareText(left.familyId, right.familyId),
+  )) {
+    if (abstainReason?.reason !== "holdout_below_floor_minimum") continue;
+    context.reporter.warning(
+      "family_holdout_below_minimum",
+      `Family ${familyId}: ${abstainReason.observed} held-out ${abstainReason.observed === 1 ? "case" : "cases"} of the ${abstainReason.required} needed (about ${2 * abstainReason.required} traced cases in all); nothing is replayed for it. Add traced cases for this family.`,
+    );
+  }
+  if (plan.namedCandidates.length > 0) return;
+  for (const family of [
+    ...new Set(plan.steps.map(({ family }) => family)),
+  ].sort(compareText)) {
+    const steps = plan.steps.filter((step) => step.family === family);
+    const assignments = steps.map(({ stepId }) =>
+      candidates.find((assignment) => assignment.stepId === stepId),
+    );
+    if (
+      assignments.some(
+        (assignment) =>
+          assignment === undefined ||
+          assignment.abstention !== undefined ||
+          assignment.candidates.length > 0,
+      )
+    ) {
+      continue;
+    }
+    for (const step of steps) {
+      const resolution = resolveStepModel(known, step);
+      if (resolution.kind !== "exact" && resolution.kind !== "resolved") {
+        continue;
+      }
+      const price = blendedPrice(resolution.model);
+      if (
+        price !== null &&
+        !known.some(
+          (model) =>
+            model.id !== resolution.model.id &&
+            blendedPrice(model) !== null &&
+            blendedPrice(model)! < price,
+        )
+      ) {
+        context.reporter.warning(
+          "shortlist_no_cheaper_candidates",
+          `Family ${family}: no catalog model costs less than the recorded model ${resolution.model.id}, so nothing is replayed for it; pass --include-newer to try newer models at any price, or name models with --candidate <id>.`,
+        );
+        break;
+      }
     }
   }
 }
@@ -5962,6 +6081,8 @@ async function executeReplay(
     selection.emptiedByWindow,
   );
   reportNewerAndPricierCandidates(context, plan, known, candidates);
+  reportFamiliesNotReplayed(context, plan, known, candidates);
+  reportScrubbedExpectedOutputs(context, plan);
   const referenceFamilyByStepId = referenceFamiliesByStep(
     plan,
     candidates,
@@ -6821,8 +6942,9 @@ function buildFamilyOutcomes(
   return families;
 }
 
-// Display precedence: abstain, then "recommend (unconfirmed)" (set by the
-// confirm stage), then "recommend (gated)", then "recommend (report only)".
+// Display precedence: abstain, then "recommend (gated)", then "recommend
+// (report only)", then "recommend (unconfirmed)" (set by the confirm stage on
+// a family that would otherwise be recommended).
 export function familyDecision(
   verdict: FamilyVerdict,
   selection: WinnerSelection,
@@ -7486,17 +7608,7 @@ async function executeConfirm(
           confirmation,
         };
       }
-      const blocked = confirmation.status === "blocked";
-      return {
-        ...family,
-        confirmation,
-        effectiveRecommendation: blocked
-          ? false
-          : family.effectiveRecommendation,
-        decisionDisplay: blocked
-          ? ("recommend (unconfirmed)" as const)
-          : family.decisionDisplay,
-      };
+      return withConfirmation(family, confirmation);
     }
     return {
       ...family,
@@ -7516,6 +7628,25 @@ async function executeConfirm(
     confirmedFamilies,
   });
   return key;
+}
+
+// A blocked confirmation holds back a recommendation that would open a pull
+// request. A report-only family opens none, so it stays report only and its
+// blocker shows in the Confirm table alone.
+export function withConfirmation(
+  family: FamilyOutcome,
+  confirmation: NonNullable<FamilyOutcome["confirmation"]>,
+): FamilyOutcome {
+  const blocked =
+    confirmation.status === "blocked" && family.effectiveRecommendation;
+  return {
+    ...family,
+    confirmation,
+    effectiveRecommendation: blocked ? false : family.effectiveRecommendation,
+    decisionDisplay: blocked
+      ? "recommend (unconfirmed)"
+      : family.decisionDisplay,
+  };
 }
 
 export function familyNeedsConfirmation(
@@ -9067,10 +9198,24 @@ interface ReportData {
     sampleExcerpt: string;
   }>;
   receipts: FamilyReceipt[];
+  // The kernel's diagnosis, or a class the report names itself (a family
+  // whose only blocker is confirmation, a family skipped before any replay)
+  // with an action in words.
   blockedFamilies: Array<{
     familyId: string;
-    diagnosis: Diagnosis;
+    diagnosis: {
+      issueClass:
+        | Diagnosis["issueClass"]
+        | "confirmation"
+        | "not-replayed"
+        | "answers-cut-off";
+      nextAction: string;
+      triggerCaseIds: readonly string[];
+    };
   }>;
+  // Present only when a family was skipped before any replay; it has no gate
+  // rows, so other reports are unchanged.
+  notReplayedFamilies?: string[];
   apply: Array<{
     runSpecDigest: string;
     repo: string;
@@ -9092,6 +9237,9 @@ interface ReportData {
   candidates?: {
     passFraction: number;
     costsMore: CostsMoreRow[];
+    // Present only when a screened candidate gave no answer on some
+    // shortlist cases, which the agreement counts leave out.
+    screeningNoAnswer?: NoAnswerCount[];
   };
   // Present only when some family has tool or JSON cases with held-out
   // answers, so a report without them is unchanged.
@@ -9099,6 +9247,64 @@ interface ReportData {
   // Present only when the plan counted what the candidates' login route left
   // out: tool or JSON cases, and cases with more than one turn.
   leftOutByRoute?: { extras: number; multiTurn: number };
+}
+
+interface NoAnswerCount {
+  familyId: string;
+  candidateId: string;
+  cases: number;
+  noAnswer: number;
+  cutOff: number;
+}
+
+// Executions that gave no answer and whose provider reported the output limit
+// as the reason (finish reason "length").
+function cutOffExecutions(
+  ledger: Pick<Ledger, "executions" | "requestAttempts">,
+): Set<string> {
+  const atLimit = new Set(
+    ledger.requestAttempts
+      .filter(({ finishReason }) => finishReason === "length")
+      .map(({ executionId }) => executionId),
+  );
+  return new Set(
+    ledger.executions
+      .filter(
+        ({ executionId, attribution }) =>
+          attribution === "silent-failure" && atLimit.has(executionId),
+      )
+      .map(({ executionId }) => executionId),
+  );
+}
+
+// Per family and candidate, the cases with no answer and how many of them the
+// output limit cut off; only pairs with at least one.
+function noAnswerCounts(
+  facts: readonly Pick<AggregationFact, "execution" | "familyId">[],
+  cutOff: ReadonlySet<string>,
+): NoAnswerCount[] {
+  const rows = new Map<string, NoAnswerCount>();
+  for (const { execution, familyId } of facts) {
+    const key = JSON.stringify([familyId, execution.candidateId]);
+    const row = rows.get(key) ?? {
+      familyId,
+      candidateId: execution.candidateId,
+      cases: 0,
+      noAnswer: 0,
+      cutOff: 0,
+    };
+    rows.set(key, row);
+    row.cases += 1;
+    if (execution.attribution === "silent-failure") row.noAnswer += 1;
+    if (cutOff.has(execution.executionId)) row.cutOff += 1;
+  }
+  return [...rows.values()]
+    .filter(({ noAnswer }) => noAnswer > 0)
+    .sort(
+      (left, right) =>
+        compareText(left.familyId, right.familyId) ||
+        compareText(left.candidateId, right.candidateId),
+    );
 }
 
 interface ToolStepRow {
@@ -9127,12 +9333,66 @@ interface CostsMoreRow {
   toolCases?: true;
 }
 
+// The next action for a family skipped before any replay, or undefined for a
+// family that was replayed. Its abstain reason and verdict stay as stored.
+export function notReplayedAction(
+  family: Pick<FamilyOutcome, "familyId" | "verdict">,
+  plan: Pick<z.infer<typeof replayPlanSchema>, "steps">,
+  candidates: readonly Pick<
+    z.infer<typeof replayOutputSchema>["candidates"][number],
+    "stepId" | "candidates"
+  >[],
+): string | undefined {
+  const { verdict } = family;
+  const reason = verdict.abstainReason;
+  if (
+    verdict.decision !== "abstain" ||
+    verdict.nExecutions !== 0 ||
+    reason === undefined
+  ) {
+    return undefined;
+  }
+  if (reason.reason === "holdout_below_floor_minimum") {
+    return `Add traced cases: ${reason.observed} held-out ${reason.observed === 1 ? "case" : "cases"} of the ${reason.required} needed (about ${2 * reason.required} traced cases in all).`;
+  }
+  if (reason.reason === "no_capable_candidates") {
+    return "No catalog model serves every call site: see the shortlist warnings, or name a capable model with --candidate <id>.";
+  }
+  const stepIds = new Set(
+    plan.steps
+      .filter((step) => step.family === family.familyId)
+      .map(({ stepId }) => stepId),
+  );
+  const assignments = candidates.filter(({ stepId }) => stepIds.has(stepId));
+  return reason.reason === "selection_missing_shortlist_verdicts" &&
+    assignments.length > 0 &&
+    assignments.every((assignment) => assignment.candidates.length === 0)
+    ? "No candidate was shortlisted: see the shortlist warnings, or name models with --candidate <id>."
+    : undefined;
+}
+
 export function blockedFamilyDiagnosis(
   family: FamilyOutcome,
   aggregationFacts: readonly AggregationFact[],
+  // Executions that gave no answer because the output limit cut them off.
+  cutOff: ReadonlySet<string> = new Set(),
 ): ReportData["blockedFamilies"][number] | undefined {
   if (clearedEveryGate(family) || family.verdict.decision === "reject") {
     return undefined;
+  }
+  // Every gate cleared and only the sandbox confirmation is missing: its
+  // blocker says what to do.
+  if (family.decisionDisplay === "recommend (unconfirmed)") {
+    return {
+      familyId: family.familyId,
+      diagnosis: {
+        issueClass: "confirmation",
+        nextAction:
+          family.confirmation?.blocker ??
+          "Sandbox confirmation did not confirm the swap; see the Confirm table.",
+        triggerCaseIds: [],
+      },
+    };
   }
   const reason = family.verdict.abstainReason?.reason;
   const missingEvidence =
@@ -9172,14 +9432,14 @@ export function blockedFamilyDiagnosis(
   ) {
     gates.push({ id: selectionGate, status: "fail" });
   }
-  const cases = aggregationFacts
-    .filter(
-      ({ execution, familyId }) =>
-        familyId === family.familyId &&
-        execution.candidateId === family.verdict.candidateId &&
-        execution.corpusSplit === family.verdict.corpusSplit,
-    )
-    .map(({ execution, assessment, assessmentAbsentReason }) => ({
+  const splitFacts = aggregationFacts.filter(
+    ({ execution, familyId }) =>
+      familyId === family.familyId &&
+      execution.candidateId === family.verdict.candidateId &&
+      execution.corpusSplit === family.verdict.corpusSplit,
+  );
+  const cases = splitFacts.map(
+    ({ execution, assessment, assessmentAbsentReason }) => ({
       caseId: execution.caseId,
       pipelineFamily: "structured-check",
       terminalVerdict:
@@ -9192,7 +9452,8 @@ export function blockedFamilyDiagnosis(
         assessmentAbsentReason ??
         (assessment === undefined ? "missing_evidence" : null),
       evidenceRefs: assessment === undefined ? [] : [assessment.assessmentId],
-    }));
+    }),
+  );
   const syntheticCaseId = `family:${family.familyId}`;
   if (familyFailureCode !== null) {
     cases.push({
@@ -9212,10 +9473,42 @@ export function blockedFamilyDiagnosis(
       reason === "replay_operational_block" ||
       reason === "provider_catalog_drift",
   });
+  // The kernel's default class names no cause when no gate failed and no case
+  // carries a failure code; the abstain reason does.
+  const unexplained =
+    diagnosis.issueClass === "insufficient-evidence" &&
+    gates.every(({ status }) => status === "pass") &&
+    cases.every(({ failureCode }) => failureCode === null);
+  // Answers cut off at the output limit are missing evidence that more cases
+  // only repeat: the candidate gives no answer within the limit. Said only
+  // when they are all the missing evidence.
+  const cutOffCases = splitFacts
+    .filter(({ execution }) => cutOff.has(execution.executionId))
+    .map(({ execution }) => execution.caseId);
+  if (
+    diagnosis.issueClass === "insufficient-evidence" &&
+    cutOffCases.length > 0 &&
+    splitFacts.every(
+      ({ execution, assessment }) =>
+        assessment !== undefined || cutOff.has(execution.executionId),
+    )
+  ) {
+    return {
+      familyId: family.familyId,
+      diagnosis: {
+        issueClass: "answers-cut-off",
+        nextAction: `${cutOffCases.length} of ${splitFacts.length} answers of ${family.verdict.candidateId} were cut off at the replay output limit, so more cases will not help; try another candidate with --candidate <id>, or, for a reasoning candidate, set reasoningOutputTokens in the --policy file and rerun with a fresh store.`,
+        triggerCaseIds: [...new Set(cutOffCases)].sort(compareText),
+      },
+    };
+  }
   return {
     familyId: family.familyId,
     diagnosis: {
       ...diagnosis,
+      ...(unexplained && family.verdict.abstainReason !== undefined
+        ? { nextAction: formatAbstention(family.verdict.abstainReason) }
+        : {}),
       triggerCaseIds: diagnosis.triggerCaseIds.filter(
         (caseId) => caseId !== syntheticCaseId,
       ),
@@ -9620,6 +9913,19 @@ async function buildReport(
   );
   const toolSteps = toolStepRows(plan, aggregationFacts);
   const routeLeftOut = leftOutByRoute(plan.familyPlans);
+  const cutOff = cutOffExecutions(ledger);
+  const screeningNoAnswer = noAnswerCounts(
+    aggregationFacts.filter(
+      ({ execution }) => execution.corpusSplit === "shortlist",
+    ),
+    cutOff,
+  );
+  const notReplayed = new Map(
+    decisionOutput.families.flatMap((family) => {
+      const action = notReplayedAction(family, plan, replay.candidates);
+      return action === undefined ? [] : [[family.familyId, action] as const];
+    }),
+  );
   return {
     verdicts,
     families: decisionOutput.families,
@@ -9646,7 +9952,7 @@ async function buildReport(
       ...Object.entries(plan.sampleSizes).map(([family, value]) => ({
         name: "replay sample size",
         family,
-        value,
+        value: notReplayed.has(family) ? 0 : value,
       })),
       ...replay.candidates.map(({ stepId, droppedByTop }) => ({
         name: "droppedByTop",
@@ -9680,13 +9986,34 @@ async function buildReport(
     candidateErrors: candidateErrorReport(ledger, plan, replay),
     receipts,
     blockedFamilies: decisionOutput.families.flatMap((family) => {
-      const blocked = blockedFamilyDiagnosis(family, aggregationFacts);
+      const action = notReplayed.get(family.familyId);
+      const blocked =
+        action === undefined
+          ? blockedFamilyDiagnosis(family, aggregationFacts, cutOff)
+          : {
+              familyId: family.familyId,
+              diagnosis: {
+                issueClass: "not-replayed" as const,
+                nextAction: action,
+                triggerCaseIds: [],
+              },
+            };
       return blocked === undefined ? [] : [blocked];
     }),
+    ...(notReplayed.size === 0
+      ? {}
+      : { notReplayedFamilies: [...notReplayed.keys()] }),
     apply: lifecycleReport(ledger.lifecycleEvents),
     ...(codeContext === undefined ? {} : { codeContext }),
     ...(callerKeyed.length === 0 ? {} : { callerKeySites: callerKeyed }),
-    ...(candidates === undefined ? {} : { candidates }),
+    ...(candidates === undefined
+      ? {}
+      : {
+          candidates: {
+            ...candidates,
+            ...(screeningNoAnswer.length === 0 ? {} : { screeningNoAnswer }),
+          },
+        }),
     ...(toolSteps.length === 0 ? {} : { toolSteps }),
     ...(routeLeftOut === undefined ? {} : { leftOutByRoute: routeLeftOut }),
   };
@@ -9854,7 +10181,10 @@ function renderReport(report: ReportData): string {
     "| Family | Gate | Result | Reason |",
     "| --- | --- | --- | --- |",
     ...report.families.flatMap((family) =>
-      family.gates.map(
+      (report.notReplayedFamilies?.includes(family.familyId)
+        ? []
+        : family.gates
+      ).map(
         (gate) =>
           `| ${family.familyId} | ${gate.id} | ${gate.pass ? "pass" : "fail"} | ${gate.reason} |`,
       ),
@@ -10113,7 +10443,7 @@ export function candidateSections(
           ...screened.flatMap(({ family, rows }) =>
             rows.map(
               (row) =>
-                `| ${family.familyId} | ${row.candidateId} | ${row.usdPerMillion ?? "n/a"} | ${row.passes}/${row.trials} (${formatRate(row.trials === 0 ? 0 : row.passes / row.trials)}) | ${row.passedScreen ? "pass" : "fail"} | ${screeningOutcome(row.outcome, family.decisionDisplay)} | ${row.costsMore && row.preference !== undefined ? formatPreferenceCell(row.preference) : "not asked: does not cost more"} |`,
+                `| ${family.familyId} | ${row.candidateId} | ${row.usdPerMillion ?? "n/a"} | ${row.passes}/${row.trials} (${formatRate(row.trials === 0 ? 0 : row.passes / row.trials)})${noAnswerText(candidates.screeningNoAnswer, family.familyId, row.candidateId)} | ${row.passedScreen ? "pass" : "fail"} | ${screeningOutcome(row.outcome, family.decisionDisplay)} | ${row.costsMore && row.preference !== undefined ? formatPreferenceCell(row.preference) : "not asked: does not cost more"} |`,
             ),
           ),
           "",
@@ -10142,6 +10472,20 @@ export function candidateSections(
             : []),
         ]),
   ];
+}
+
+// The agreement counts only answers; the cases with no answer are named
+// beside it, with how many the output limit cut off.
+function noAnswerText(
+  counts: readonly NoAnswerCount[] | undefined,
+  familyId: string,
+  candidateId: string,
+): string {
+  const count = counts?.find(
+    (row) => row.familyId === familyId && row.candidateId === candidateId,
+  );
+  if (count === undefined) return "";
+  return `; no answer on ${count.noAnswer} of ${count.cases} cases${count.cutOff === 0 ? "" : count.cutOff === count.noAnswer ? ", cut off at the output limit" : ` (${count.cutOff} cut off at the output limit)`}`;
 }
 
 function screeningOutcome(
@@ -10509,11 +10853,6 @@ export async function readStatus(options: {
       stderr: () => undefined,
     }),
   });
-  const stepCounts: Record<string, number> = {};
-  for (const key of await context.store.list(stepsPrefix(context.projectId))) {
-    const record = stepRecordSchema.parse(await readJson(context.store, key));
-    stepCounts[record.status] = (stepCounts[record.status] ?? 0) + 1;
-  }
   const ledger = await readPipelineLedger(context);
   const factCounts: Record<string, number> = {
     Execution: ledger.executions.length,
@@ -10534,7 +10873,6 @@ export async function readStatus(options: {
   }
   runs.sort((left, right) => compareText(right.startedAt, left.startedAt));
   return {
-    stepsByStatus: stepCounts,
     factCounts,
     droppedFacts: ledger.droppedRows,
     spend: spendSummary(ledger.spendEvents),

@@ -552,8 +552,11 @@ describe("helper apps on reference cases", () => {
 
     expect(human.code, human.stderr).toBe(0);
     for (const { stepId, traceKey } of derived) {
-      expect(human.stdout).toContain(
-        `stepId=${stepId}, family=${traceKey}, binding=caller_key, candidateIds=acme/small-1`,
+      expect(human.stdout).toMatch(
+        new RegExp(
+          `stepId=${stepId}, family=${traceKey}, callSite=src/lib/llm\\.ts:\\d+, currentModel=acme/large-1, binding=caller_key, candidateIds=acme/small-1`,
+          "u",
+        ),
       );
     }
   });

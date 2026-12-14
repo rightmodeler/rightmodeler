@@ -23,6 +23,7 @@ import {
   isReportOnlyRecommendation,
   releasePolicy,
   reportOnlyFor,
+  withConfirmation,
 } from "./pipeline.js";
 
 type Family = Parameters<typeof blockedFamilyDiagnosis>[0];
@@ -120,8 +121,7 @@ function family(
   const reportOnly = options.reportOnly === true ? pricier : undefined;
   const familyVerdict = verdict(familyId);
   const decision = familyDecision(familyVerdict, selected, gates(), reportOnly);
-  const blocked = options.confirmation === "blocked";
-  return {
+  const outcome: Family = {
     familyId,
     verdict: familyVerdict,
     referenceCeiling: {
@@ -135,24 +135,16 @@ function family(
     selection: selected,
     gates: gates(),
     ...decision,
-    ...(blocked
-      ? {
-          decisionDisplay: "recommend (unconfirmed)" as const,
-          effectiveRecommendation: false,
-        }
-      : {}),
     ...(reportOnly === undefined ? {} : { reportOnly }),
-    ...(options.confirmation === undefined
-      ? {}
-      : {
-          confirmation: {
-            status: options.confirmation,
-            runSetsUsed: 0,
-            culprits: [],
-            cascadeSeedStepId: null,
-          },
-        }),
   };
+  return options.confirmation === undefined
+    ? outcome
+    : withConfirmation(outcome, {
+        status: options.confirmation,
+        runSetsUsed: 0,
+        culprits: [],
+        cascadeSeedStepId: null,
+      });
 }
 
 describe("report-only family decision", () => {
@@ -231,11 +223,15 @@ describe("report-only family decision", () => {
   it("keeps a report-only family eligible for confirmation", () => {
     expect(clearedEveryGate(family("f", { reportOnly: true }))).toBe(true);
     expect(clearedEveryGate(family("f"))).toBe(true);
+    // A blocked confirmation leaves a report-only family report only.
     expect(
       clearedEveryGate(
         family("f", { reportOnly: true, confirmation: "blocked" }),
       ),
-    ).toBe(false);
+    ).toBe(true);
+    expect(clearedEveryGate(family("f", { confirmation: "blocked" }))).toBe(
+      false,
+    );
     expect(
       clearedEveryGate({
         decisionDisplay: "recommend (gated)",
@@ -258,7 +254,65 @@ describe("report-only family decision", () => {
         family("f", { reportOnly: true, confirmation: "blocked" }),
         [],
       ),
+    ).toBeUndefined();
+    expect(
+      blockedFamilyDiagnosis(family("f", { confirmation: "blocked" }), []),
     ).toBeDefined();
+  });
+
+  // Exhaustive over candidate price {cheaper, pricier} x gates {cleared,
+  // gated} x confirmation status, against the real decision and confirmation
+  // functions.
+  it("exhaustive: a blocked confirmation makes only a cheaper, cleared family unconfirmed", () => {
+    const statuses = [
+      "not_required",
+      "confirmed",
+      "isolated",
+      "inconclusive",
+      "blocked",
+    ] as const;
+    for (const costsMore of [false, true]) {
+      for (const cleared of [true, false]) {
+        for (const status of statuses) {
+          const reportOnly = costsMore ? pricier : undefined;
+          const familyVerdict = verdict("f");
+          const before = {
+            ...family("f", { reportOnly: costsMore }),
+            gates: gates(cleared),
+            ...familyDecision(
+              familyVerdict,
+              selected,
+              gates(cleared),
+              reportOnly,
+            ),
+          };
+          const after = withConfirmation(before, {
+            status,
+            runSetsUsed: 0,
+            culprits: [],
+            cascadeSeedStepId: null,
+          });
+          const label = `${costsMore ? "pricier" : "cheaper"} ${cleared ? "cleared" : "gated"} ${status}`;
+          const unconfirmed = !costsMore && cleared && status === "blocked";
+          expect(after.decisionDisplay, label).toBe(
+            !cleared
+              ? "recommend (gated)"
+              : unconfirmed
+                ? "recommend (unconfirmed)"
+                : costsMore
+                  ? "recommend (report only)"
+                  : "recommend",
+          );
+          expect(after.effectiveRecommendation, label).toBe(
+            cleared && !costsMore && !unconfirmed,
+          );
+          expect(isReportOnlyRecommendation(after), label).toBe(
+            cleared && costsMore,
+          );
+          expect(after.confirmation?.status, label).toBe(status);
+        }
+      }
+    }
   });
 
   it("matches the approved swap set of a mixed run without its report-only families", () => {

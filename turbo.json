@@ -21,6 +21,15 @@
         "dist-bundle/**"
       ]
     },
+    "@rightmodeler/cli#build": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        ".env*",
+        "$TURBO_ROOT$/skills/rightmodeler/SKILL.md"
+      ],
+      "outputs": ["dist/**", "dist-bundle/**"]
+    },
     "lint": {
       "dependsOn": ["^lint"]
     },

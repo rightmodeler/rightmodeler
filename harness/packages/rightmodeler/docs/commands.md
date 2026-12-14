@@ -10,6 +10,7 @@ See [Getting started](getting-started.md) for the shortest complete workflow and
 Usage: rightmodeler [options] [command]
 
 Validate swaps to cheaper or newer models on your own traces.
+Coding agents: run rightmodeler docs skill for the runbook to drive it.
 
 Options:
   -V, --version        output the version number
@@ -20,7 +21,7 @@ Options:
   -h, --help           display help for command
 
 Commands:
-  init [options]       run the resumable Phase A pipeline
+  init [options]       scan, replay and judge your traces (resumable)
   estimate [options]   project replay spend before paid model calls
   scan [options]       run through the scan stage
   ingest [options]     run through the ingest stage
@@ -37,7 +38,8 @@ Commands:
   rollback [options]   open a draft pull request restoring a prior model swap
   drift [options]      detect drift against the active replay corpus
   watch [options]      reconcile one open model-swap pull request
-  report [options]     write report.md and report.json
+  report [options]     write report.md; with --output json, also print the
+                       report data
   status [options]     summarize the current store
   docs [name]          print documentation packaged with this CLI
   help [command]       display help for command
@@ -48,7 +50,7 @@ Commands:
 ```text
 Usage: rightmodeler init [options]
 
-run the resumable Phase A pipeline
+scan, replay and judge your traces (resumable)
 
 Options:
   --traces <path>                     trace input file or directory
@@ -968,7 +970,7 @@ Options:
 ```text
 Usage: rightmodeler report [options]
 
-write report.md and report.json
+write report.md; with --output json, also print the report data
 
 Options:
   --code-graph <path>  Graphify graph.json for static code context in the
@@ -998,7 +1000,8 @@ print documentation packaged with this CLI
 Arguments:
   name        packaged document name (choices: "commands", "evaluators",
               "exit-codes", "gateways", "getting-started", "github",
-              "github-actions", "modeb", "model-routes", "reference-cases")
+              "github-actions", "modeb", "model-routes", "reference-cases",
+              "skill")
 
 Options:
   -h, --help  display help for command

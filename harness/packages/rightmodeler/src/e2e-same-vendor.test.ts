@@ -594,7 +594,6 @@ describe("built CLI with a judge from the same vendor", () => {
         "lastRun",
         "pullRequests",
         "spend",
-        "stepsByStatus",
       ]);
 
       const dryRun = await plain(["apply", ...github_, "--dry-run"]);
