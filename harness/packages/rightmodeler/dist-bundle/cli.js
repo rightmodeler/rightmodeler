@@ -37036,11 +37036,13 @@ async function replayModeA(input2) {
     const invalid = invalidOutput(job.cell.recordedCase, job.candidateOutput, input2.validate);
     if (invalid !== void 0) {
       await completeAsInvalid(job, invalid);
+      input2.onJudgeNotNeeded?.();
       return;
     }
     const shown = judgedAnswers(job.cell.recordedCase, job.candidateOutput);
     if (shown.candidate.trim() !== "" && shown.reference === shown.candidate) {
       await completeAsIdentical(job);
+      input2.onJudgeNotNeeded?.();
       return;
     }
     judgeQueue.push(job);
@@ -37320,6 +37322,9 @@ async function replayModeA(input2) {
     if (existing.has(key)) {
       result2.skipped += 1;
       const pending = replayState.unassessed.get(key);
+      if (pending === void 0 && input2.judge !== void 0) {
+        input2.onJudgeNotNeeded?.();
+      }
       if (pending !== void 0 && input2.judge !== void 0) {
         if (stopWhenNoJudge())
           return;
@@ -37472,8 +37477,12 @@ async function replayModeA(input2) {
       });
       await writeReplayFact(input2.store, input2.budget.projectId, executionId, execution);
       result2.completed += 1;
-      if (silentFailure || input2.judge === void 0)
+      if (input2.judge === void 0)
         return;
+      if (silentFailure) {
+        input2.onJudgeNotNeeded?.();
+        return;
+      }
       await settle2({
         cell,
         executionId,
@@ -37500,6 +37509,7 @@ async function replayModeA(input2) {
         return;
       try {
         await runCell(cell);
+        input2.onCell?.();
       } catch (error62) {
         failure3 ??= error62;
         return;
@@ -44486,6 +44496,17 @@ var Reporter = class {
       const verb = value.event.replace("stage_", "");
       this.io.stdout(`${value.stage}: ${verb}
 `);
+    }
+  }
+  progress(value) {
+    if (this.mode === "jsonl") {
+      this.io.stdout(`${JSON.stringify(value)}
+`);
+    } else if (this.mode === "human") {
+      this.io.stdout(
+        `${value.stage}: ${value.cells.done} of ${value.cells.total} cells, ${value.judgeCalls.done} of ${value.judgeCalls.total} judge calls, ${value.spentUsd.toFixed(4)} USD spent, ${value.judgeFailures} judge failures
+`
+      );
     }
   }
   warning(code, message2) {
@@ -54172,6 +54193,8 @@ var replayPlanSchema = external_exports.strictObject({
   releasedSince: external_exports.iso.date().nullable().default(null),
   releasedUntil: external_exports.iso.date().nullable().default(null),
   namedCandidates: external_exports.array(external_exports.string().min(1)).default([]),
+  // Written only when --exclude-model is given, so other plans keep their digest.
+  excludedModels: external_exports.array(external_exports.string().min(1)).optional(),
   sampleSizes: external_exports.record(external_exports.string(), external_exports.number().int().positive()),
   familyPlans: external_exports.array(familyPlanSchema).default([]),
   steps: external_exports.array(replayPlanStepSchema),
@@ -54677,6 +54700,8 @@ async function runPipeline(options) {
     reportOnlyExists: decisionOutput?.families.some(isReportOnlyRecommendation) ?? false
   };
 }
+var LOGIN_JUDGE_CALLS_PER_MINUTE = 12;
+var LONG_RUN_MINUTES = 30;
 async function estimateReplay(options) {
   const context2 = createContext(options);
   const routes = replayRoutes(context2);
@@ -54715,6 +54740,7 @@ async function estimateReplay(options) {
     selection.judgeVendorShortlists
   ) : cut;
   await reportShortlistAbstentions(context2, plan, candidates);
+  await reportUnboundFamilies(context2, plan);
   assertPricedCandidates(routes.candidates.label, candidates);
   reportCandidateSelection(
     context2,
@@ -54775,6 +54801,23 @@ async function estimateReplay(options) {
       )
     )
   });
+  if (context2.maxCostUsd !== void 0 && estimate.projectedCostUsd > context2.maxCostUsd) {
+    context2.reporter.warning(
+      "over_budget",
+      `The worst-case estimate of ${estimate.projectedCostUsd.toFixed(4)} USD is above --max-cost-usd ${context2.maxCostUsd}, so the run may stop at the cap (budget_cap_refusal) before it finishes. To shrink it, name fewer or cheaper models with --candidate, choose a cheaper judge with --judge-model, or leave models out with --exclude-model; or raise --max-cost-usd.`
+    );
+  }
+  const judgeRoute = context2.routes?.judge;
+  const loginJudgeCalls = judgeRoute !== void 0 && isPlanRouteKind(judgeRoute) ? estimate.judgeCalls + (estimate.preferenceCalls ?? 0) : 0;
+  const judgeMinutes = Math.ceil(
+    loginJudgeCalls / LOGIN_JUDGE_CALLS_PER_MINUTE
+  );
+  if (judgeMinutes > LONG_RUN_MINUTES) {
+    context2.reporter.warning(
+      "long_run",
+      `The judging alone is projected to take about ${judgeMinutes} minutes (${loginJudgeCalls} judge calls through the ${judgeRoute} judge at about ${LOGIN_JUDGE_CALLS_PER_MINUTE} calls a minute; a rough figure). To shorten it, name fewer models with --candidate, leave models out with --exclude-model, or grade through an API route with --judge-route api.`
+    );
+  }
   const derivedFamilies = new Map(
     (await loadReconcile(context2)).records.flatMap(
       ({ stepId, callerKeyOf, family }) => callerKeyOf === void 0 ? [] : [[stepId, family]]
@@ -54806,7 +54849,24 @@ async function estimateReplay(options) {
     } : {},
     policy: context2.release.effective,
     releaseWindow: window ?? null,
-    ...plan.namedCandidates.length === 0 ? {} : { namedCandidates: plan.namedCandidates }
+    ...plan.namedCandidates.length === 0 ? {} : { namedCandidates: plan.namedCandidates },
+    ...plan.excludedModels === void 0 ? {} : { excludedModels: plan.excludedModels },
+    ...loginJudgeCalls === 0 ? {} : {
+      judgeMinutes,
+      judgeMinutesBasis: `A rough figure: ${loginJudgeCalls} judge calls through the ${judgeRoute} judge at about ${LOGIN_JUDGE_CALLS_PER_MINUTE} calls a minute, the rate a login judge kept in a measured run. The store holds no duration for a judge call, so this rate is not measured on this project.`
+    },
+    // Every planned family, in plan order, with the models it replays; none when it
+    // replays nothing.
+    familyShortlists: plan.familyPlans.map(({ familyId }) => ({
+      family: familyId,
+      candidateIds: [
+        ...new Set(
+          candidates.filter(
+            ({ stepId }) => plan.steps.find((step) => step.stepId === stepId)?.family === familyId
+          ).flatMap(({ candidates: models }) => models.map(({ id }) => id))
+        )
+      ]
+    }))
   };
 }
 async function claimDetachedReplay(options) {
@@ -54848,6 +54908,7 @@ async function claimDetachedReplay(options) {
       ...context2.releasedSince === void 0 ? {} : { releasedSince: context2.releasedSince },
       ...context2.releasedUntil === void 0 ? {} : { releasedUntil: context2.releasedUntil },
       ...context2.namedCandidates.length === 0 ? {} : { namedCandidates: [...context2.namedCandidates] },
+      ...context2.excludedModels.length === 0 ? {} : { excludedModels: [...context2.excludedModels] },
       ...context2.requestHeaders === void 0 ? {} : { headers: requestHeaderIdentity(context2.requestHeaders) },
       ...context2.catalogReference === void 0 ? {} : { catalogReference: context2.catalogReference }
     },
@@ -55545,6 +55606,10 @@ function createContext(options) {
     namedCandidates: [...new Set(options.namedCandidates ?? [])].sort(
       compareText
     ),
+    excludedModels: [...new Set(options.excludedModels ?? [])].sort(
+      compareText
+    ),
+    progressIntervalMs: options.progressIntervalMs,
     now: options.now,
     release: releasePolicy(
       policyFilePath === void 0 ? void 0 : readPolicyFile(policyFilePath)
@@ -55792,6 +55857,9 @@ async function inputDigest(stage, context2, state) {
     }
     if (context2.namedCandidates.length > 0) {
       extra.namedCandidates = [...context2.namedCandidates];
+    }
+    if (context2.excludedModels.length > 0) {
+      extra.excludedModels = [...context2.excludedModels];
     }
     extra.stepsPerFamily = MIN_DISTINCT_STEPS;
     extra.minimumHoldoutCases = context2.release.minimumHoldoutCases;
@@ -56939,6 +57007,7 @@ async function executeShortlist(context2, inputDigestValue) {
     denyModels: [...context2.release.effective.denyModels],
     ...await plannedReleaseWindow(context2),
     namedCandidates: [...context2.namedCandidates],
+    ...context2.excludedModels.length === 0 ? {} : { excludedModels: [...context2.excludedModels] },
     sampleSizes,
     familyPlans,
     steps,
@@ -57135,7 +57204,7 @@ function replayCandidates(plan, catalog, callable, window, leftOut, withResults 
     includeFreeModels: plan.includeFreeModels,
     includeNewer: plan.includeNewer,
     ...callable === void 0 && allow.length === 0 ? {} : { allow },
-    deny: plan.denyModels,
+    deny: [...plan.denyModels, ...plan.excludedModels ?? []],
     named: resolveNamedCandidates(plan, models)
   };
   const options = {
@@ -57541,6 +57610,38 @@ async function reportShortlistAbstentions(context2, plan, candidates) {
     if (warned.has(warningKey)) continue;
     warned.add(warningKey);
     context2.reporter.warning(warning.code, warning.message);
+  }
+}
+async function reportUnboundFamilies(context2, plan) {
+  const unbound = plan.familyPlans.filter(
+    ({ abstainReason }) => abstainReason?.reason === "unmatched_call_site_binding" || abstainReason?.reason === "ambiguous_call_site_binding"
+  );
+  if (unbound.length === 0 || plan.familyPlans.some(({ stepIds }) => stepIds.length > 0)) {
+    return;
+  }
+  const sites = (await loadReconcile(context2)).records.filter(
+    ({ callerKeyOf }) => callerKeyOf === void 0
+  );
+  const named = sites.slice(0, 5).map(
+    ({ callSite, currentModel }) => `${callSite.path}:${callSite.line} (model read: ${currentModel ?? "none"})`
+  );
+  const found = sites.length === 0 ? "no call site was found in --repo" : `Call sites found: ${named.join(", ")}${sites.length > named.length ? `, and ${sites.length - named.length} more` : ""}`;
+  const runs = (await loadIngest(context2)).runs;
+  for (const { familyId, abstainReason } of unbound) {
+    const traced = [
+      ...new Set(
+        runs.flatMap(
+          ({ steps }) => steps.flatMap(
+            ({ family, model }) => family === familyId ? [model] : []
+          )
+        )
+      )
+    ].sort(compareText);
+    const remedy = abstainReason.reason === "ambiguous_call_site_binding" ? "The traced model is read at a call site another family shares, or at more than one call site: give each family its own call site and model id and record new traces; or for an AI SDK call, set telemetry functionId" : "No call site names the traced model or carries the trace key: write the model id as a string in the call, and when families share a traced model, give each family its own call site and model id and record new traces; or for an AI SDK call, set telemetry functionId";
+    context2.reporter.warning(
+      "unbound_family",
+      `Family ${familyId}: none of its ${abstainReason.required} traced cases is tied to one call site (${abstainReason.reason}), so nothing is replayed for it. ${found}.${traced.length === 0 ? "" : ` The traces ran ${traced.join(", ")}.`} ${remedy} "${familyId}"; see rightmodeler docs reference-cases.`
+    );
   }
 }
 function assertPricedCandidates(baseUrl, candidates) {
@@ -57952,6 +58053,21 @@ async function executeReplay(context2, inputDigestValue, runId) {
   });
   let completed = 0;
   let skipped = 0;
+  const progress = {
+    cells: { done: 0, total: 0 },
+    judgeCalls: { done: 0, total: 0 },
+    judgeFailures: 0
+  };
+  const countedChat = (chat) => async (request) => {
+    try {
+      return await chat(request);
+    } catch (error62) {
+      progress.judgeFailures += 1;
+      throw error62;
+    } finally {
+      progress.judgeCalls.done += 1;
+    }
+  };
   const substituted = [];
   const outputLimitUsedUp = [];
   const blockedCellsByFamily = /* @__PURE__ */ new Map();
@@ -57963,6 +58079,12 @@ async function executeReplay(context2, inputDigestValue, runId) {
         const group = groupOf(stepId, candidate);
         groups.set(JSON.stringify(group), group);
       }
+      const cells = candidates2.length * plan.cases.filter(
+        (replayCase) => replayCase.stepId === stepId && replayCase.corpusSplit === split
+      ).length;
+      progress.cells.total += cells;
+      if (externalEvaluator === void 0)
+        progress.judgeCalls.total += 2 * cells;
     }
     for (const [key2, group] of groups) {
       const familyAssignments = assignments.map((assignment) => ({
@@ -57974,7 +58096,8 @@ async function executeReplay(context2, inputDigestValue, runId) {
       const stepIds = new Set(
         familyAssignments.filter(({ candidates: candidates2 }) => candidates2.length > 0).map(({ stepId }) => stepId)
       );
-      const judge = group.referenceFamily === void 0 ? void 0 : groupJudge(group);
+      const grouped = group.referenceFamily === void 0 ? void 0 : groupJudge(group);
+      const judge = grouped === void 0 ? void 0 : { ...grouped, chat: countedChat(grouped.chat) };
       const result2 = await replayModeA({
         steps: replaySteps(split),
         cases: plan.cases,
@@ -57985,7 +58108,14 @@ async function executeReplay(context2, inputDigestValue, runId) {
         store: context2.store,
         budget,
         concurrency: context2.maxConcurrency ?? 4,
-        ...context2.release.reasoningOutputTokens === void 0 ? {} : { reasoningOutputTokens: context2.release.reasoningOutputTokens }
+        ...context2.release.reasoningOutputTokens === void 0 ? {} : { reasoningOutputTokens: context2.release.reasoningOutputTokens },
+        onCell: () => {
+          progress.cells.done += 1;
+        },
+        // Its two judge calls are done, none of them made.
+        onJudgeNotNeeded: () => {
+          progress.judgeCalls.done += 2;
+        }
       });
       substituted.push(...result2.substituted);
       outputLimitUsedUp.push(...result2.outputLimitUsedUp);
@@ -58087,6 +58217,25 @@ async function executeReplay(context2, inputDigestValue, runId) {
       });
     }
   };
+  let progressStopped = false;
+  const progressTimer = setInterval(() => {
+    void budget.state().then(
+      ({ spentUsd }) => progressStopped || context2.reporter.progress({
+        event: "progress",
+        stage: "replay",
+        cells: { ...progress.cells },
+        // A retried call counts again, so done is held at the total.
+        judgeCalls: {
+          done: Math.min(progress.judgeCalls.done, progress.judgeCalls.total),
+          total: progress.judgeCalls.total
+        },
+        spentUsd,
+        judgeFailures: progress.judgeFailures
+      }),
+      () => void 0
+    );
+  }, context2.progressIntervalMs ?? 3e4);
+  progressTimer.unref();
   try {
     await runCells("shortlist", candidates);
     const ledger = await readPipelineLedger(context2);
@@ -58135,6 +58284,8 @@ async function executeReplay(context2, inputDigestValue, runId) {
       await runPreferences();
     }
   } finally {
+    clearInterval(progressTimer);
+    progressStopped = true;
     warnSubstitutedResponses(context2, substituted);
     for (const [message2, count2] of judgeFailures) {
       if (count2 === 1) continue;
@@ -60048,7 +60199,7 @@ function blockedFamilyDiagnosis(family, aggregationFacts) {
   }
   const reason = family.verdict.abstainReason?.reason;
   const missingEvidence = family.verdict.nExecutions === 0 || family.verdict.coveredEvidenceCases < family.verdict.nExecutions;
-  const familyFailureCode = reason === "replay_operational_block" || reason === "provider_catalog_drift" ? `replay_${reason}` : reason === "selection_candidate_verdict_missing" || reason === "selection_missing_shortlist_verdicts" ? "missing_candidate_result" : missingEvidence || reason?.includes("evidence") || reason === "incomplete_evaluator_coverage" ? "missing_evidence" : null;
+  const familyFailureCode = reason === "replay_operational_block" || reason === "provider_catalog_drift" ? `replay_${reason}` : reason === "unmatched_call_site_binding" || reason === "ambiguous_call_site_binding" ? `ingestion_${reason}` : reason === "selection_candidate_verdict_missing" || reason === "selection_missing_shortlist_verdicts" ? "missing_candidate_result" : missingEvidence || reason?.includes("evidence") || reason === "incomplete_evaluator_coverage" ? "missing_evidence" : null;
   const selectionGate = family.verdict.decision === "abstain" ? void 0 : family.selection.status === "no_shortlist_passer" ? "recommendation-precision" : family.selection.status === "holdout_failed" ? "safe-opportunity-recall" : void 0;
   const gates = family.gates.map(({ id, pass }) => ({
     id,
@@ -62457,6 +62608,10 @@ function addPipelineOptions(command, provider, pathArg) {
     "replay this catalog model instead of the automatic shortlist, at any price or release date, in each family where it fits every call site; one that costs more than the recorded model is report only (repeatable)",
     collectOption
   ).option(
+    "--exclude-model <id>",
+    "leave this catalog model out of every family's shortlist (repeatable)",
+    collectOption
+  ).option(
     "--modeb-config <path>",
     "versioned Mode B runtime configuration JSON file",
     pathArg
@@ -62609,6 +62764,9 @@ function pipelineOptions(global, given, reporter) {
   if (local.candidate?.some((id) => id.trim() === "")) {
     throw invalidOption("--candidate needs a model id");
   }
+  if (local.excludeModel?.some((id) => id.trim() === "")) {
+    throw invalidOption("--exclude-model needs a model id");
+  }
   const releaseWindowFlags = local.releasedSince !== void 0 || local.releasedUntil !== void 0;
   if (local.approvedRun !== void 0 && (releaseWindowFlags || local.candidate !== void 0 || local.includeNewer === true)) {
     throw invalidOption(
@@ -62738,6 +62896,7 @@ function pipelineOptions(global, given, reporter) {
     releasedSince: local.releasedSince,
     releasedUntil: local.releasedUntil,
     namedCandidates: local.candidate,
+    excludedModels: local.excludeModel,
     ...local.evaluator === void 0 ? {} : {
       evaluator: evaluatorConfig(local, evaluatorGateThreshold)
     },
@@ -63074,6 +63233,7 @@ var PIPELINE_ARG_OPTIONS = [
   { flag: "--released-since", key: "releasedSince", kind: "value" },
   { flag: "--released-until", key: "releasedUntil", kind: "value" },
   { flag: "--candidate", key: "candidate", kind: "repeated" },
+  { flag: "--exclude-model", key: "excludeModel", kind: "repeated" },
   { flag: "--approved-run", key: "approvedRun", kind: "value" },
   { flag: "--evaluator", key: "evaluator", kind: "value" },
   {

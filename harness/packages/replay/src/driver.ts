@@ -128,6 +128,11 @@ export interface ReplayModeAInput {
   // Reasoning room above each case's output limit; DEFAULT_REASONING_OUTPUT_TOKENS when
   // left out.
   reasoningOutputTokens?: number;
+  // Called once per cell when it is done, made now or already stored.
+  onCell?: () => void;
+  // Called once per cell whose grade needs no judge call: graded before, no
+  // answer, an invalid answer, or one identical to the accepted answer.
+  onJudgeNotNeeded?: () => void;
 }
 
 type SchemaCheck = Parameters<typeof validateNextMove>[0]["validate"];
@@ -1066,6 +1071,7 @@ export async function replayModeA(
     );
     if (invalid !== undefined) {
       await completeAsInvalid(job, invalid);
+      input.onJudgeNotNeeded?.();
       return;
     }
     // An answer the judge would be shown exactly as the accepted one counts
@@ -1074,6 +1080,7 @@ export async function replayModeA(
     const shown = judgedAnswers(job.cell.recordedCase, job.candidateOutput);
     if (shown.candidate.trim() !== "" && shown.reference === shown.candidate) {
       await completeAsIdentical(job);
+      input.onJudgeNotNeeded?.();
       return;
     }
     judgeQueue.push(job);
@@ -1494,6 +1501,9 @@ export async function replayModeA(
     if (existing.has(key)) {
       result.skipped += 1;
       const pending = replayState.unassessed.get(key);
+      if (pending === undefined && input.judge !== undefined) {
+        input.onJudgeNotNeeded?.();
+      }
       if (pending !== undefined && input.judge !== undefined) {
         if (stopWhenNoJudge()) return;
         await settle({
@@ -1685,7 +1695,11 @@ export async function replayModeA(
         execution,
       );
       result.completed += 1;
-      if (silentFailure || input.judge === undefined) return;
+      if (input.judge === undefined) return;
+      if (silentFailure) {
+        input.onJudgeNotNeeded?.();
+        return;
+      }
       await settle({
         cell,
         executionId,
@@ -1712,6 +1726,7 @@ export async function replayModeA(
       if (cell === undefined) return;
       try {
         await runCell(cell);
+        input.onCell?.();
       } catch (error) {
         failure ??= error;
         return;

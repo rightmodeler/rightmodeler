@@ -438,8 +438,10 @@ describe("built CLI pipeline", () => {
       expect(reportJson.blockedFamilies).toContainEqual(
         expect.objectContaining({
           familyId: "support",
+          // Its traced cases are there but tie to no one call site.
           diagnosis: expect.objectContaining({
-            issueClass: "insufficient-evidence",
+            issueClass: "ingestion",
+            nextAction: "fix-ingestion",
           }),
         }),
       );

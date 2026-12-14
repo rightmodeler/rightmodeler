@@ -218,7 +218,8 @@ repeatable, to replay exactly the models the user names, in each family where ea
 every call site, at any price and whatever its release date (an installed CLI without
 `--include-newer` takes only named models that cost less, as section 3 says);
 `--include-newer` to also shortlist models released after the recorded model, at any price
-(not with `--candidate`);
+(not with `--candidate`); `--exclude-model <id>`, repeatable, to leave a model out of every
+family's shortlist without a policy file;
 `--released-since <date-or-days>` (a date such as `2026-01-01`, or `365d`) and
 `--released-until <date>` to move the release window from its default of the 90 days before
 the shortlist is planned; and
@@ -303,7 +304,10 @@ fi
 
 Parse every nonblank stdout line as one JSON object. Fail loudly with the line
 number if any line is invalid. Events are `stage_started`, `stage_completed`,
-`stage_skipped`, `warning`, and a final `result`. Preserve their order. Do not infer
+`stage_skipped`, `warning`, `progress`, and a final `result`. Preserve their order. During
+replay, `progress` arrives at most every 30 seconds with `cells` and `judgeCalls` (each `done` and
+`total`; the judge total assumes two calls per cell), `spentUsd` so far and `judgeFailures` so far;
+relay it to the user on a long run. A run shorter than 30 seconds sends none. Do not infer
 success from the presence of output; branch on `EXIT_CODE` first.
 
 This copy-pasteable parser validates the stream and prints each event:
@@ -446,7 +450,10 @@ provider's model list could not be read, so the stored result was kept and a new
 was not tried. Replay can add `output_limit_used_by_reasoning`: answers that ended at the output
 limit with nothing in them count as no answer and are not graded; relay that the release policy's
 `reasoningOutputTokens` gives a reasoning candidate more room. Planning can add
-`family_cases_left_out` and `recorded_messages_not_replayable`, which say how many cases were left
+`unbound_family`, when no family has a call site to replay on, for each family none of whose
+traced cases is tied to one call site (it names the call sites found and the model read at each); `over_budget`, when the estimate is above
+`--max-cost-usd`; `long_run`, when a login judge's grading is projected past 30 minutes (a rough
+figure, given as `judgeMinutes`); `family_cases_left_out` and `recorded_messages_not_replayable`, which say how many cases were left
 out of the replay sample and why; `traces_read_by_earlier_version`, which means the stored traces
 were read before rightmodeler kept tool definitions and response schemas: offer to run `init` again
 with the same `--traces`; and `caller_key_binding` for each call site that takes its functionId

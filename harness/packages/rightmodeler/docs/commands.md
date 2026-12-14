@@ -72,6 +72,8 @@ Options:
                                       every call site; one that costs more than
                                       the recorded model is report only
                                       (repeatable)
+  --exclude-model <id>                leave this catalog model out of every
+                                      family's shortlist (repeatable)
   --modeb-config <path>               versioned Mode B runtime configuration
                                       JSON file
   --base-url <url>                    OpenAI-compatible provider base URL
@@ -193,6 +195,8 @@ Options:
                                       every call site; one that costs more than
                                       the recorded model is report only
                                       (repeatable)
+  --exclude-model <id>                leave this catalog model out of every
+                                      family's shortlist (repeatable)
   --modeb-config <path>               versioned Mode B runtime configuration
                                       JSON file
   --base-url <url>                    OpenAI-compatible provider base URL
@@ -308,6 +312,8 @@ Options:
                                    date, in each family where it fits every call
                                    site; one that costs more than the recorded
                                    model is report only (repeatable)
+  --exclude-model <id>             leave this catalog model out of every
+                                   family's shortlist (repeatable)
   --modeb-config <path>            versioned Mode B runtime configuration JSON
                                    file
   -h, --help                       display help for command
@@ -341,6 +347,8 @@ Options:
                                    date, in each family where it fits every call
                                    site; one that costs more than the recorded
                                    model is report only (repeatable)
+  --exclude-model <id>             leave this catalog model out of every
+                                   family's shortlist (repeatable)
   --modeb-config <path>            versioned Mode B runtime configuration JSON
                                    file
   -h, --help                       display help for command
@@ -374,6 +382,8 @@ Options:
                                    date, in each family where it fits every call
                                    site; one that costs more than the recorded
                                    model is report only (repeatable)
+  --exclude-model <id>             leave this catalog model out of every
+                                   family's shortlist (repeatable)
   --modeb-config <path>            versioned Mode B runtime configuration JSON
                                    file
   -h, --help                       display help for command
@@ -407,6 +417,8 @@ Options:
                                    date, in each family where it fits every call
                                    site; one that costs more than the recorded
                                    model is report only (repeatable)
+  --exclude-model <id>             leave this catalog model out of every
+                                   family's shortlist (repeatable)
   --modeb-config <path>            versioned Mode B runtime configuration JSON
                                    file
   -h, --help                       display help for command
@@ -440,6 +452,8 @@ Options:
                                    date, in each family where it fits every call
                                    site; one that costs more than the recorded
                                    model is report only (repeatable)
+  --exclude-model <id>             leave this catalog model out of every
+                                   family's shortlist (repeatable)
   --modeb-config <path>            versioned Mode B runtime configuration JSON
                                    file
   -h, --help                       display help for command
@@ -474,6 +488,8 @@ Options:
                                       every call site; one that costs more than
                                       the recorded model is report only
                                       (repeatable)
+  --exclude-model <id>                leave this catalog model out of every
+                                      family's shortlist (repeatable)
   --modeb-config <path>               versioned Mode B runtime configuration
                                       JSON file
   --base-url <url>                    OpenAI-compatible provider base URL
@@ -588,6 +604,8 @@ Options:
                                    date, in each family where it fits every call
                                    site; one that costs more than the recorded
                                    model is report only (repeatable)
+  --exclude-model <id>             leave this catalog model out of every
+                                   family's shortlist (repeatable)
   --modeb-config <path>            versioned Mode B runtime configuration JSON
                                    file
   -h, --help                       display help for command
@@ -622,6 +640,8 @@ Options:
                                       every call site; one that costs more than
                                       the recorded model is report only
                                       (repeatable)
+  --exclude-model <id>                leave this catalog model out of every
+                                      family's shortlist (repeatable)
   --modeb-config <path>               versioned Mode B runtime configuration
                                       JSON file
   --base-url <url>                    OpenAI-compatible provider base URL
@@ -733,6 +753,8 @@ Options:
                                    date, in each family where it fits every call
                                    site; one that costs more than the recorded
                                    model is report only (repeatable)
+  --exclude-model <id>             leave this catalog model out of every
+                                   family's shortlist (repeatable)
   --modeb-config <path>            versioned Mode B runtime configuration JSON
                                    file
   -h, --help                       display help for command
@@ -822,6 +844,8 @@ Options:
                                    date, in each family where it fits every call
                                    site; one that costs more than the recorded
                                    model is report only (repeatable)
+  --exclude-model <id>             leave this catalog model out of every
+                                   family's shortlist (repeatable)
   --modeb-config <path>            versioned Mode B runtime configuration JSON
                                    file
   -h, --help                       display help for command

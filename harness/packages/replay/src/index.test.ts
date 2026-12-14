@@ -3979,8 +3979,11 @@ describe("Mode A replay", () => {
       store,
       budget,
       concurrency,
+      ...(onJudgeNotNeeded === undefined ? {} : { onJudgeNotNeeded }),
     });
   }
+  // Set by a test that counts the cells graded with no judge call.
+  let onJudgeNotNeeded: (() => void) | undefined;
 
   const providerJudge: JudgeChat = async (request) =>
     provider.chat({
@@ -5674,11 +5677,19 @@ describe("Mode A replay", () => {
       recordedCase({ caseId: "case-2", trajectoryId: "trajectory-2" }),
     ];
 
-    const result = await run(cases, judge(counter));
+    let notNeeded = 0;
+    onJudgeNotNeeded = () => {
+      notNeeded += 1;
+    };
+    const result = await run(cases, judge(counter)).finally(() => {
+      onJudgeNotNeeded = undefined;
+    });
 
     expect(result).toMatchObject({ completed: 2, blocked: [] });
     // Two calls (both orders) for case-2 only.
     expect(counter.calls).toBe(2);
+    // The identical cell is counted as graded with no judge call.
+    expect(notNeeded).toBe(1);
     const assessments = (await readFacts(store)).filter(
       (fact) => "assessmentId" in fact,
     );

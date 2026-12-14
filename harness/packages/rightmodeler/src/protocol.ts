@@ -34,6 +34,16 @@ export interface PipelineEvent {
   stage: string;
 }
 
+// Replay's running counts, sent on a timer; never stored.
+export interface ProgressEvent {
+  event: "progress";
+  stage: string;
+  cells: { done: number; total: number };
+  judgeCalls: { done: number; total: number };
+  spentUsd: number;
+  judgeFailures: number;
+}
+
 export interface PipelineWarning {
   event: "warning";
   code: string;
@@ -57,6 +67,16 @@ export class Reporter {
     } else if (this.mode === "human") {
       const verb = value.event.replace("stage_", "");
       this.io.stdout(`${value.stage}: ${verb}\n`);
+    }
+  }
+
+  progress(value: ProgressEvent): void {
+    if (this.mode === "jsonl") {
+      this.io.stdout(`${JSON.stringify(value)}\n`);
+    } else if (this.mode === "human") {
+      this.io.stdout(
+        `${value.stage}: ${value.cells.done} of ${value.cells.total} cells, ${value.judgeCalls.done} of ${value.judgeCalls.total} judge calls, ${value.spentUsd.toFixed(4)} USD spent, ${value.judgeFailures} judge failures\n`,
+      );
     }
   }
 

@@ -117,6 +117,7 @@ interface PipelineCommandOptions {
   releasedSince?: string;
   releasedUntil?: string;
   candidate?: string[];
+  excludeModel?: string[];
   modebConfig?: string;
   through?: PipelineStage;
   plan?: boolean;
@@ -799,6 +800,11 @@ function addPipelineOptions(
       collectOption,
     )
     .option(
+      "--exclude-model <id>",
+      "leave this catalog model out of every family's shortlist (repeatable)",
+      collectOption,
+    )
+    .option(
       "--modeb-config <path>",
       "versioned Mode B runtime configuration JSON file",
       pathArg,
@@ -1003,6 +1009,9 @@ function pipelineOptions(
   if (local.candidate?.some((id) => id.trim() === "")) {
     throw invalidOption("--candidate needs a model id");
   }
+  if (local.excludeModel?.some((id) => id.trim() === "")) {
+    throw invalidOption("--exclude-model needs a model id");
+  }
   const releaseWindowFlags =
     local.releasedSince !== undefined || local.releasedUntil !== undefined;
   if (
@@ -1187,6 +1196,7 @@ function pipelineOptions(
     releasedSince: local.releasedSince,
     releasedUntil: local.releasedUntil,
     namedCandidates: local.candidate,
+    excludedModels: local.excludeModel,
     ...(local.evaluator === undefined
       ? {}
       : {
@@ -1630,6 +1640,7 @@ const PIPELINE_ARG_OPTIONS = [
   { flag: "--released-since", key: "releasedSince", kind: "value" },
   { flag: "--released-until", key: "releasedUntil", kind: "value" },
   { flag: "--candidate", key: "candidate", kind: "repeated" },
+  { flag: "--exclude-model", key: "excludeModel", kind: "repeated" },
   { flag: "--approved-run", key: "approvedRun", kind: "value" },
   { flag: "--evaluator", key: "evaluator", kind: "value" },
   {
