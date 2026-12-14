@@ -160,10 +160,25 @@ describe("built CLI pipeline", () => {
       const { root, repo, traces } = await langgraphFixtureCopy(
         "mixed-vendor-confirm",
       );
-      const spans = JSON.parse(await readFile(traces, "utf8")) as Array<{
-        name: string;
-        attributes: Record<string, unknown>;
-      }>;
+      // The recorded outputs are the stub's own replies, which a candidate
+      // repeats word for word and so passes with no judge call; reworded,
+      // every replayed answer goes to the judge this test checks.
+      const spans = (
+        JSON.parse(await readFile(traces, "utf8")) as Array<{
+          name: string;
+          attributes: Record<string, unknown>;
+        }>
+      ).map((span) => ({
+        ...span,
+        attributes: {
+          ...span.attributes,
+          "gen_ai.output.messages": JSON.parse(
+            JSON.stringify(
+              span.attributes["gen_ai.output.messages"],
+            ).replaceAll("Deterministic reply", "Recorded reply"),
+          ) as unknown,
+        },
+      }));
       await writeFile(
         traces,
         JSON.stringify(
