@@ -469,6 +469,7 @@ async function assertPackedDocumentation(
       .sort(),
   ).toEqual([
     "README.md",
+    "dist-bundle/skill/SKILL.md",
     "docs/commands.md",
     "docs/evaluators.md",
     "docs/exit-codes.md",
