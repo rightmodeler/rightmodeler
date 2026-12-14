@@ -364,10 +364,12 @@ describe("replayPreferences", () => {
       phase: "holdout",
       costUsd: 0,
       provider: "stub-provider",
+      // A retirement holds for the run that made it: this one is the run's own.
       reconcilableTo: {
         judgeModel: "yotta/judge-2",
         judgeStatus: "unusable",
         note: "three_consecutive_terminal_failures",
+        runId,
       },
     });
     await seedExecution("gate-judge-unusable", {
