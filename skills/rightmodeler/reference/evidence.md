@@ -181,7 +181,9 @@ a blended per-token price (input weighted three to one over output), support the
 context, and output length it needs, and pass the release policy's allow and deny lists;
 zero-priced models need `--include-free`. By default only models released on or after the UTC
 day 90 days before the shortlist is planned qualify, both window ends are inclusive UTC days, and
-a model with no release date is left out while a window applies, and the run says how many.
+a model with no release date is left out while a window applies, and the run says how many. A
+model the family already has results for stays a candidate whatever the window of a later plan
+says, with no new call for those results (`shortlist_kept_with_results`).
 `--released-since` and `--released-until` move the window. Inside the window, models are ranked
 cheapest first, a model placed behind any model that costs no more and is no older, and
 `shortlistTop` keeps the first ones per family, among models that serve every call site of the

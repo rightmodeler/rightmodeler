@@ -80,6 +80,7 @@ These arrive as `warning` events before any model call and do not change the exi
 
 - `release_window_skipped`: the catalog's priced models carry fewer than two distinct release dates, so the default release window is not applied and candidates are ranked by price.
 - `shortlist_no_recent_candidates`: the release window left a family no cheaper model (with `--include-newer`, no cheaper or newer model) at any of its call sites; the message counts the models it left out and how many of them have no release date.
+- `shortlist_kept_with_results`: a model the family already has results for was released before the release window of a new plan and stays a candidate, its results reused; pass `--released-since` to set the window, or name the models to try with `--candidate`.
 - `shortlist_newer_sibling`: the recorded model's newer, cheaper sibling from its own vendor took a family's first candidate slot ahead of cheaper models; name the models to try with `--candidate` to choose otherwise.
 - `shortlist_cut_for_holdout`: a family's held-out cases could not clear the quality floor for every shortlisted model even if all of them passed, so the family keeps only as many candidates as they can carry, the first in rank order; the message names the family, its held-out cases and the models left out.
 - `shortlist_candidate_left_out`: a model named with `--candidate` cannot be tried in a family, with the reason.

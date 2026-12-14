@@ -29,6 +29,9 @@ export interface ShortlistOptions {
   releasedWithin?: { readonly since: number; readonly before?: number };
   named?: readonly string[];
   includeNewer?: boolean;
+  // Models that already have results here, kept whatever the release window
+  // says.
+  keepOutsideWindow?: readonly string[];
 }
 
 export interface ShortlistAbstention {
@@ -52,6 +55,8 @@ export interface StepShortlist {
   // The recorded model's newer sibling, when its slot put it among the
   // candidates ahead of cheaper models.
   newerSibling?: string;
+  // Models outside the release window kept because they have results.
+  keptOutsideWindow?: readonly string[];
   resolvedCurrentModelId?: string;
   currentModelSource?: "traces";
   namedCandidatesLeftOut?: readonly { modelId: string; reason: string }[];
@@ -141,6 +146,7 @@ export function shortlist(
     options.allow === undefined ? undefined : new Set(options.allow);
   const deny = new Set(options.deny ?? []);
   const window = named === undefined ? options.releasedWithin : undefined;
+  const keep = new Set(options.keepOutsideWindow ?? []);
   const rankable = withoutBatchTiers(withoutFastTiers(catalog));
   const rankableIds = new Set(rankable.map(({ id }) => id));
 
@@ -299,21 +305,24 @@ export function shortlist(
         },
       };
     }
+    const released = ({ releasedAt }: ModelCatalogEntry): boolean =>
+      window === undefined ||
+      (typeof releasedAt === "number" &&
+        releasedAt >= window.since &&
+        (window.before === undefined || releasedAt < window.before));
     const insideWindow = (models: ModelCatalogEntry[]): ModelCatalogEntry[] =>
-      window === undefined
-        ? models
-        : models.filter(
-            ({ releasedAt }) =>
-              typeof releasedAt === "number" &&
-              releasedAt >= window.since &&
-              (window.before === undefined || releasedAt < window.before),
-          );
+      models.filter((model) => keep.has(model.id) || released(model));
+    const keptOutsideWindow = [...qualified, ...newer]
+      .filter((model) => keep.has(model.id) && !released(model))
+      .map(({ id }) => id);
     const inWindow = insideWindow(qualified);
     const droppedUndated =
       window === undefined
         ? 0
-        : qualified.filter(({ releasedAt }) => typeof releasedAt !== "number")
-            .length;
+        : qualified.filter(
+            ({ id, releasedAt }) =>
+              typeof releasedAt !== "number" && !keep.has(id),
+          ).length;
     const newerInWindow = insideWindow(newer);
     const ranked =
       window === undefined
@@ -404,6 +413,7 @@ export function shortlist(
         (newer.length - newerInWindow.length),
       ...(droppedUndated === 0 ? {} : { droppedUndated }),
       ...(newerSibling === undefined ? {} : { newerSibling }),
+      ...(keptOutsideWindow.length === 0 ? {} : { keptOutsideWindow }),
       ...(resolvedCurrentModelId === undefined
         ? {}
         : { resolvedCurrentModelId }),

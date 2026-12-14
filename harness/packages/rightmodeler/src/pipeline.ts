@@ -1247,6 +1247,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
           callable,
           window,
           judgeCatalog,
+          await candidatesWithResults(context, plan),
         )
       : {
           shortlists: await approvedReplayCandidates(
@@ -4278,6 +4279,8 @@ export function replayCandidates(
   window: ReleaseWindow | undefined,
   // Candidates a login judge leaves out, before each family is cut.
   leftOut?: (stepId: string, candidate: ModelCatalogEntry) => boolean,
+  // Per family, the candidates that already have results.
+  withResults: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): {
   readonly shortlists: StepShortlist[];
   // The steps the release window emptied, each with how many of the models
@@ -4288,6 +4291,8 @@ export function replayCandidates(
   readonly judgeVendorShortlists?: StepShortlist[];
   // The steps whose recorded model's newer sibling took the first slot.
   readonly newerSiblings: ReadonlyMap<string, string>;
+  // Per step, the models kept past the release window for their results.
+  readonly keptOutsideWindow: ReadonlyMap<string, readonly string[]>;
 } {
   const callableById = new Map(
     (callable ?? []).map((model) => [model.id, model] as const),
@@ -4364,7 +4369,11 @@ export function replayCandidates(
         usable.some(({ stepId }) => stepId === step.stepId),
       ),
       shortlistModels,
-      { ...options, allow: common },
+      {
+        ...options,
+        allow: common,
+        keepOutsideWindow: [...(withResults.get(family) ?? [])],
+      },
     )) {
       ranked.set(assignment.stepId, assignment);
     }
@@ -4373,12 +4382,14 @@ export function replayCandidates(
   // stored lists keep their shape.
   const undatedByStepId = new Map<string, number>();
   const newerSiblings = new Map<string, string>();
+  const keptOutsideWindow = new Map<string, readonly string[]>();
   const shortlisted = shortlist(steps, shortlistModels, options).map(
     (assignment) => {
       const familyRanked = ranked.get(assignment.stepId);
       const {
         droppedUndated = 0,
         newerSibling,
+        keptOutsideWindow: kept,
         ...counted
       } = familyRanked === undefined
         ? assignment
@@ -4389,11 +4400,13 @@ export function replayCandidates(
             droppedByReleaseWindow: familyRanked.droppedByReleaseWindow,
             droppedUndated: familyRanked.droppedUndated,
             newerSibling: familyRanked.newerSibling,
+            keptOutsideWindow: familyRanked.keptOutsideWindow,
           };
       undatedByStepId.set(assignment.stepId, droppedUndated);
       if (newerSibling !== undefined) {
         newerSiblings.set(assignment.stepId, newerSibling);
       }
+      if (kept !== undefined) keptOutsideWindow.set(assignment.stepId, kept);
       return {
         ...counted,
         candidates: counted.candidates.map(({ id }) => catalogById.get(id)!),
@@ -4451,7 +4464,29 @@ export function replayCandidates(
       candidates: assignment.candidates.filter(({ id }) => commonIds.has(id)),
     };
   });
-  return { shortlists, emptiedByWindow, newerSiblings };
+  return { shortlists, emptiedByWindow, newerSiblings, keptOutsideWindow };
+}
+
+// Per family, the candidates the ledger already holds executions for.
+async function candidatesWithResults(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
+  const familyByQuestion = new Map(
+    plan.steps.map(({ evidenceQuestionId, family }) => [
+      evidenceQuestionId,
+      family,
+    ]),
+  );
+  const results = new Map<string, Set<string>>();
+  for (const { evidenceQuestionId, candidateId } of (
+    await readPipelineLedger(context)
+  ).executions) {
+    const family = familyByQuestion.get(evidenceQuestionId);
+    if (family === undefined) continue;
+    results.set(family, (results.get(family) ?? new Set()).add(candidateId));
+  }
+  return results;
 }
 
 // Which candidates a judge on a login leaves out: its vendor's models, and
@@ -4483,8 +4518,16 @@ export function selectReplayCandidates(
   callable: readonly ModelCatalogEntry[] | undefined,
   window: ReleaseWindow | undefined,
   judgeCatalog: readonly ModelCatalogEntry[],
+  withResults: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): ReturnType<typeof replayCandidates> {
-  const selection = replayCandidates(plan, known, callable, window);
+  const selection = replayCandidates(
+    plan,
+    known,
+    callable,
+    window,
+    undefined,
+    withResults,
+  );
   const leftOut = judgeVendorLeftOut(
     context,
     plan,
@@ -4496,9 +4539,34 @@ export function selectReplayCandidates(
     leftOut === undefined
       ? selection
       : {
-          ...replayCandidates(plan, known, callable, window, leftOut),
+          ...replayCandidates(
+            plan,
+            known,
+            callable,
+            window,
+            leftOut,
+            withResults,
+          ),
           judgeVendorShortlists: selection.shortlists,
         };
+  // A candidate with results stays when the window moves past it: time alone
+  // does not take a validated swap away.
+  const keptWarned = new Set<string>();
+  for (const assignment of selected.shortlists) {
+    const step = plan.steps.find(({ stepId }) => stepId === assignment.stepId)!;
+    const kept = (
+      selected.keptOutsideWindow.get(assignment.stepId) ?? []
+    ).filter((id) =>
+      assignment.candidates.some((candidate) => candidate.id === id),
+    );
+    if (kept.length === 0 || keptWarned.has(step.family)) continue;
+    keptWarned.add(step.family);
+    const names = [...kept].sort(compareText);
+    context.reporter.warning(
+      "shortlist_kept_with_results",
+      `Family ${step.family}: ${names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`} ${names.length === 1 ? "was" : "were"} released before the release window (${window!.until === null ? `on or after ${window!.since}` : `between ${window!.since} and ${window!.until}`}) and ${names.length === 1 ? "is" : "are"} kept, because the family already has results for ${names.length === 1 ? "it" : "them"}; pass --released-since to set the window, or name the models to try with --candidate.`,
+    );
+  }
   const warned = new Set<string>();
   for (const assignment of selected.shortlists) {
     const sibling = selected.newerSiblings.get(assignment.stepId);
@@ -5157,6 +5225,7 @@ async function executeReplay(
           callable,
           window,
           judgeCatalog,
+          await candidatesWithResults(context, plan),
         )
       : {
           shortlists: await approvedReplayCandidates(

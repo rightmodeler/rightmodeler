@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -261,6 +262,57 @@ describe("candidate selection", { timeout: 120_000 }, () => {
       ]),
     );
     expect(report.caps.map(({ name }) => name)).not.toContain("released until");
+  });
+
+  it("keeps the candidates that have results when a commit plans the shortlist again after the window moved past them", async () => {
+    const { base, warnings } = await project({
+      released: {
+        "acme/lite-1": "2026-07-20T00:00:00Z",
+        "acme/small-1": "2026-07-21T00:00:00Z",
+      },
+    });
+    const first = await runPipeline({ ...base, through: "report" });
+    const calls = stub.getRequests().length;
+    await appendFile(join(base.repo, "README.md"), "\nA note.\n");
+    execFileSync("git", [
+      "-C",
+      base.repo,
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.com",
+      "commit",
+      "-qam",
+      "Edit the README",
+    ]);
+    warnings.splice(0);
+
+    const later = await runPipeline({
+      ...base,
+      now: daysAfter(now, 95),
+      through: "report",
+    });
+
+    expect(stub.getRequests().length).toBe(calls);
+    const decisions = (result: typeof first) =>
+      result.verdicts.map(
+        ({ familyId, candidateId, corpusSplit, decision }) => ({
+          familyId,
+          candidateId,
+          corpusSplit,
+          decision,
+        }),
+      );
+    expect(decisions(later)).toEqual(decisions(first));
+    expect(
+      warnings.filter(({ code }) => code === "shortlist_kept_with_results"),
+    ).toEqual([
+      {
+        code: "shortlist_kept_with_results",
+        message:
+          "Family summarize: acme/lite-1 and acme/small-1 were released before the release window (on or after 2026-10-20) and are kept, because the family already has results for them; pass --released-since to set the window, or name the models to try with --candidate.",
+      },
+    ]);
   });
 
   it("reuses the plan it built for the same inputs on a later day, with that plan's window", async () => {
