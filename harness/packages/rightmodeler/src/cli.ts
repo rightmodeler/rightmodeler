@@ -240,7 +240,7 @@ export function createProgram(
   const program = new Command()
     .name("rightmodeler")
     .description(
-      "Validate swaps to cheaper or newer models on your own traces.",
+      "Validate swaps to cheaper or newer models on your own traces.\nCoding agents: run rightmodeler docs skill for the runbook to drive it.",
     )
     .addHelpText(
       "after",

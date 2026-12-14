@@ -812,6 +812,25 @@ describe("CLI exit codes", () => {
     expect(output.stdout()).not.toContain("report.json");
   });
 
+  it("prints the skill built from skills/rightmodeler and names it near the top of the help", async () => {
+    const skill = captureIo();
+    expect(await executeCli(["docs", "skill"], skill.io)).toBe(0);
+    expect(skill.stdout()).toBe(
+      `${await readFile(new URL("../../../../skills/rightmodeler/SKILL.md", import.meta.url), "utf8")}\n`,
+    );
+
+    const list = captureIo();
+    expect(await executeCli(["docs", "--output", "json"], list.io)).toBe(0);
+    expect(list.stdout()).toContain('"skill"');
+
+    const help = captureIo();
+    expect(await executeCli(["--help"], help.io)).toBe(0);
+    const lines = help.stdout().split("\n");
+    expect(lines.slice(0, 5).join("\n")).toContain(
+      "Coding agents: run rightmodeler docs skill for the runbook to drive it.",
+    );
+  });
+
   it("prints packaged documentation and rejects unknown names", async () => {
     const list = captureIo();
     expect(await executeCli(["docs"], list.io)).toBe(0);
