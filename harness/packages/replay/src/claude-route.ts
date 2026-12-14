@@ -184,21 +184,33 @@ export const claudeAdapter: PlanAdapter = {
       );
     }
     const cliModels = new Set<string>();
+    const excluded = new Map<string, "fable" | "1m">();
     for (const model of models) {
       const value = object(model)?.value;
       const resolvedModel = object(model)?.resolvedModel;
+      if (typeof resolvedModel !== "string" || resolvedModel.length === 0) {
+        continue;
+      }
+      if (resolvedModel.startsWith("claude-fable")) {
+        excluded.set(resolvedModel, "fable");
+        continue;
+      }
       if (
-        typeof resolvedModel !== "string" ||
-        resolvedModel.length === 0 ||
         (typeof value === "string" && value.includes("[1m]")) ||
-        resolvedModel.includes("[1m]") ||
-        resolvedModel.startsWith("claude-fable")
+        resolvedModel.includes("[1m]")
       ) {
+        excluded.set(resolvedModel, "1m");
         continue;
       }
       cliModels.add(resolvedModel);
     }
-    return [...cliModels].map((cliModel) => ({ cliModel }));
+    // A model left out here but listed through another entry is kept.
+    return [
+      ...[...cliModels].map((cliModel) => ({ cliModel })),
+      ...[...excluded]
+        .filter(([cliModel]) => !cliModels.has(cliModel))
+        .map(([cliModel, reason]) => ({ cliModel, excluded: reason })),
+    ];
   },
 
   async call(run, input): Promise<PlanCallResult> {

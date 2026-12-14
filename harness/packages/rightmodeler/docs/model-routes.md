@@ -119,7 +119,7 @@ When `claude` reports your plan near its limit, rightmodeler warns once with `pl
 
 Anthropic announced, then paused, a change that would take `claude -p` usage off your plan's limits and onto a monthly credit, then usage credits (`https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan`). For now, the page says, `claude -p` still draws from your subscription's usage limits. If the change takes effect, rightmodeler stops at `credits_required` or overage as described above.
 
-rightmodeler leaves out Claude Fable models, because in non-interactive mode "When a Fable request there would bill to usage credits, Claude Code bills it without asking" (`https://code.claude.com/docs/en/model-config`), and `[1m]` variants, whose 1M context can require usage credits. Models the price list does not price are left out with `plan_model_unpriced`.
+rightmodeler leaves out Claude Fable models, because in non-interactive mode "When a Fable request there would bill to usage credits, Claude Code bills it without asking" (`https://code.claude.com/docs/en/model-config`), and `[1m]` variants, whose 1M context can require usage credits, and warns `plan_model_excluded` naming them. Models the price list does not price are left out with `plan_model_unpriced`.
 
 A plan route's candidates take their release dates from the price list, and the default 90-day release window applies to them as on an API route, unless you set the window with `--released-since` or `--released-until` or name models with `--candidate`; see [Which models are tried](getting-started.md#which-models-are-tried).
 

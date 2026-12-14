@@ -251,6 +251,10 @@ describe("built CLI through plan routes", () => {
           "ANTHROPIC_API_KEY is set; rightmodeler keeps it away from claude so your plan is used, not a key.",
         ],
       );
+      // The fake claude lists two Fable models: named once in the run.
+      expect(warningMessages(result.stderr, "plan_model_excluded")).toEqual([
+        "claude lists claude-fable-5-1, claude-fable-5; they are left out because Claude Code can bill Fable models to usage credits without asking in non-interactive mode.",
+      ]);
       const records = await stubRecords(run.root, "first");
       expect(modelCalls(records).length).toBeGreaterThan(0);
       expect(records.filter(({ event }) => event === "end")).not.toContainEqual(

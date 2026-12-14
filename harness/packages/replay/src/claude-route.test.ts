@@ -7,6 +7,7 @@ import type { JsonValue } from "@rightmodeler/core";
 import { judgeExecution, judgePreference } from "@rightmodeler/kernel";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { claudeAdapter } from "./claude-route.js";
 import { PlanLoginError, PlanRouteUnavailableError } from "./plan-route.js";
 import {
   BlockedError,
@@ -412,7 +413,9 @@ describe("claude-login adapter", () => {
       await harness.provider.chat(turn(haiku, `Say ${word}.`));
     }
 
-    expect(harness.warnings).toEqual([
+    expect(
+      harness.warnings.filter(({ code }) => code !== "plan_model_excluded"),
+    ).toEqual([
       {
         code: "plan_usage_warning",
         message: `claude reports your plan at 65% of its usage limit, resetting at ${new Date(1790758800 * 1000).toISOString()}; rightmodeler stops at the limit, and a rerun after the reset continues.`,
@@ -534,7 +537,9 @@ describe("claude-login adapter", () => {
       expect(entry.pricing).not.toBeNull();
     }
     expect(known).toHaveLength(17);
-    expect(harness.warnings).toEqual([]);
+    expect(harness.warnings.map(({ code }) => code)).toEqual([
+      "plan_model_excluded",
+    ]);
     expect(await modelCallCount(harness)).toBe(0);
 
     const catalog = JSON.parse(await readFile(planPriceList, "utf8")) as {
@@ -555,7 +560,9 @@ describe("claude-login adapter", () => {
     expect(
       (await unpriced.provider.listModels()).map(({ id }) => id),
     ).not.toContain("anthropic/claude-sonnet-4.6");
-    expect(unpriced.warnings).toEqual([
+    expect(
+      unpriced.warnings.filter(({ code }) => code !== "plan_model_excluded"),
+    ).toEqual([
       {
         code: "plan_model_unpriced",
         message: `claude lists claude-sonnet-4-6 but the price list ${trimmed} has no price for it; it is left out.`,
@@ -577,18 +584,85 @@ describe("claude-login adapter", () => {
         ({ argv }) => argv![argv!.indexOf("--model") + 1],
       ),
     ).toEqual(["claude-opus-5-5", "claude-haiku-4-5-20251001"]);
-    expect(harness.warnings).toEqual([]);
+    expect(harness.warnings.map(({ code }) => code)).toEqual([
+      "plan_model_excluded",
+    ]);
   });
 
-  it("leaves out Fable and 1M-context models", async () => {
+  it("leaves out Fable and 1M-context models and names them once", async () => {
     const plain = await planStubHarness();
     const withMillion = await planStubHarness({ fault: "with-1m" });
 
-    for (const harness of [plain, withMillion]) {
+    for (const [harness, extra, reasons] of [
+      [plain, "", "Fable models"],
+      [
+        withMillion,
+        ", claude-opus-4-6[1m]",
+        "Fable models and 1M-context variants",
+      ],
+    ] as const) {
       const ids = (await harness.provider.listModels()).map(({ id }) => id);
+      await harness.provider.listModels();
       expect(ids.filter((id) => /fable|\[1m\]/u.test(id))).toEqual([]);
       expect(ids).toContain("anthropic/claude-opus-4.6");
-      expect(harness.warnings).toEqual([]);
+      expect(harness.warnings).toEqual([
+        {
+          code: "plan_model_excluded",
+          message: `claude lists claude-fable-5-1, claude-fable-5${extra}; they are left out because Claude Code can bill ${reasons} to usage credits without asking in non-interactive mode.`,
+        },
+      ]);
+    }
+  });
+
+  // Exhaustive over every set of the entries {plain, fable, value with [1m]
+  // resolving to a kept model, resolvedModel with [1m]}: the kept models do
+  // not change, and the left-out ones are exactly those not kept elsewhere.
+  it("exhaustive: names exactly the left-out models that no other entry keeps", async () => {
+    const entries = {
+      plain: { value: "sonnet", resolvedModel: "claude-sonnet-5" },
+      fable: { value: "claude-fable-5", resolvedModel: "claude-fable-5" },
+      "1m value": { value: "sonnet[1m]", resolvedModel: "claude-sonnet-5" },
+      "1m resolved": {
+        value: "opus[1m]",
+        resolvedModel: "claude-opus-4-6[1m]",
+      },
+    } as const;
+    const names = Object.keys(entries) as Array<keyof typeof entries>;
+    for (let mask = 0; mask < 2 ** names.length; mask += 1) {
+      const chosen = names.filter((_, index) => (mask >> index) & 1);
+      const models = chosen.map((name) => entries[name]);
+      const listed = await claudeAdapter.listModels(async () => ({
+        code: 0,
+        stdout: `${JSON.stringify({
+          type: "control_response",
+          response: {
+            request_id: "rightmodeler-models",
+            response: { models },
+          },
+        })}\n`,
+        stderr: "",
+        timedOut: false,
+        stopped: false,
+      }));
+      const kept = chosen.includes("plain") ? ["claude-sonnet-5"] : [];
+      expect(
+        listed.filter(({ excluded }) => excluded === undefined),
+        chosen.join(" "),
+      ).toEqual(kept.map((cliModel) => ({ cliModel })));
+      expect(
+        listed.filter(({ excluded }) => excluded !== undefined),
+        chosen.join(" "),
+      ).toEqual([
+        ...(chosen.includes("fable")
+          ? [{ cliModel: "claude-fable-5", excluded: "fable" }]
+          : []),
+        ...(chosen.includes("1m value") && !chosen.includes("plain")
+          ? [{ cliModel: "claude-sonnet-5", excluded: "1m" }]
+          : []),
+        ...(chosen.includes("1m resolved")
+          ? [{ cliModel: "claude-opus-4-6[1m]", excluded: "1m" }]
+          : []),
+      ]);
     }
   });
 });

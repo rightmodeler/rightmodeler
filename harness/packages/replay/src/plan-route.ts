@@ -123,10 +123,13 @@ export interface PlanAdapter {
   readonly keyVariables: readonly string[];
   childEnv(stripped: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
   checkLogin(run: RunCli): Promise<void>;
-  listModels(
-    run: RunCli,
-  ): Promise<
-    Array<{ readonly cliModel: string; readonly contextWindow?: number }>
+  // excluded marks a listed model rightmodeler leaves out, with the reason.
+  listModels(run: RunCli): Promise<
+    Array<{
+      readonly cliModel: string;
+      readonly contextWindow?: number;
+      readonly excluded?: "fable" | "1m";
+    }>
   >;
   call(
     run: RunCli,
@@ -448,7 +451,24 @@ export function createPlanProvider(
       const priced = await knownModels();
       const entries: ModelCatalogEntry[] = [];
       const unpriced: string[] = [];
-      for (const { cliModel, contextWindow } of listed) {
+      const leftOut = listed.filter((entry) => entry.excluded !== undefined);
+      if (leftOut.length > 0) {
+        const one = leftOut.length === 1;
+        const reasons = [
+          ...(leftOut.some((entry) => entry.excluded === "fable")
+            ? ["Fable models"]
+            : []),
+          ...(leftOut.some((entry) => entry.excluded === "1m")
+            ? ["1M-context variants"]
+            : []),
+        ].join(" and ");
+        options.warning?.(
+          "plan_model_excluded",
+          `${adapter.command} lists ${leftOut.map(({ cliModel }) => cliModel).join(", ")}; ${one ? "it is" : "they are"} left out because Claude Code can bill ${reasons} to usage credits without asking in non-interactive mode.`,
+        );
+      }
+      for (const { cliModel, contextWindow, excluded } of listed) {
+        if (excluded !== undefined) continue;
         const canonical = priced.filter(
           ({ id, family }) =>
             family === vendor &&
