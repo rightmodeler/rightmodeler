@@ -49546,7 +49546,11 @@ function estimateReplayCost(input2) {
       }
       if (input2.judge !== void 0 && cell.grade) {
         judgeCostUsd += 2 * judgeCallCost(
-          judgeInputTokens(replayCase, candidate, input2.reasoningOutputTokens),
+          judgeInputTokens(
+            replayCase,
+            candidate,
+            input2.reasoningOutputTokens
+          ),
           input2.judge(replayCase.stepId, candidate)
         );
         judgeCalls += 2;
@@ -49606,7 +49610,11 @@ function estimateReplayCost(input2) {
         }
         if (input2.judge !== void 0 && cell.grade) {
           candidateJudgeCost += 2 * judgeCallCost(
-            judgeInputTokens(replayCase, candidate, input2.reasoningOutputTokens),
+            judgeInputTokens(
+              replayCase,
+              candidate,
+              input2.reasoningOutputTokens
+            ),
             input2.judge(replayCase.stepId, candidate)
           );
           candidateJudgeCalls += 2;
