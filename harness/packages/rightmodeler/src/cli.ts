@@ -1093,6 +1093,13 @@ function pipelineOptions(
     }
     requestHeaders.set(name, value);
   }
+  // A repository variable left unset in CI gives an empty value; refuse it
+  // before any stage instead of failing at the first model list request.
+  if (local.baseUrl !== undefined && !URL.canParse(local.baseUrl.trim())) {
+    throw invalidOption(
+      "--base-url is empty or not a URL; set it to the provider's OpenAI-compatible base URL (in GitHub Actions, the RIGHTMODELER_PROVIDER_BASE_URL variable).",
+    );
+  }
   const planCandidates =
     local.route !== undefined && isPlanRouteKind(local.route);
   const planJudge =

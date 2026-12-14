@@ -685,6 +685,89 @@ describe("CLI exit codes", () => {
     }
   });
 
+  // Exhaustive over --base-url values x the commands that take it: an empty
+  // or relative value is refused before any stage starts.
+  it("exhaustive: refuses an empty or unparsable --base-url before any stage", async () => {
+    const missingRepo = join(tmpdir(), "rightmodeler-no-such-repo-base-url");
+    const values: Array<[string, boolean]> = [
+      ["", false],
+      ["   ", false],
+      ["not a url", false],
+      ["/v1", false],
+      ["http://127.0.0.1:1/v1", true],
+      ["https://x.example/v1", true],
+    ];
+    for (const command of ["init", "estimate", "replay", "confirm"]) {
+      for (const [value, accepted] of values) {
+        const output = captureIo();
+        const label = `${command} ${JSON.stringify(value)}`;
+        const code = await executeCli(
+          [
+            "--output",
+            "jsonl",
+            "--repo",
+            missingRepo,
+            command,
+            "--base-url",
+            value,
+            "--api-key-env",
+            "RIGHTMODELER_BASE_URL_TEST_KEY",
+            "--traces",
+            missingRepo,
+          ],
+          output.io,
+        );
+        const events = `${output.stdout()}${output.stderr()}`
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                code?: string;
+                message?: string;
+                event?: string;
+              },
+          );
+        const refusal = events.find(
+          ({ code, message }) =>
+            code === "invalid_option" && message?.startsWith("--base-url"),
+        );
+        if (accepted) {
+          expect(refusal, label).toBeUndefined();
+        } else {
+          expect(code, label).toBe(2);
+          expect(refusal?.message, label).toBe(
+            "--base-url is empty or not a URL; set it to the provider's OpenAI-compatible base URL (in GitHub Actions, the RIGHTMODELER_PROVIDER_BASE_URL variable).",
+          );
+        }
+      }
+    }
+    // On a repository with traces, nothing starts either.
+    const { repo, older } = await fixture();
+    const output = captureIo();
+    expect(
+      await executeCli(
+        [
+          "--output",
+          "jsonl",
+          "--repo",
+          repo,
+          "init",
+          "--base-url",
+          "",
+          "--api-key-env",
+          "RIGHTMODELER_BASE_URL_TEST_KEY",
+          "--traces",
+          older,
+        ],
+        output.io,
+      ),
+    ).toBe(2);
+    expect(output.stdout()).not.toContain("stage_started");
+    expect(output.stderr()).toContain('"code":"invalid_option"');
+  });
+
   // Exhaustive over a small set of command lines: only a missing command
   // exits 2 (needs input); a broken command line stays a usage error.
   it("exhaustive: prints help and exits 2 when no command is given", async () => {
