@@ -671,7 +671,7 @@ describe("candidate selection", { timeout: 120_000 }, () => {
     );
     expect(scrubbed).toHaveLength(1);
     expect(scrubbed[0]!.message).toMatch(
-      /^Family summarize: the accepted output of [1-6] of \d+ replayed cases holds a scrub placeholder \(\[REDACTED:email\] or \[REDACTED:phone\]\) where the traces had an email address or phone number, so candidates are graded against the placeholder, not the value\. rightmodeler has no option to keep those values\.$/u,
+      /^Family summarize: the accepted output of [1-6] of \d+ replayed cases holds a scrub placeholder \(\[REDACTED:email\] or \[REDACTED:phone\]\) where the traces had an email address or phone number, so candidates are graded against the placeholder, not the value\.$/u,
     );
 
     // Traces without such values: no warning.

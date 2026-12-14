@@ -1399,13 +1399,11 @@ async function keepsStoredReplay(
       pipelineOptions(global, routeOptions(route, options), reporter),
     );
   if (local.judgeRoute === undefined) return restartsOn(saved, local);
+  // Left out, not set to undefined, so the saved judge stays.
+  const { judgeRoute, allowSameVendorJudge: _allow, ...asSaved } = local;
   return (
-    (await restartsOn(savedWithJudge(saved, local.judgeRoute), local)) &&
-    (await restartsOn(saved, {
-      ...local,
-      judgeRoute: undefined,
-      allowSameVendorJudge: undefined,
-    }))
+    (await restartsOn(savedWithJudge(saved, judgeRoute), local)) &&
+    (await restartsOn(saved, asSaved))
   );
 }
 

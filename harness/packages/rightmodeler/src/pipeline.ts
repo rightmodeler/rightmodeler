@@ -4792,7 +4792,7 @@ function reportScrubbedExpectedOutputs(
     if (scrubbed === 0) continue;
     context.reporter.warning(
       "scrub_in_expected_output",
-      `Family ${family}: the accepted output of ${scrubbed} of ${cases} replayed cases holds a scrub placeholder ([REDACTED:email] or [REDACTED:phone]) where the traces had an email address or phone number, so candidates are graded against the placeholder, not the value. rightmodeler has no option to keep those values.`,
+      `Family ${family}: the accepted output of ${scrubbed} of ${cases} replayed cases holds a scrub placeholder ([REDACTED:email] or [REDACTED:phone]) where the traces had an email address or phone number, so candidates are graded against the placeholder, not the value.`,
     );
   }
 }

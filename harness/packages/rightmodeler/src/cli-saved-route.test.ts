@@ -214,51 +214,56 @@ describe("saved model route: used, or named with the reason it was not (exhausti
     });
   }
 
-  // Without a terminal, on the saved api route: stored replay {none, made on
-  // the saved route, made on it with the codex judge, made on another
-  // endpoint} x {no flag, --judge codex}. A replay made with other options is
-  // kept; otherwise the saved route is used, with the judge flag applied.
+  // Without a terminal: saved route {api, codex-login, claude-login} x stored
+  // replay {none, made on the saved route, made on it with the codex judge,
+  // made on another endpoint} x {no flag, --judge codex}. A replay made with
+  // other options is kept; otherwise the saved route is used, with the judge
+  // flag applied.
   it("exhaustive: keeps only a replay made with other options", async () => {
-    const saved = `${api.baseUrl}|api`;
-    const savedCodex = `${api.baseUrl}|codex-login`;
-    const stores = {
-      none: undefined,
-      saved,
-      "saved with codex judge": savedCodex,
-      other: "http://127.0.0.1:7/v1|api",
-    };
-    for (const [store, replay] of Object.entries(stores)) {
-      for (const judge of [false, true]) {
-        const cell = `${store} x ${judge ? "--judge codex" : "no flag"}`;
-        storedReplay = replay;
-        try {
-          const result = await run("api", false, [
-            "init",
-            ...(judge ? ["--judge", "codex"] : []),
-          ]);
+    for (const name of ["api", "codex-login", "claude-login"] as const) {
+      const route: ModelRoute = savedRoutes[name];
+      const asSaved = `${route.api?.baseUrl ?? ""}|${route.judgeRoute}`;
+      const withCodex = `${route.route === "api" ? route.api!.baseUrl : ""}|codex-login`;
+      const stores = {
+        none: undefined,
+        saved: asSaved,
+        "saved with codex judge": withCodex,
+        other: "http://127.0.0.1:7/v1|api",
+      };
+      for (const [store, replay] of Object.entries(stores)) {
+        for (const judge of [false, true]) {
+          const cell = `${name} x ${store} x ${judge ? "--judge codex" : "no flag"}`;
+          const runsOn = judge ? withCodex : asSaved;
           const kept =
-            store === "other" || (store === "saved with codex judge" && !judge);
-          if (!kept) {
-            expect(result.code, cell).toBe(0);
-            expect(result.used, cell).toBe(true);
-            expect(replayIdentity(calls[0]!), cell).toBe(
-              judge ? savedCodex : saved,
-            );
-            expect(result.stderr, cell).not.toContain("was not used");
-          } else if (judge) {
-            expect(result.code, cell).toBe(2);
-            expect(result.stderr, cell).toContain(
-              "The saved model route is not read by init without a terminal when the replay this store holds was made with other options",
-            );
-          } else {
-            expect(result.code, cell).toBe(0);
-            expect(result.used, cell).toBe(false);
-            expect(result.stderr, cell).toContain(
-              "WARNING: The model route saved for this repository was not used: the replay this store holds was made with other options",
-            );
+            replay !== undefined &&
+            replay !== runsOn &&
+            (!judge || replay !== asSaved);
+          storedReplay = replay;
+          try {
+            const result = await run(name, false, [
+              "init",
+              ...(judge ? ["--judge", "codex"] : []),
+            ]);
+            if (!kept) {
+              expect(result.code, cell).toBe(0);
+              expect(result.used, cell).toBe(true);
+              expect(replayIdentity(calls[0]!), cell).toBe(runsOn);
+              expect(result.stderr, cell).not.toContain("was not used");
+            } else if (judge) {
+              expect(result.code, cell).toBe(2);
+              expect(result.stderr, cell).toContain(
+                "The saved model route is not read by init without a terminal when the replay this store holds was made with other options",
+              );
+            } else {
+              expect(result.code, cell).toBe(0);
+              expect(result.used, cell).toBe(false);
+              expect(result.stderr, cell).toContain(
+                "WARNING: The model route saved for this repository was not used: the replay this store holds was made with other options",
+              );
+            }
+          } finally {
+            storedReplay = undefined;
           }
-        } finally {
-          storedReplay = undefined;
         }
       }
     }
