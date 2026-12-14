@@ -4,12 +4,16 @@
 
 Do not open a public issue for a security report.
 
-Report it privately through GitHub: open the repository's **Security** tab and choose
-**Report a vulnerability**. Only you and the maintainers can see the report. Include:
+Email **rightmodeler@gmail.com** with:
 
 - What the issue is and where it lives (file, script, or endpoint)
 - Steps to reproduce, or a proof of concept
 - What an attacker could do with it
+
+Email is the way that works today. Once GitHub's private vulnerability reporting is switched
+on for this repository, you can also report privately through GitHub: open the repository's
+**Security** tab and choose **Report a vulnerability**. Only you and the maintainers can see
+such a report.
 
 We will acknowledge your report within 5 business days and keep you updated as we
 work on a fix. Once a fix ships we will credit you in the release notes unless you
