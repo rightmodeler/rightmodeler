@@ -430,7 +430,8 @@ this skill is older than the CLI. Candidate selection can add `release_window_sk
 the recorded cases ran is used, and `apply` will not edit that call). Planning can add
 `unbound_family`, for a family none of whose traced cases is tied to one call site (it names the
 call sites found and the model read at each); `over_budget`, when the estimate is above
-`--max-cost-usd`; `family_cases_left_out` and `recorded_messages_not_replayable`, which say how many cases were left
+`--max-cost-usd`; `long_run`, when a login judge's grading is projected past 30 minutes (a rough
+figure, given as `judgeMinutes`); `family_cases_left_out` and `recorded_messages_not_replayable`, which say how many cases were left
 out of the replay sample and why; `traces_read_by_earlier_version`, which means the stored traces
 were read before rightmodeler kept tool definitions and response schemas: offer to run `init` again
 with the same `--traces`; and `caller_key_binding` for each call site that takes its functionId

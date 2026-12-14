@@ -1219,12 +1219,19 @@ export async function runPipeline(
   };
 }
 
+// Measured: a Codex login judge graded about 12 calls a minute in the agent run of
+// 2026-12-14 (277 of 1,514 in about 23 minutes).
+const LOGIN_JUDGE_CALLS_PER_MINUTE = 12;
+const LONG_RUN_MINUTES = 30;
+
 export async function estimateReplay(options: PipelineOptions): Promise<
   ReplayCostEstimate & {
     readonly policy: EffectiveReleasePolicy;
     readonly releaseWindow: ReleaseWindow | null;
     readonly namedCandidates?: readonly string[];
     readonly excludedModels?: readonly string[];
+    readonly judgeMinutes?: number;
+    readonly judgeMinutesBasis?: string;
     readonly familyShortlists: readonly {
       readonly family: string;
       readonly candidateIds: readonly string[];
@@ -1344,6 +1351,23 @@ export async function estimateReplay(options: PipelineOptions): Promise<
       `The worst-case estimate of ${estimate.projectedCostUsd.toFixed(4)} USD is above --max-cost-usd ${context.maxCostUsd}, so the run may stop at the cap (budget_cap_refusal) before it finishes. To shrink it, name fewer or cheaper models with --candidate, choose a cheaper judge with --judge-model, or leave models out with --exclude-model; or raise --max-cost-usd.`,
     );
   }
+  // A login judge grades one call at a time per CLI process, so its calls take wall-clock
+  // time worth saying. The store keeps no duration for a judge call, so the rate is the one
+  // a login judge kept in a measured run.
+  const judgeRoute = context.routes?.judge;
+  const loginJudgeCalls =
+    judgeRoute !== undefined && isPlanRouteKind(judgeRoute)
+      ? estimate.judgeCalls + (estimate.preferenceCalls ?? 0)
+      : 0;
+  const judgeMinutes = Math.ceil(
+    loginJudgeCalls / LOGIN_JUDGE_CALLS_PER_MINUTE,
+  );
+  if (judgeMinutes > LONG_RUN_MINUTES) {
+    context.reporter.warning(
+      "long_run",
+      `The judging alone is projected to take about ${judgeMinutes} minutes (${loginJudgeCalls} judge calls through the ${judgeRoute} judge at about ${LOGIN_JUDGE_CALLS_PER_MINUTE} calls a minute; a rough figure). To shorten it, name fewer models with --candidate, leave models out with --exclude-model, or grade through an API route with --judge-route api.`,
+    );
+  }
   // A step derived from a helper names its family and binding, so it is never read as a
   // literal match; every other entry stays as it was.
   const derivedFamilies = new Map(
@@ -1373,6 +1397,12 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     ...(plan.excludedModels === undefined
       ? {}
       : { excludedModels: plan.excludedModels }),
+    ...(loginJudgeCalls === 0
+      ? {}
+      : {
+          judgeMinutes,
+          judgeMinutesBasis: `A rough figure: ${loginJudgeCalls} judge calls through the ${judgeRoute} judge at about ${LOGIN_JUDGE_CALLS_PER_MINUTE} calls a minute, the rate a login judge kept in a measured run. The store holds no duration for a judge call, so this rate is not measured on this project.`,
+        }),
     // Every planned family, in plan order, with the models it replays; none when it
     // replays nothing.
     familyShortlists: plan.familyPlans.map(({ familyId }) => ({
