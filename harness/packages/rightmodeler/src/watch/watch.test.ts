@@ -273,9 +273,16 @@ async function remediationEvidenceArtifacts(
 async function createHarness({
   tokenLogin,
   tokenKind,
+  openedSwaps,
 }: {
   tokenLogin?: string;
   tokenKind?: "classic" | "installation" | "fine-grained";
+  // What apply 0.8.2 and later records on the opened fact; 0.8.1 recorded none.
+  openedSwaps?: readonly {
+    familyId: string;
+    fromModel: string;
+    toModel: string;
+  }[];
 } = {}): Promise<Harness> {
   const root = await mkdtemp(join(tmpdir(), "rightmodeler-watch-"));
   temporaryDirectories.push(root);
@@ -353,7 +360,12 @@ async function createHarness({
     },
     runSpecDigest,
     createdAt: "2026-01-01T00:00:00.000Z",
-    detail: { branch: "rightmodeler/swap", title: "Swap model", remediation },
+    detail: {
+      branch: "rightmodeler/swap",
+      title: "Swap model",
+      remediation,
+      ...(openedSwaps === undefined ? {} : { swaps: [...openedSwaps] }),
+    },
   });
   return {
     root,
@@ -539,6 +551,111 @@ describe("watchOnce", () => {
       ),
     ).toHaveLength(1);
   });
+
+  // Exhaustive over how the latest verdict relates to the pull request's own evidence.
+  it.each([
+    {
+      case: "same model",
+      openedTo: "acme/small-1",
+      decision: "recommend",
+      graded: true,
+      line: undefined,
+    },
+    {
+      case: "0.8.1 fact, still recommended",
+      openedTo: undefined,
+      decision: "recommend",
+      graded: true,
+      line: undefined,
+    },
+    {
+      case: "model moved",
+      openedTo: "acme/max-2",
+      decision: "recommend",
+      graded: true,
+      line: "The latest run recommends `acme/small-1` for summarize, not `acme/max-2` as in this pull request.",
+    },
+    {
+      case: "no longer recommended",
+      openedTo: "acme/small-1",
+      decision: "reject",
+      graded: true,
+      line: "The latest run no longer recommends a swap for summarize: its decision is reject.",
+    },
+    {
+      case: "0.8.1 fact, no longer recommended",
+      openedTo: undefined,
+      decision: "reject",
+      graded: true,
+      line: "The latest run no longer recommends a swap for summarize: its decision is reject.",
+    },
+    {
+      case: "no graded cases",
+      openedTo: "acme/small-1",
+      decision: "recommend",
+      graded: false,
+      line: undefined,
+    },
+  ] as const)(
+    "exhaustive: an evidence reply when $case",
+    async ({ openedTo, decision, graded, line }) => {
+      const harness = await createHarness(
+        openedTo === undefined
+          ? {}
+          : {
+              openedSwaps: [
+                { familyId, fromModel: "acme/max-1", toModel: openedTo },
+              ],
+            },
+      );
+      const base = harness.verdicts[0]!;
+      const latest: ApplyVerdict = {
+        ...base,
+        verdict: {
+          ...base.verdict,
+          decision,
+          ...(graded ? {} : { evaluatorKinds: [] }),
+        } as FamilyVerdict,
+      };
+      const stored = await harness.store.get(verdictKey("project", familyId));
+      await harness.store.compareAndSwap(
+        verdictKey("project", familyId),
+        stored!.version,
+        Buffer.from(JSON.stringify(latest.verdict), "utf8"),
+        stored!.fenceToken,
+      );
+      await control(harness.stub, "/__test/issue-comments", {
+        ...repository,
+        pullNumber: harness.prNumber,
+        author: "owner",
+        body: "why this model?",
+      });
+
+      await watchOnce({ ...watchInput(harness), verdicts: [latest] });
+
+      const body = String(
+        (
+          postedComments(harness.stub, harness.prNumber)[0]!.body as Record<
+            string,
+            unknown
+          >
+        ).body,
+      );
+      const [first] = body.split("\n");
+      if (line === undefined) {
+        expect(first).toBe("### summarize");
+      } else {
+        expect(first).toBe(line);
+        expect(body).toContain("\n\n### summarize");
+      }
+      if (graded) {
+        expect(body).toContain("| Decision | Evaluator |");
+      } else {
+        expect(body).not.toContain("| Decision | Evaluator |");
+        expect(body).toContain("No graded cases in the latest run.");
+      }
+    },
+  );
 
   it("acknowledges changes requested once, saying what the next run does, without forcing a new replay", async () => {
     const harness = await createHarness();

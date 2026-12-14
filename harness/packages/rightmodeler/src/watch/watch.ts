@@ -196,9 +196,22 @@ async function appendLifecycleEvent(
   return event;
 }
 
-function evidenceReply(verdicts: readonly ApplyVerdict[]): string {
+function evidenceReply(
+  verdicts: readonly ApplyVerdict[],
+  toModels: Map<string, string[]> | undefined,
+): string {
   return verdicts
-    .map(({ verdict, caps }) => {
+    .map((applied) => {
+      const { verdict, caps } = applied;
+      const change = verdictChange(applied, toModels);
+      const heading = [
+        ...(change === undefined ? [] : [change, ""]),
+        `### ${verdict.familyId}`,
+        "",
+      ];
+      if (verdict.evaluatorKinds.length === 0) {
+        return [...heading, "No graded cases in the latest run."].join("\n");
+      }
       const cases = verdict.caseIds.filter((caseId) =>
         caseIdPattern.test(caseId),
       );
@@ -210,8 +223,7 @@ function evidenceReply(verdicts: readonly ApplyVerdict[]): string {
         );
       }
       const table = [
-        `### ${verdict.familyId}`,
-        "",
+        ...heading,
         "| Decision | Evaluator | Passes | Trials | Pass rate | Worst-case bound | Case IDs |",
         "| --- | --- | --- | --- | --- | --- | --- |",
         ...verdict.evaluatorKinds.map(
@@ -846,7 +858,10 @@ export async function watchOnce(input: WatchOnceInput): Promise<WatchResult> {
         [question.body],
         question.path === undefined ? [] : [question.path],
       );
-      const postedCommentId = await comment(key, evidenceReply(selected));
+      const postedCommentId = await comment(
+        key,
+        evidenceReply(selected, openedToModels(events)),
+      );
       const event = await record("comment_posted", {
         handledEventKey: key,
         source: question.source,

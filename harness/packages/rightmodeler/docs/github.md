@@ -108,7 +108,7 @@ Each `watch` run makes one pass over one pull request under a lock kept in the s
 - records a merge and ends watching;
 - records a close without merge as a rejection and ends watching, after which `apply` refuses that swap with `previously_rejected`; a draft that `apply` closed because a later draft replaced it ends watching with the reason `superseded` instead;
 - prints a `pull_request_superseded` warning on every pass over a pull request that a later draft replaced, naming the new pull request;
-- answers each human review and comment once with the stored evidence for the families it names, else for the families in the file it comments on, else for every family in the pull request;
+- answers each human review and comment once with the stored evidence for the families it names, else for the families in the file it comments on, else for every family in the pull request; when the latest run no longer recommends a family's swap, or recommends another model than the pull request, the reply says so in one line before that family's table, and a family with no graded cases says so instead of an empty table;
 - when a reviewer requests changes, says in a comment that rightmodeler does not read review text and that the next `init` run checks the families again, replaying them only if the code, the traces or the candidates changed and otherwise reusing the stored evidence;
 - when the base branch changes a swapped file, marks the families for re-proof and says so in a comment; the re-proof itself happens on the next `init` run;
 - after either, posts the result of the first `init` run that finished after it once, for each family: its decision, the trials that passed, and whether it still matches the pull request;
