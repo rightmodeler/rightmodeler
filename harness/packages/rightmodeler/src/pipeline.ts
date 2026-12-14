@@ -1283,7 +1283,16 @@ export async function estimateReplay(options: PipelineOptions): Promise<
   const window = candidateReleaseWindow(context, plan, known);
   const selection =
     context.approvedRunSpecDigest === undefined
-      ? replayCandidates(plan, known, callable, window)
+      ? selectReplayCandidates(
+          context,
+          plan,
+          known,
+          callable,
+          window,
+          judgeCatalog,
+          await candidatesWithResults(context, plan),
+          context.evaluator === undefined,
+        )
       : {
           shortlists: await approvedReplayCandidates(
             context,
@@ -1291,19 +1300,22 @@ export async function estimateReplay(options: PipelineOptions): Promise<
             callable ?? known,
             context.approvedRunSpecDigest,
           ),
-          emptiedByWindow: new Set<string>(),
+          emptiedByWindow: new Map<string, number>(),
+          judgeVendorShortlists: undefined,
         };
   // Your own evaluator grades with no judge, so no judge-vendor rule applies.
+  const cut = cutForHoldout(context, plan, selection.shortlists);
   const candidates =
     context.evaluator === undefined
       ? dropJudgeVendorCandidates(
           context,
           plan,
           known,
-          selection.shortlists,
+          cut,
           judgeCatalog,
+          selection.judgeVendorShortlists,
         )
-      : selection.shortlists;
+      : cut;
   await reportShortlistAbstentions(context, plan, candidates);
   assertPricedCandidates(routes.candidates.label, candidates);
   reportCandidateSelection(
@@ -4387,14 +4399,27 @@ function resolveNamedCandidates(
   return [...new Set(ids)].sort(compareText);
 }
 
-function replayCandidates(
+export function replayCandidates(
   plan: z.infer<typeof replayPlanSchema>,
   catalog: readonly ModelCatalogEntry[],
   callable: readonly ModelCatalogEntry[] | undefined,
   window: ReleaseWindow | undefined,
+  // Candidates a login judge leaves out, before each family is cut.
+  leftOut?: (stepId: string, candidate: ModelCatalogEntry) => boolean,
+  // Per family, the candidates that already have results.
+  withResults: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): {
   readonly shortlists: StepShortlist[];
-  readonly emptiedByWindow: ReadonlySet<string>;
+  // The steps the release window emptied, each with how many of the models
+  // it left out have no release date.
+  readonly emptiedByWindow: ReadonlyMap<string, number>;
+  // The lists before a login judge's vendor was left out, which its warning
+  // names.
+  readonly judgeVendorShortlists?: StepShortlist[];
+  // The steps whose recorded model's newer sibling took the first slot.
+  readonly newerSiblings: ReadonlyMap<string, string>;
+  // Per step, the models kept past the release window for their results.
+  readonly keptOutsideWindow: ReadonlyMap<string, readonly string[]>;
 } {
   const callableById = new Map(
     (callable ?? []).map((model) => [model.id, model] as const),
@@ -4410,40 +4435,112 @@ function replayCandidates(
             (id) =>
               plan.allowModels.length === 0 || plan.allowModels.includes(id),
           );
-  const shortlisted = shortlist(
-    plan.steps.map((step) => ({
-      ...step,
-      corpusSplit: "shortlist" as const,
-      selectionStage: "shortlist",
-    })),
-    models.map((model) =>
-      model.contextLength === 0
-        ? { ...model, contextLength: Number.MAX_SAFE_INTEGER }
-        : model,
-    ),
-    {
-      top: plan.top,
-      includeFreeModels: plan.includeFreeModels,
-      includeNewer: plan.includeNewer,
-      ...(callable === undefined && allow.length === 0 ? {} : { allow }),
-      deny: plan.denyModels,
-      named: resolveNamedCandidates(plan, models),
-      ...(window === undefined
-        ? {}
-        : {
-            releasedWithin: {
-              since: Date.parse(window.since) / 1000,
-              ...(window.until === null
-                ? {}
-                : { before: Date.parse(window.until) / 1000 + 86_400 }),
-            },
-          }),
-    },
-  ).map((assignment) => ({
-    ...assignment,
-    candidates: assignment.candidates.map(({ id }) => catalogById.get(id)!),
+  const steps = plan.steps.map((step) => ({
+    ...step,
+    corpusSplit: "shortlist" as const,
+    selectionStage: "shortlist",
   }));
-  const emptiedByWindow = new Set(
+  const shortlistModels = models.map((model) =>
+    model.contextLength === 0
+      ? { ...model, contextLength: Number.MAX_SAFE_INTEGER }
+      : model,
+  );
+  const unbounded = {
+    top: Number.MAX_SAFE_INTEGER,
+    includeFreeModels: plan.includeFreeModels,
+    includeNewer: plan.includeNewer,
+    ...(callable === undefined && allow.length === 0 ? {} : { allow }),
+    deny: plan.denyModels,
+    named: resolveNamedCandidates(plan, models),
+  };
+  const options = {
+    ...unbounded,
+    top: plan.top,
+    ...(window === undefined
+      ? {}
+      : {
+          releasedWithin: {
+            since: Date.parse(window.since) / 1000,
+            ...(window.until === null
+              ? {}
+              : { before: Date.parse(window.until) / 1000 + 86_400 }),
+          },
+        }),
+  };
+  // A family's candidates are ranked and cut once, among the models that
+  // qualify at every call site of it, so the cheapest models of one site
+  // cannot take the places of models that serve them all.
+  const qualifying = shortlist(steps, shortlistModels, unbounded);
+  const ranked = new Map<string, StepShortlist>();
+  for (const family of new Set(plan.steps.map((step) => step.family))) {
+    const usable = qualifying.filter(
+      ({ stepId, abstention }) =>
+        abstention === undefined &&
+        plan.steps.some(
+          (step) => step.stepId === stepId && step.family === family,
+        ),
+    );
+    if (usable.length === 0) continue;
+    const common = usable[0]!.candidates
+      .filter(
+        (model) =>
+          usable.every(({ candidates }) =>
+            candidates.some((candidate) => candidate.id === model.id),
+          ) &&
+          (leftOut === undefined ||
+            !usable.some(({ stepId }) => leftOut(stepId, model))),
+      )
+      .map(({ id }) => id);
+    for (const assignment of shortlist(
+      steps.filter((step) =>
+        usable.some(({ stepId }) => stepId === step.stepId),
+      ),
+      shortlistModels,
+      {
+        ...options,
+        allow: common,
+        keepOutsideWindow: [...(withResults.get(family) ?? [])],
+      },
+    )) {
+      ranked.set(assignment.stepId, assignment);
+    }
+  }
+  // The undated count and the newer sibling are only for the messages; the
+  // stored lists keep their shape.
+  const undatedByStepId = new Map<string, number>();
+  const newerSiblings = new Map<string, string>();
+  const keptOutsideWindow = new Map<string, readonly string[]>();
+  const shortlisted = shortlist(steps, shortlistModels, options).map(
+    (assignment) => {
+      const familyRanked = ranked.get(assignment.stepId);
+      const {
+        droppedUndated = 0,
+        newerSibling,
+        keptOutsideWindow: kept,
+        ...counted
+      } = familyRanked === undefined
+        ? assignment
+        : {
+            ...assignment,
+            candidates: familyRanked.candidates,
+            droppedByTop: familyRanked.droppedByTop,
+            droppedByReleaseWindow: familyRanked.droppedByReleaseWindow,
+            droppedUndated: familyRanked.droppedUndated,
+            newerSibling: familyRanked.newerSibling,
+            keptOutsideWindow: familyRanked.keptOutsideWindow,
+          };
+      undatedByStepId.set(assignment.stepId, droppedUndated);
+      if (newerSibling !== undefined) {
+        newerSiblings.set(assignment.stepId, newerSibling);
+      }
+      if (kept !== undefined) keptOutsideWindow.set(assignment.stepId, kept);
+      return {
+        ...counted,
+        candidates: counted.candidates.map(({ id }) => catalogById.get(id)!),
+      };
+    },
+  );
+  const emptiedByWindow = new Map(
     shortlisted
       .filter(
         ({ candidates, droppedByReleaseWindow, abstention }) =>
@@ -4451,7 +4548,7 @@ function replayCandidates(
           candidates.length === 0 &&
           droppedByReleaseWindow > 0,
       )
-      .map(({ stepId }) => stepId),
+      .map(({ stepId }) => [stepId, undatedByStepId.get(stepId)!] as const),
   );
   // A swap has to work at every call site of its family, so a step that no
   // model can serve leaves the whole family without a candidate.
@@ -4494,15 +4591,151 @@ function replayCandidates(
       candidates: assignment.candidates.filter(({ id }) => commonIds.has(id)),
     };
   });
-  return { shortlists, emptiedByWindow };
+  return { shortlists, emptiedByWindow, newerSiblings, keptOutsideWindow };
 }
 
-function dropJudgeVendorCandidates(
+// Per family, the candidates the ledger already holds executions for.
+async function candidatesWithResults(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
+  const familyByQuestion = new Map(
+    plan.steps.map(({ evidenceQuestionId, family }) => [
+      evidenceQuestionId,
+      family,
+    ]),
+  );
+  const results = new Map<string, Set<string>>();
+  for (const { evidenceQuestionId, candidateId } of (
+    await readPipelineLedger(context)
+  ).executions) {
+    const family = familyByQuestion.get(evidenceQuestionId);
+    if (family === undefined) continue;
+    results.set(family, (results.get(family) ?? new Set()).add(candidateId));
+  }
+  return results;
+}
+
+// Which candidates the judge leaves out. By default a judge of the vendor
+// grades its own vendor, so only a comparison with that vendor that no judge
+// can grade (the judge is never one of the two models compared) is left out;
+// under --no-same-vendor-judge a login judge's vendor's candidates are, on a
+// family not recorded on it (such a family is left out whole).
+function judgeVendorLeftOut(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  known: readonly ModelCatalogEntry[],
+  candidates: readonly StepShortlist[],
+  judgeCatalog: readonly ModelCatalogEntry[],
+): ((stepId: string, candidate: ModelCatalogEntry) => boolean) | undefined {
+  const judgeKind = context.routes?.judge;
+  if (judgeKind === undefined) return undefined;
+  const sameVendor = context.sameVendorJudge !== undefined;
+  const vendor =
+    context.sameVendorJudge ??
+    (isPlanRouteKind(judgeKind) ? planRouteVendors[judgeKind] : undefined);
+  if (vendor === undefined) return undefined;
+  const comparison = judgeComparisons(context, plan, candidates, known);
+  const references = referenceFamiliesByStep(plan, candidates, known);
+  return (stepId, candidate) =>
+    sameVendor
+      ? (candidate.family === vendor || references.get(stepId) === vendor) &&
+        !hasJudge(judgeCatalog, comparison(stepId, candidate))
+      : candidate.family === vendor && references.get(stepId) !== vendor;
+}
+
+// The candidates the judge leaves out are left out before each family is cut,
+// so other models take their places. The lists before that are kept for the
+// warning that names them. A newer sibling that took a slot is named.
+export function selectReplayCandidates(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  known: readonly ModelCatalogEntry[],
+  callable: readonly ModelCatalogEntry[] | undefined,
+  window: ReleaseWindow | undefined,
+  judgeCatalog: readonly ModelCatalogEntry[],
+  withResults: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+  // False when your own evaluator grades, with no judge to leave anything out.
+  judged = true,
+): ReturnType<typeof replayCandidates> {
+  const selection = replayCandidates(
+    plan,
+    known,
+    callable,
+    window,
+    undefined,
+    withResults,
+  );
+  const leftOut = judged
+    ? judgeVendorLeftOut(
+        context,
+        plan,
+        known,
+        selection.shortlists,
+        judgeCatalog,
+      )
+    : undefined;
+  const selected =
+    leftOut === undefined
+      ? selection
+      : {
+          ...replayCandidates(
+            plan,
+            known,
+            callable,
+            window,
+            leftOut,
+            withResults,
+          ),
+          judgeVendorShortlists: selection.shortlists,
+        };
+  // A candidate with results stays when the window moves past it: time alone
+  // does not take a validated swap away.
+  const keptWarned = new Set<string>();
+  for (const assignment of selected.shortlists) {
+    const step = plan.steps.find(({ stepId }) => stepId === assignment.stepId)!;
+    const kept = (
+      selected.keptOutsideWindow.get(assignment.stepId) ?? []
+    ).filter((id) =>
+      assignment.candidates.some((candidate) => candidate.id === id),
+    );
+    if (kept.length === 0 || keptWarned.has(step.family)) continue;
+    keptWarned.add(step.family);
+    const names = [...kept].sort(compareText);
+    context.reporter.warning(
+      "shortlist_kept_with_results",
+      `Family ${step.family}: ${names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`} ${names.length === 1 ? "was" : "were"} released before the release window (${window!.until === null ? `on or after ${window!.since}` : `between ${window!.since} and ${window!.until}`}) and ${names.length === 1 ? "is" : "are"} kept, because the family already has results for ${names.length === 1 ? "it" : "them"}; pass --released-since to set the window, or name the models to try with --candidate.`,
+    );
+  }
+  const warned = new Set<string>();
+  for (const assignment of selected.shortlists) {
+    const sibling = selected.newerSiblings.get(assignment.stepId);
+    const step = plan.steps.find(({ stepId }) => stepId === assignment.stepId)!;
+    if (
+      sibling === undefined ||
+      warned.has(step.family) ||
+      !assignment.candidates.some(({ id }) => id === sibling)
+    ) {
+      continue;
+    }
+    warned.add(step.family);
+    context.reporter.warning(
+      "shortlist_newer_sibling",
+      `Family ${step.family}: ${sibling}, newer and cheaper than the recorded model ${assignment.resolvedCurrentModelId ?? step.currentModel} and from its vendor, takes the first candidate slot ahead of cheaper models; name the models to try with --candidate to choose otherwise.`,
+    );
+  }
+  return selected;
+}
+
+export function dropJudgeVendorCandidates(
   context: PipelineContext,
   plan: z.infer<typeof replayPlanSchema>,
   known: readonly ModelCatalogEntry[],
   candidates: StepShortlist[],
   judgeCatalog: readonly ModelCatalogEntry[],
+  // The lists before the judge vendor's models were left out, which the
+  // warning and the way out are about.
+  shortlisted: StepShortlist[] = candidates,
 ): StepShortlist[] {
   const judgeKind = context.routes?.judge;
   if (judgeKind === undefined) return candidates;
@@ -4516,14 +4749,20 @@ function dropJudgeVendorCandidates(
   const named =
     context.judgeChoice?.named === true ? context.judgeChoice.id : undefined;
   const judgeName = named ?? judgeKind;
-  const comparison = judgeComparisons(context, plan, candidates, known);
   const references = referenceFamiliesByStep(plan, candidates, known);
+  const leftOut = judgeVendorLeftOut(
+    context,
+    plan,
+    known,
+    shortlisted,
+    judgeCatalog,
+  )!;
   // Leaving out --no-same-vendor-judge is named as a way out only where it
   // would keep a candidate.
-  const wouldJudge = offeredSameVendor(context, plan, candidates, known);
+  const wouldJudge = offeredSameVendor(context, plan, shortlisted, known);
   const offer =
     wouldJudge !== undefined &&
-    candidates.some((assignment) =>
+    shortlisted.some((assignment) =>
       assignment.candidates.some((candidate) =>
         hasJudge(judgeCatalog, wouldJudge(assignment.stepId, candidate)),
       ),
@@ -4543,11 +4782,6 @@ function dropJudgeVendorCandidates(
           ),
         ),
       ].sort(compareText);
-  const leftOut = (stepId: string, candidate: ModelCatalogEntry) =>
-    sameVendor
-      ? (candidate.family === vendor || references.get(stepId) === vendor) &&
-        !hasJudge(judgeCatalog, comparison(stepId, candidate))
-      : candidate.family === vendor && references.get(stepId) !== vendor;
   const familyLeftOut = (stepId: string) =>
     familiesLeftOut.includes(familyOf(stepId));
   if (familiesLeftOut.length > 0) {
@@ -4557,9 +4791,11 @@ function dropJudgeVendorCandidates(
     );
   }
 
+  // Named from the lists before the cut, so a candidate the selection left
+  // out ahead of the cut is still named.
   const dropped = [
     ...new Set(
-      candidates.flatMap((assignment) =>
+      shortlisted.flatMap((assignment) =>
         familyLeftOut(assignment.stepId)
           ? []
           : assignment.candidates.flatMap((candidate) =>
@@ -4659,6 +4895,55 @@ async function warnUnusedSameVendorGrades(
     "same_vendor_grades_unused",
     `Grades from a judge from the same vendor exist in this store for ${unused.join(", ")}; --no-same-vendor-judge leaves them out, so no verdict rests on them. Leave out --no-same-vendor-judge to use them.`,
   );
+}
+
+// The held-out lower bound is corrected for every candidate a family tries, so
+// a family keeps only as many as its held-out cases could carry if every one
+// passed, the first in rank order. An approved run replays what was approved.
+export function cutForHoldout(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  candidates: StepShortlist[],
+): StepShortlist[] {
+  if (context.approvedRunSpecDigest !== undefined) return candidates;
+  const floor = context.release.effective.qualityFloor;
+  const keptByStepId = new Map<string, ReadonlySet<string>>();
+  for (const { familyId, holdoutCases } of plan.familyPlans) {
+    const stepIds = new Set(
+      plan.steps
+        .filter(({ family }) => family === familyId)
+        .map(({ stepId }) => stepId),
+    );
+    const ids = [
+      ...new Set(
+        candidates
+          .filter(({ stepId }) => stepIds.has(stepId))
+          .flatMap((assignment) => assignment.candidates.map(({ id }) => id)),
+      ),
+    ];
+    let most = ids.length;
+    while (most > 1 && minimumTrialsForFloor(floor, most) > holdoutCases) {
+      most -= 1;
+    }
+    if (most === ids.length) continue;
+    const leftOut = ids.slice(most);
+    context.reporter.warning(
+      "shortlist_cut_for_holdout",
+      `Family ${familyId}: its ${holdoutCases} held-out cases can clear the ${floor} quality floor for at most ${most} ${most === 1 ? "candidate" : "candidates"}, so ${leftOut.join(", ")} ${leftOut.length === 1 ? "is" : "are"} left out. Add cases, or name at most ${most} ${most === 1 ? "model" : "models"} with --candidate.`,
+    );
+    for (const stepId of stepIds) {
+      keptByStepId.set(stepId, new Set(ids.slice(0, most)));
+    }
+  }
+  return candidates.map((assignment) => {
+    const kept = keptByStepId.get(assignment.stepId);
+    return kept === undefined
+      ? assignment
+      : {
+          ...assignment,
+          candidates: assignment.candidates.filter(({ id }) => kept.has(id)),
+        };
+  });
 }
 
 // Names what a judge from the same vendor will grade, in estimate and at run
@@ -4809,7 +5094,7 @@ function reportCandidateSelection(
   plan: z.infer<typeof replayPlanSchema>,
   candidates: readonly StepShortlist[],
   window: ReleaseWindow | undefined,
-  emptiedByWindow: ReadonlySet<string>,
+  emptiedByWindow: ReadonlyMap<string, number>,
 ): void {
   const familyByStepId = new Map(
     plan.steps.map(({ stepId, family }) => [stepId, family] as const),
@@ -4830,21 +5115,27 @@ function reportCandidateSelection(
     const familySteps = steps.filter(
       ({ stepId }) => familyByStepId.get(stepId) === family,
     );
-    const droppedByWindow = Math.max(
-      0,
-      ...familySteps
-        .filter(({ stepId }) => emptiedByWindow.has(stepId))
-        .map((step) => step.droppedByReleaseWindow),
-    );
+    const [emptied] = familySteps
+      .filter(({ stepId }) => emptiedByWindow.has(stepId))
+      .sort(
+        (left, right) =>
+          right.droppedByReleaseWindow - left.droppedByReleaseWindow,
+      );
+    const droppedByWindow = emptied?.droppedByReleaseWindow ?? 0;
     if (
       familySteps.every((step) => step.candidates.length === 0) &&
       droppedByWindow > 0
     ) {
+      // A model with no release date is never inside a window, so an earlier
+      // --released-since cannot bring it back.
+      const undated = emptiedByWindow.get(emptied!.stepId)!;
+      const models = `${droppedByWindow} ${plan.includeNewer ? "" : "cheaper "}${droppedByWindow === 1 ? "model" : "models"}`;
+      const missed = `Family ${family}: no model cheaper than the current model${plan.includeNewer ? ", or released after it," : ""} was released ${windowText}`;
       context.reporter.warning(
         "shortlist_no_recent_candidates",
-        plan.includeNewer
-          ? `Family ${family}: no model cheaper than the current model, or released after it, was released ${windowText} (${droppedByWindow} ${droppedByWindow === 1 ? "model" : "models"} left out); pass an earlier --released-since, or name models with --candidate.`
-          : `Family ${family}: no model cheaper than the current model was released ${windowText} (${droppedByWindow} cheaper ${droppedByWindow === 1 ? "model" : "models"} left out); pass an earlier --released-since, or name models with --candidate.`,
+        undated === droppedByWindow
+          ? `${missed}, and the catalog gives the ${models} it left out no release date; name models with --candidate, or pass --catalog-reference <url> with a model list that publishes release dates.`
+          : `${missed} (${models} left out${undated === 0 ? "" : `, ${undated} of them with no release date`}); pass an earlier --released-since, or name models with --candidate.`,
       );
     }
     const reasons = new Map<string, string>();
@@ -4864,15 +5155,19 @@ function reportCandidateSelection(
     }
   }
   if (steps.some((step) => step.candidates.length > 0)) return;
-  if (steps.some(({ stepId }) => emptiedByWindow.has(stepId))) {
+  const emptied = steps.filter(({ stepId }) => emptiedByWindow.has(stepId));
+  if (emptied.length > 0) {
+    const undated = emptied.every(
+      ({ stepId, droppedByReleaseWindow }) =>
+        emptiedByWindow.get(stepId) === droppedByReleaseWindow,
+    );
     throw new ProtocolError({
       exitCode: 2,
       code: "no_recent_candidates",
-      message: plan.includeNewer
-        ? `No model cheaper than a recorded model, or released after it, was released ${windowText}, so there is nothing to replay.`
-        : `No model cheaper than a recorded model was released ${windowText}, so there is nothing to replay.`,
-      remedy:
-        "Pass an earlier --released-since (a date such as 2026-01-01, or a number of days such as 365d), name the models to try with --candidate <id>, or, if the catalog's release dates are placeholders, pass --catalog-reference <url> with a model list that publishes real ones.",
+      message: `No model cheaper than a recorded model${plan.includeNewer ? ", or released after it," : ""} was released ${windowText}${undated ? ", and the catalog gives every model the window left out no release date" : ""}, so there is nothing to replay.`,
+      remedy: undated
+        ? "Name the models to try with --candidate <id>, or pass --catalog-reference <url> with a model list that publishes release dates."
+        : "Pass an earlier --released-since (a date such as 2026-01-01, or a number of days such as 365d), name the models to try with --candidate <id>, or, if the catalog's release dates are placeholders, pass --catalog-reference <url> with a model list that publishes real ones.",
     });
   }
   if (leftOut.size > 0) {
@@ -5199,18 +5494,6 @@ async function executeReplay(
       ? undefined
       : await routeCatalog(() => routes.candidates.callable());
   const window = candidateReleaseWindow(context, plan, known);
-  const selection =
-    context.approvedRunSpecDigest === undefined
-      ? replayCandidates(plan, known, callable, window)
-      : {
-          shortlists: await approvedReplayCandidates(
-            context,
-            plan,
-            callable ?? known,
-            context.approvedRunSpecDigest,
-          ),
-          emptiedByWindow: new Set<string>(),
-        };
   let externalEvaluator: EvaluatorProvider | undefined;
   let evaluatorIdentity: string | undefined;
   if (context.evaluator !== undefined) {
@@ -5221,18 +5504,42 @@ async function executeReplay(
       (code, message) => context.reporter.warning(code, message),
     );
   }
+  const selection =
+    context.approvedRunSpecDigest === undefined
+      ? selectReplayCandidates(
+          context,
+          plan,
+          known,
+          callable,
+          window,
+          judgeCatalog,
+          await candidatesWithResults(context, plan),
+          externalEvaluator === undefined,
+        )
+      : {
+          shortlists: await approvedReplayCandidates(
+            context,
+            plan,
+            callable ?? known,
+            context.approvedRunSpecDigest,
+          ),
+          emptiedByWindow: new Map<string, number>(),
+          judgeVendorShortlists: undefined,
+        };
   // Your own evaluator grades with no judge, so no judge-vendor rule applies.
   // When it cannot be reached the judge grades, and the rule holds.
+  const cut = cutForHoldout(context, plan, selection.shortlists);
   const candidates =
     externalEvaluator === undefined
       ? dropJudgeVendorCandidates(
           context,
           plan,
           known,
-          selection.shortlists,
+          cut,
           judgeCatalog,
+          selection.judgeVendorShortlists,
         )
-      : selection.shortlists;
+      : cut;
   await warnUnusedSameVendorGrades(context, plan, candidates);
   await reportShortlistAbstentions(context, plan, candidates);
   assertPricedCandidates(routes.candidates.label, candidates);

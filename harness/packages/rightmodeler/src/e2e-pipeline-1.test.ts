@@ -892,15 +892,16 @@ describe("built CLI pipeline", () => {
         env,
       );
       expect(widened.code, widened.stderr).toBe(0);
+      // acme/small-1, newer and cheaper than acme/large-1, is its sibling.
       expect(jsonOutput(widened)).toMatchObject({
         releaseWindow: { since: utcDateDaysAgo(500), until: null },
         shortlist: [
           {
-            candidateIds: ["acme/lite-1", "acme/small-1"],
+            candidateIds: ["acme/small-1", "acme/lite-1"],
             droppedByReleaseWindow: 0,
           },
           {
-            candidateIds: ["acme/lite-1", "acme/small-1"],
+            candidateIds: ["acme/small-1", "acme/lite-1"],
             droppedByReleaseWindow: 0,
           },
         ],

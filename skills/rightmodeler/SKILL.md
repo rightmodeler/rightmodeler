@@ -435,7 +435,7 @@ event with its `code` and `message`; on a plan route these include `plan_route_k
 `judge_default_model_unused`, `judge_model_unused`, `login_judge_concurrency`, `judge_call_failed`,
 and `plan_route_cases_left_out`. Any command can add `skill_outdated` when an installed copy of
 this skill is older than the CLI. Candidate selection can add `release_window_skipped`,
-`shortlist_no_recent_candidates`, `shortlist_candidate_left_out`,
+`shortlist_no_recent_candidates`, `shortlist_newer_sibling`, `shortlist_kept_with_results`, `shortlist_cut_for_holdout`, `shortlist_candidate_left_out`,
 `shortlist_no_capable_candidates`, `newer_release_date_unknown`, `report_only_candidate`, and
 `scanned_model_not_in_catalog` (the model written in the code is not in the catalog, so the model
 the recorded cases ran is used, and `apply` will not edit that call). Planning can add

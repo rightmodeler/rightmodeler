@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -263,6 +264,57 @@ describe("candidate selection", { timeout: 120_000 }, () => {
     expect(report.caps.map(({ name }) => name)).not.toContain("released until");
   });
 
+  it("keeps the candidates that have results when a commit plans the shortlist again after the window moved past them", async () => {
+    const { base, warnings } = await project({
+      released: {
+        "acme/lite-1": "2026-07-20T00:00:00Z",
+        "acme/small-1": "2026-07-21T00:00:00Z",
+      },
+    });
+    const first = await runPipeline({ ...base, through: "report" });
+    const calls = stub.getRequests().length;
+    await appendFile(join(base.repo, "README.md"), "\nA note.\n");
+    execFileSync("git", [
+      "-C",
+      base.repo,
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.com",
+      "commit",
+      "-qam",
+      "Edit the README",
+    ]);
+    warnings.splice(0);
+
+    const later = await runPipeline({
+      ...base,
+      now: daysAfter(now, 95),
+      through: "report",
+    });
+
+    expect(stub.getRequests().length).toBe(calls);
+    const decisions = (result: typeof first) =>
+      result.verdicts.map(
+        ({ familyId, candidateId, corpusSplit, decision }) => ({
+          familyId,
+          candidateId,
+          corpusSplit,
+          decision,
+        }),
+      );
+    expect(decisions(later)).toEqual(decisions(first));
+    expect(
+      warnings.filter(({ code }) => code === "shortlist_kept_with_results"),
+    ).toEqual([
+      {
+        code: "shortlist_kept_with_results",
+        message:
+          "Family summarize: acme/lite-1 and acme/small-1 were released before the release window (on or after 2026-10-20) and are kept, because the family already has results for them; pass --released-since to set the window, or name the models to try with --candidate.",
+      },
+    ]);
+  });
+
   it("reuses the plan it built for the same inputs on a later day, with that plan's window", async () => {
     const { base, store, shortlist } = await project({
       released: { "acme/lite-1": "2026-07-17T00:00:00Z" },
@@ -499,7 +551,74 @@ describe("candidate selection", { timeout: 120_000 }, () => {
     ]);
   });
 
-  it("does not blame the window when the family intersection empties the family", async () => {
+  // Exhaustive over the cheaper models the window leaves out: all dated before
+  // it, all with no release date, or one of each.
+  it.each([
+    {
+      name: "all dated before the window",
+      undated: [],
+      warning:
+        "Family summarize: no model cheaper than the current model was released on or after 2026-07-17 (2 cheaper models left out); pass an earlier --released-since, or name models with --candidate.",
+      message:
+        "No model cheaper than a recorded model was released on or after 2026-07-17, so there is nothing to replay.",
+      remedy:
+        "Pass an earlier --released-since (a date such as 2026-01-01, or a number of days such as 365d), name the models to try with --candidate <id>, or, if the catalog's release dates are placeholders, pass --catalog-reference <url> with a model list that publishes real ones.",
+    },
+    {
+      name: "all with no release date",
+      undated: ["acme/lite-1", "acme/small-1"],
+      warning:
+        "Family summarize: no model cheaper than the current model was released on or after 2026-07-17, and the catalog gives the 2 cheaper models it left out no release date; name models with --candidate, or pass --catalog-reference <url> with a model list that publishes release dates.",
+      message:
+        "No model cheaper than a recorded model was released on or after 2026-07-17, and the catalog gives every model the window left out no release date, so there is nothing to replay.",
+      remedy:
+        "Name the models to try with --candidate <id>, or pass --catalog-reference <url> with a model list that publishes release dates.",
+    },
+    {
+      name: "one dated before the window, one with no release date",
+      undated: ["acme/lite-1"],
+      warning:
+        "Family summarize: no model cheaper than the current model was released on or after 2026-07-17 (2 cheaper models left out, 1 of them with no release date); pass an earlier --released-since, or name models with --candidate.",
+      message:
+        "No model cheaper than a recorded model was released on or after 2026-07-17, so there is nothing to replay.",
+      remedy:
+        "Pass an earlier --released-since (a date such as 2026-01-01, or a number of days such as 365d), name the models to try with --candidate <id>, or, if the catalog's release dates are placeholders, pass --catalog-reference <url> with a model list that publishes real ones.",
+    },
+  ])(
+    "says when the models the window left out have no release date: $name",
+    async ({ undated, warning, message, remedy }) => {
+      const datesStub = await stubModule.startStubProvider({
+        port: 0,
+        releasedDaysAgo: Object.fromEntries(
+          undated.map((id) => [id, Number.NaN]),
+        ),
+      });
+      try {
+        const { estimate, warnings } = await project({
+          port: datesStub.port,
+          released: {
+            "acme/lite-1": "2026-01-01",
+            "acme/small-1": "2026-02-01",
+            ...Object.fromEntries(undated.map((id) => [id, "no date"])),
+          },
+        });
+
+        await expect(estimate()).rejects.toMatchObject({
+          exitCode: 2,
+          code: "no_recent_candidates",
+          message,
+          remedy,
+        });
+        expect(warnings).toEqual([
+          { code: "shortlist_no_recent_candidates", message: warning },
+        ]);
+      } finally {
+        await datesStub.close();
+      }
+    },
+  );
+
+  it("gives the family's slot to a model every call site can use when the cheapest is too narrow for one", async () => {
     const narrowStub = await stubModule.startStubProvider({
       port: 0,
       includeFreeModel: true,
@@ -522,14 +641,59 @@ describe("candidate selection", { timeout: 120_000 }, () => {
         includeFreeModels: true,
       });
 
+      // The window counts the models it left out among those every call
+      // site can use: acme/free-1.
       expect(
         result.shortlist.map(({ candidateIds, droppedByReleaseWindow }) => ({
           candidateIds,
           droppedByReleaseWindow,
         })),
       ).toEqual([
-        { candidateIds: [], droppedByReleaseWindow: 1 },
-        { candidateIds: [], droppedByReleaseWindow: 1 },
+        { candidateIds: ["acme/small-1"], droppedByReleaseWindow: 1 },
+        { candidateIds: ["acme/small-1"], droppedByReleaseWindow: 1 },
+      ]);
+      expect(warnings.map(({ code }) => code)).not.toContain(
+        "shortlist_no_recent_candidates",
+      );
+    } finally {
+      await narrowStub.close();
+    }
+  });
+
+  it("does not blame the window when no model serves every call site of the family", async () => {
+    const narrowStub = await stubModule.startStubProvider({
+      port: 0,
+      includeFreeModel: true,
+      contextLengths: { "acme/lite-1": 32, "acme/free-1": 32 },
+    });
+    try {
+      const { estimate, warnings } = await project({
+        port: narrowStub.port,
+        released: { "acme/free-1": "2025-01-01" },
+      });
+      const policyDirectory = await mkdtemp(
+        join(tmpdir(), "rightmodeler-candidates-policy-"),
+      );
+      temporaryDirectories.push(policyDirectory);
+      const policyFilePath = join(policyDirectory, "policy.json");
+      await writeFile(
+        policyFilePath,
+        JSON.stringify({ denyModels: ["acme/small-1"] }),
+      );
+
+      const result = await estimate({
+        policyFilePath,
+        includeFreeModels: true,
+      });
+
+      expect(
+        result.shortlist.map(({ candidateIds, droppedByReleaseWindow }) => ({
+          candidateIds,
+          droppedByReleaseWindow,
+        })),
+      ).toEqual([
+        { candidateIds: [], droppedByReleaseWindow: 0 },
+        { candidateIds: [], droppedByReleaseWindow: 0 },
       ]);
       expect(warnings.map(({ code }) => code)).not.toContain(
         "shortlist_no_recent_candidates",
@@ -680,7 +844,15 @@ describe("candidate selection", { timeout: 120_000 }, () => {
       includeNewer: true,
     });
     warnings.splice(0);
-    const estimated = await estimate({ includeNewer: true });
+    // At the 0.85 floor the family's held-out cases carry three candidates;
+    // at 0.82 they carry all five this test lists.
+    const policyDirectory = await mkdtemp(
+      join(tmpdir(), "rightmodeler-candidates-policy-"),
+    );
+    temporaryDirectories.push(policyDirectory);
+    const policyFilePath = join(policyDirectory, "policy.json");
+    await writeFile(policyFilePath, JSON.stringify({ qualityFloor: 0.82 }));
+    const estimated = await estimate({ includeNewer: true, policyFilePath });
 
     expect(estimated.shortlist.map(({ candidateIds }) => candidateIds)).toEqual(
       [

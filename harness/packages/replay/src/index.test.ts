@@ -3535,13 +3535,14 @@ describe("shortlist", () => {
         { top: 2, releasedWithin: { since }, includeNewer: true },
       );
 
+      // vendor/cheap-new is the recorded model's newer sibling, first.
       expect(without[0]?.candidates.map(({ id }) => id)).toEqual([
-        "vendor/cheap-old",
         "vendor/cheap-new",
+        "vendor/cheap-old",
       ]);
       expect(result[0]?.candidates.map(({ id }) => id)).toEqual([
-        "vendor/cheap-old",
         "vendor/cheap-new",
+        "vendor/cheap-old",
         "vendor/same-new",
         "vendor/pricier-new",
       ]);

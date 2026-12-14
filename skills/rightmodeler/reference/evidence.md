@@ -181,10 +181,17 @@ a blended per-token price (input weighted three to one over output), support the
 context, and output length it needs, and pass the release policy's allow and deny lists;
 zero-priced models need `--include-free`. By default only models released on or after the UTC
 day 90 days before the shortlist is planned qualify, both window ends are inclusive UTC days, and
-a model with no release date is left out while a window applies. `--released-since` and
-`--released-until` move the window. Inside the window, models are ranked cheapest first, a model
-placed behind any model that costs no more and is no older, and `shortlistTop` keeps the first
-ones. When the catalog's priced models carry fewer than two distinct release dates, the default
+a model with no release date is left out while a window applies, and the run says how many. A
+model the family already has results for stays a candidate whatever the window of a later plan
+says, with no new call for those results (`shortlist_kept_with_results`).
+`--released-since` and `--released-until` move the window. Inside the window, models are ranked
+cheapest first, a model placed behind any model that costs no more and is no older, and
+`shortlistTop` keeps the first ones per family, among models that serve every call site of the
+family. While a window applies, the first place goes to the recorded model's newer sibling when
+the list has one: the dearest model from its vendor that costs less, was released after it inside
+the window, reads at least as much context and serves every call site, and is not the recorded
+model under another name; `shortlist_newer_sibling` names it when that puts it ahead of cheaper
+models. When the catalog's priced models carry fewer than two distinct release dates, the default
 window is not applied (`release_window_skipped`) and models are ranked by price. `--include-newer`
 adds a second list after that one: models priced above zero, at or above the recorded model's
 blended price, released strictly after it and inside the same window, ranked the same way and cut
@@ -192,8 +199,9 @@ to `shortlistTop` on its own. A recorded model with no release date adds nothing
 (`newer_release_date_unknown`). `--candidate` replaces the ranked shortlist with the named
 models, each kept in a family where it qualifies on capability at every call site, at any price
 and whatever its release date; it still needs a per-token price, and a zero-priced one needs
-`--include-free`. Each step's `droppedByReleaseWindow` counts the models the window left out. A
-family whose shortlist is empty abstains with `selection_missing_shortlist_verdicts`; when the window emptied a call
+`--include-free`. Each step's `droppedByReleaseWindow` counts the models the window left out
+among those that serve every call site of its family. A family whose shortlist is empty abstains
+with `selection_missing_shortlist_verdicts`; when the window emptied a call
 site, the run warns `shortlist_no_recent_candidates`, and when no call site has a candidate it
 stops with exit 2 `no_recent_candidates`.
 
@@ -206,7 +214,9 @@ clears them, the family's `decisionDisplay` is `recommend (report only)`, its
 `candidate_price_unknown` when the candidate's price is unknown or no call site of the family
 has a known recorded price. A candidate at the same list price is not report only. Only the
 cheapest shortlist passer goes on to the held-out half, and its held-out lower bound is adjusted
-for every candidate replayed in the family, so more candidates need more held-out cases.
+for every candidate replayed in the family, so more candidates need more held-out cases. When the
+held-out half is too small for every shortlisted model, the run keeps only as many as it can
+support, first in rank order, and warns `shortlist_cut_for_holdout` before any spend.
 
 ## Judge selection and execution
 
@@ -231,7 +241,9 @@ suffix, and dots for dashes). Its grades carry
 `sameVendorJudge` in the assessment's `artifactRef`, and the warning `same_vendor_judge` names
 what it grades. With `--no-same-vendor-judge`, candidates of the judge's vendor are left out
 with `judge_vendor_candidates_dropped`, families recorded on it with
-`judge_vendor_family_left_out`, and the other families run; the switch enters the replay
+`judge_vendor_family_left_out`, and the other families run. Candidates a judge leaves out
+(`judge_vendor_candidates_dropped`), under either rule, are left out before each family's
+shortlist is cut, so other models take their places. The switch enters the replay
 stage's input digest only when set, and grades a same-vendor judge gave earlier stay stored but
 unused (`same_vendor_grades_unused`). Evidence ids never depend on the judge rule. When the
 catalog publishes no prices, price at least

@@ -1,0 +1,4940 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "alibaba/qwen-3-14b",
+      "type": "language",
+      "released": 1745798400,
+      "context_window": 40960,
+      "max_tokens": 16384,
+      "pricing": { "input": "0.00000012", "output": "0.00000024" },
+      "tags": ["reasoning", "tool-use", "structured-output", "open-weights"]
+    },
+    {
+      "id": "alibaba/qwen-3-30b",
+      "type": "language",
+      "released": 1745798400,
+      "context_window": 40960,
+      "max_tokens": 16384,
+      "pricing": { "input": "0.00000012", "output": "0.0000005" },
+      "tags": ["reasoning", "tool-use", "structured-output", "open-weights"]
+    },
+    {
+      "id": "alibaba/qwen-3-32b",
+      "type": "language",
+      "released": 1745798400,
+      "context_window": 128000,
+      "max_tokens": 8192,
+      "pricing": { "input": "0.00000015", "output": "0.0000006" },
+      "tags": ["reasoning", "tool-use", "structured-output", "open-weights"]
+    },
+    {
+      "id": "alibaba/qwen3-coder-30b-a3b",
+      "type": "language",
+      "released": 1753920000,
+      "context_window": 262144,
+      "max_tokens": 8192,
+      "pricing": { "input": "0.00000015", "output": "0.0000006" },
+      "tags": ["tool-use", "structured-output", "open-weights"]
+    },
+    {
+      "id": "alibaba/qwen3-coder-next",
+      "type": "language",
+      "released": 1753142400,
+      "context_window": 256000,
+      "max_tokens": 256000,
+      "pricing": { "input": "0.0000005", "output": "0.0000012" },
+      "tags": ["tool-use", "structured-output", "open-weights"]
+    },
+    {
+      "id": "alibaba/qwen3-next-80b-a3b-instruct",
+      "type": "language",
+      "released": 1757548800,
+      "context_window": 262144,
+      "max_tokens": 32768,
+      "pricing": { "input": "0.00000009", "output": "0.0000011" },
+      "tags": ["tool-use", "structured-output", "open-weights"]
+    },
+    {
+      "id": "alibaba/qwen3-vl-instruct",
+      "type": "language",
+      "released": 1758585600,
+      "context_window": 262144,
+      "max_tokens": 262144,
+      "pricing": { "input": "0.0000002", "output": "0.00000088" },
+      "tags": ["implicit-caching", "tool-use", "vision", "open-weights"]
+    },
+    {
+      "id": "alibaba/qwen3.5-flash",
+      "type": "language",
+      "released": 1771891200,
+      "context_window": 1000000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.0000001", "output": "0.0000004" },
+      "tags": [
+        "vision",
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "explicit-caching"
+      ]
+    },
+    {
+      "id": "alibaba/qwen3.5-plus",
+      "type": "language",
+      "released": 1771200000,
+      "context_window": 1000000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.0000004", "output": "0.0000024" },
+      "tags": [
+        "vision",
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "explicit-caching"
+      ]
+    },
+    {
+      "id": "alibaba/qwen3.6-27b",
+      "type": "language",
+      "released": 1776816000,
+      "context_window": 256000,
+      "max_tokens": 256000,
+      "pricing": { "input": "0.0000006", "output": "0.0000036" },
+      "tags": ["reasoning", "tool-use", "file-input", "vision", "open-weights"]
+    },
+    {
+      "id": "alibaba/qwen3.6-35b-a3b",
+      "type": "language",
+      "released": 1777248000,
+      "context_window": 262144,
+      "max_tokens": 65536,
+      "pricing": { "input": "0.000000375", "output": "0.00000225" },
+      "tags": [
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "video-input",
+        "vision",
+        "open-weights",
+        "implicit-caching"
+      ]
+    },
+    {
+      "id": "alibaba/qwen3.6-plus",
+      "type": "language",
+      "released": 1775088000,
+      "context_window": 1000000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.0000005", "output": "0.000003" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "vision",
+        "file-input",
+        "explicit-caching"
+      ]
+    },
+    {
+      "id": "alibaba/qwen3.7-flash",
+      "type": "language",
+      "released": 1785196800,
+      "context_window": 991000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.00000003", "output": "0.00000013" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "explicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "alibaba/qwen3.7-max",
+      "type": "language",
+      "released": 1779321600,
+      "context_window": 991000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.0000025", "output": "0.0000075" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "explicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "alibaba/qwen3.7-plus",
+      "type": "language",
+      "released": 1780358400,
+      "context_window": 1000000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.0000004", "output": "0.0000016" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "explicit-caching"
+      ]
+    },
+    {
+      "id": "alibaba/qwen3.8-2.4t-a95b",
+      "type": "language",
+      "released": 1785715200,
+      "context_window": 262144,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.000002", "output": "0.000006" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "vision",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "alibaba/qwen3.8-27b",
+      "type": "language",
+      "released": 1786665600,
+      "context_window": 262144,
+      "max_tokens": 262144,
+      "pricing": { "input": "0.00000006", "output": "0.00000196" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "vision",
+        "implicit-caching",
+        "video-input",
+        "file-input",
+        "explicit-caching",
+        "open-weights",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "alibaba/qwen3.8-flash",
+      "type": "language",
+      "released": 1787702400,
+      "context_window": 991000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000015", "output": "0.00000047" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "explicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "alibaba/qwen3.8-max",
+      "type": "language",
+      "released": 1785628800,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000002", "output": "0.000006" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "vision",
+        "explicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "alibaba/qwen3.8-max-0902",
+      "type": "language",
+      "released": 1788220800,
+      "context_window": 991000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000002", "output": "0.000006" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "vision",
+        "file-input",
+        "implicit-caching",
+        "explicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "alibaba/qwen3.8-max-prime",
+      "type": "language",
+      "released": 1790121600,
+      "context_window": 1000000,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.000004", "output": "0.000012" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "explicit-caching"
+      ]
+    },
+    {
+      "id": "alibaba/qwen3.8-omni-flash",
+      "type": "language",
+      "released": 1789603200,
+      "context_window": 1000000,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.00000015", "output": "0.00000047" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision"
+      ]
+    },
+    {
+      "id": "alibaba/qwen4-35b-a3b",
+      "type": "language",
+      "released": 1796256000,
+      "context_window": 1000000,
+      "max_tokens": 262144,
+      "pricing": { "input": "0.00000006", "output": "0.00000036" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "structured-output",
+        "vision",
+        "video-input",
+        "implicit-caching",
+        "explicit-caching",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "alibaba/qwen4-max",
+      "type": "language",
+      "released": 1794700800,
+      "context_window": 1000000,
+      "max_tokens": 384000,
+      "pricing": { "input": "0.0000015", "output": "0.0000045" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "vision",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "amazon/ergo-1.0",
+      "type": "language",
+      "released": 1796083200,
+      "context_window": 1048576,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.000001", "output": "0.000003" },
+      "tags": [
+        "explicit-caching",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "amazon/nova-2-lite",
+      "type": "language",
+      "released": 1764633600,
+      "context_window": 1000000,
+      "max_tokens": 1000000,
+      "pricing": { "input": "0.00000033", "output": "0.00000275" },
+      "tags": [
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "amazon/nova-lite",
+      "type": "language",
+      "released": 1733184000,
+      "context_window": 300000,
+      "max_tokens": 8192,
+      "pricing": { "input": "0.00000006", "output": "0.00000024" },
+      "tags": ["file-input", "tool-use", "vision", "structured-output"]
+    },
+    {
+      "id": "amazon/nova-micro",
+      "type": "language",
+      "released": 1733184000,
+      "context_window": 128000,
+      "max_tokens": 8192,
+      "pricing": { "input": "0.000000035", "output": "0.00000014" },
+      "tags": ["tool-use", "structured-output"]
+    },
+    {
+      "id": "amazon/nova-pro",
+      "type": "language",
+      "released": 1733184000,
+      "context_window": 300000,
+      "max_tokens": 8192,
+      "pricing": { "input": "0.0000008", "output": "0.0000032" },
+      "tags": ["file-input", "tool-use", "vision", "structured-output"]
+    },
+    {
+      "id": "anthropic/claude-fable-5",
+      "type": "language",
+      "released": 1782864000,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00001", "output": "0.00005" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "explicit-caching",
+        "file-input",
+        "vision",
+        "structured-output",
+        "web-search"
+      ]
+    },
+    {
+      "id": "anthropic/claude-fable-5-batch",
+      "type": "language",
+      "released": 1782864000,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000005", "output": "0.000025" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "explicit-caching",
+        "file-input",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-fable-5.1",
+      "type": "language",
+      "released": 1788134400,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00001", "output": "0.00005" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "explicit-caching",
+        "file-input",
+        "vision",
+        "structured-output",
+        "web-search"
+      ]
+    },
+    {
+      "id": "anthropic/claude-fable-5.1-batch",
+      "type": "language",
+      "released": 1788134400,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000005", "output": "0.000025" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "explicit-caching",
+        "file-input",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-fable-5.2",
+      "type": "language",
+      "released": 1794182400,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000008", "output": "0.00004" },
+      "tags": [
+        "explicit-caching",
+        "fast",
+        "file-input",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "web-search"
+      ]
+    },
+    {
+      "id": "anthropic/claude-fable-5.2-fast",
+      "type": "language",
+      "released": 1794182400,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000016", "output": "0.00008" },
+      "tags": [
+        "explicit-caching",
+        "fast",
+        "file-input",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "web-search"
+      ]
+    },
+    {
+      "id": "anthropic/claude-fable-5.2-batch",
+      "type": "language",
+      "released": 1794182400,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000004", "output": "0.00002" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision"
+      ]
+    },
+    {
+      "id": "anthropic/claude-haiku-4.5",
+      "type": "language",
+      "released": 1760486400,
+      "context_window": 200000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.000001", "output": "0.000005" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-haiku-4.5-batch",
+      "type": "language",
+      "released": 1760486400,
+      "context_window": 200000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.0000005", "output": "0.0000025" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-haiku-5.5",
+      "type": "language",
+      "released": 1791331200,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000001", "output": "0.0000005" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-haiku-5.5-batch",
+      "type": "language",
+      "released": 1791331200,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000005", "output": "0.00000025" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-4.5",
+      "type": "language",
+      "released": 1763942400,
+      "context_window": 200000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.000005", "output": "0.000025" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-4.5-batch",
+      "type": "language",
+      "released": 1763942400,
+      "context_window": 200000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.0000025", "output": "0.0000125" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-4.6",
+      "type": "language",
+      "released": 1770249600,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000005", "output": "0.000025" },
+      "tags": [
+        "tool-use",
+        "reasoning",
+        "vision",
+        "file-input",
+        "explicit-caching",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-4.6-batch",
+      "type": "language",
+      "released": 1770249600,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000025", "output": "0.0000125" },
+      "tags": [
+        "tool-use",
+        "reasoning",
+        "vision",
+        "file-input",
+        "explicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-4.7",
+      "type": "language",
+      "released": 1776297600,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000005", "output": "0.000025" },
+      "tags": [
+        "tool-use",
+        "reasoning",
+        "vision",
+        "file-input",
+        "explicit-caching",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-4.7-batch",
+      "type": "language",
+      "released": 1776297600,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000025", "output": "0.0000125" },
+      "tags": [
+        "tool-use",
+        "reasoning",
+        "vision",
+        "file-input",
+        "explicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-4.8",
+      "type": "language",
+      "released": 1779926400,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000005", "output": "0.000025" },
+      "tags": [
+        "tool-use",
+        "reasoning",
+        "vision",
+        "file-input",
+        "explicit-caching",
+        "web-search",
+        "fast",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-4.8-fast",
+      "type": "language",
+      "released": 1779926400,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00001", "output": "0.00005" },
+      "tags": [
+        "tool-use",
+        "reasoning",
+        "vision",
+        "file-input",
+        "explicit-caching",
+        "web-search",
+        "fast",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-4.8-batch",
+      "type": "language",
+      "released": 1779926400,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000025", "output": "0.0000125" },
+      "tags": [
+        "tool-use",
+        "reasoning",
+        "vision",
+        "file-input",
+        "explicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-5",
+      "type": "language",
+      "released": 1784851200,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000005", "output": "0.000025" },
+      "tags": [
+        "tool-use",
+        "reasoning",
+        "vision",
+        "file-input",
+        "explicit-caching",
+        "web-search",
+        "fast",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-5-fast",
+      "type": "language",
+      "released": 1784851200,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00001", "output": "0.00005" },
+      "tags": [
+        "tool-use",
+        "reasoning",
+        "vision",
+        "file-input",
+        "explicit-caching",
+        "web-search",
+        "fast",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-5-batch",
+      "type": "language",
+      "released": 1784851200,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000025", "output": "0.0000125" },
+      "tags": [
+        "tool-use",
+        "reasoning",
+        "vision",
+        "file-input",
+        "explicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-5.5",
+      "type": "language",
+      "released": 1790035200,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000004", "output": "0.00002" },
+      "tags": [
+        "explicit-caching",
+        "fast",
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-5.5-fast",
+      "type": "language",
+      "released": 1790035200,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000008", "output": "0.00004" },
+      "tags": [
+        "explicit-caching",
+        "fast",
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-5.5-batch",
+      "type": "language",
+      "released": 1790035200,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000002", "output": "0.00001" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-sonnet-4.5",
+      "type": "language",
+      "released": 1759104000,
+      "context_window": 1000000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.000003", "output": "0.000015" },
+      "tags": [
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "explicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-sonnet-4.6",
+      "type": "language",
+      "released": 1771286400,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000003", "output": "0.000015" },
+      "tags": [
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "explicit-caching",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-sonnet-4.6-batch",
+      "type": "language",
+      "released": 1771286400,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000015", "output": "0.0000075" },
+      "tags": [
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "explicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-sonnet-5",
+      "type": "language",
+      "released": 1782691200,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000002", "output": "0.00001" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "explicit-caching",
+        "file-input",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-sonnet-5-batch",
+      "type": "language",
+      "released": 1782691200,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000001", "output": "0.000005" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "explicit-caching",
+        "file-input",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-sonnet-5.5",
+      "type": "language",
+      "released": 1790553600,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000002", "output": "0.00001" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "anthropic/claude-sonnet-5.5-batch",
+      "type": "language",
+      "released": 1790553600,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000001", "output": "0.000005" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "bytedance/seed-2.1-turbo",
+      "type": "language",
+      "released": 1782172800,
+      "context_window": 262144,
+      "max_tokens": 262144,
+      "pricing": { "input": "0.0000005", "output": "0.0000025" },
+      "tags": ["reasoning", "tool-use", "video-input", "vision"]
+    },
+    {
+      "id": "callstack/apex",
+      "type": "language",
+      "released": 1791417600,
+      "context_window": 262144,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.0000005", "output": "0.000003" },
+      "tags": ["implicit-caching", "reasoning", "vision", "tool-use"]
+    },
+    {
+      "id": "cohere/command-a",
+      "type": "language",
+      "released": 1741824000,
+      "context_window": 256000,
+      "max_tokens": 8000,
+      "pricing": { "input": "0.0000025", "output": "0.00001" },
+      "tags": ["tool-use", "structured-output", "open-weights"]
+    },
+    {
+      "id": "deepseek/deepseek-r1",
+      "type": "language",
+      "released": 1737331200,
+      "context_window": 128000,
+      "max_tokens": 8192,
+      "pricing": { "input": "0.00000135", "output": "0.0000054" },
+      "tags": ["reasoning", "tool-use", "open-weights"]
+    },
+    {
+      "id": "deepseek/deepseek-v3.1",
+      "type": "language",
+      "released": 1755734400,
+      "context_window": 163840,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000025", "output": "0.00000095" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v3.2",
+      "type": "language",
+      "released": 1764547200,
+      "context_window": 128000,
+      "max_tokens": 8000,
+      "pricing": { "input": "0.00000062", "output": "0.00000185" },
+      "tags": ["tool-use", "open-weights", "implicit-caching"]
+    },
+    {
+      "id": "deepseek/deepseek-v3.2-thinking",
+      "type": "language",
+      "released": 1764547200,
+      "context_window": 128000,
+      "max_tokens": 8000,
+      "pricing": { "input": "0.00000062", "output": "0.00000185" },
+      "tags": ["tool-use", "open-weights", "implicit-caching"]
+    },
+    {
+      "id": "deepseek/deepseek-v4-flash",
+      "type": "language",
+      "released": 1776902400,
+      "context_window": 1000000,
+      "max_tokens": 384000,
+      "pricing": { "input": "0.00000013", "output": "0.00000026" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "open-weights",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4-flash-0731",
+      "type": "language",
+      "released": 1776902400,
+      "context_window": 1000000,
+      "max_tokens": 384000,
+      "pricing": { "input": "0.00000013", "output": "0.00000026" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "open-weights",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4-flash-vision-exp",
+      "type": "language",
+      "released": 1787270400,
+      "context_window": 1048576,
+      "max_tokens": 1048576,
+      "pricing": { "input": "0.0000002156", "output": "0.0000006468" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "vision",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4-pro",
+      "type": "language",
+      "released": 1776902400,
+      "context_window": 1048600,
+      "max_tokens": 1048600,
+      "pricing": { "input": "0.00000132", "output": "0.00000396" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4-pro-0813",
+      "type": "language",
+      "released": 1776902400,
+      "context_window": 1048600,
+      "max_tokens": 1048600,
+      "pricing": { "input": "0.00000132", "output": "0.00000396" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash",
+      "type": "language",
+      "released": 1788825600,
+      "context_window": 1048576,
+      "max_tokens": 32768,
+      "pricing": { "input": "0.0000003", "output": "0.0000012" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "vision",
+        "structured-output",
+        "open-weights",
+        "file-input"
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash-1017",
+      "type": "language",
+      "released": 1792195200,
+      "context_window": 1048576,
+      "max_tokens": 262144,
+      "pricing": { "input": "0.0000003", "output": "0.0000012" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "open-weights",
+        "file-input"
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash-1017-fast",
+      "type": "language",
+      "released": 1792195200,
+      "context_window": 1048576,
+      "max_tokens": 262144,
+      "pricing": { "input": "0.0000006", "output": "0.0000024" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash-1017-ultrafast",
+      "type": "language",
+      "released": 1793923200,
+      "context_window": 1048576,
+      "max_tokens": 1048576,
+      "pricing": { "input": "0.0000012", "output": "0.0000048" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash-fast",
+      "type": "language",
+      "released": 1790640000,
+      "context_window": 1048576,
+      "max_tokens": 32768,
+      "pricing": { "input": "0.0000006", "output": "0.0000024" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "vision",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "elorian/glimpse",
+      "type": "language",
+      "released": 1792108800,
+      "context_window": 220000,
+      "max_tokens": 4096,
+      "pricing": { "input": "0.0000006", "output": "0.000003" },
+      "tags": ["implicit-caching", "reasoning", "video-input", "vision"]
+    },
+    {
+      "id": "fireworks/ember-1",
+      "type": "language",
+      "released": 1790121600,
+      "context_window": 1048576,
+      "max_tokens": 1048576,
+      "pricing": { "input": "0.000003", "output": "0.000015" },
+      "tags": ["implicit-caching", "reasoning", "tool-use", "vision"]
+    },
+    {
+      "id": "google/gemini-2.5-flash",
+      "type": "language",
+      "released": 1742428800,
+      "context_window": 1000000,
+      "max_tokens": 65535,
+      "pricing": { "input": "0.0000003", "output": "0.0000025" },
+      "tags": [
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "implicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-2.5-flash-image",
+      "type": "language",
+      "released": 1756166400,
+      "context_window": 32768,
+      "max_tokens": 65535,
+      "pricing": { "input": "0.0000003", "output": "0.0000025" },
+      "tags": ["image-generation", "vision"]
+    },
+    {
+      "id": "google/gemini-2.5-flash-lite",
+      "type": "language",
+      "released": 1750118400,
+      "context_window": 1048576,
+      "max_tokens": 65535,
+      "pricing": { "input": "0.0000001", "output": "0.0000004" },
+      "tags": [
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "implicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-2.5-flash-lite-batch",
+      "type": "language",
+      "released": 1750118400,
+      "context_window": 1048576,
+      "max_tokens": 65535,
+      "pricing": { "input": "0.00000005", "output": "0.0000002" },
+      "tags": [
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "implicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-2.5-pro",
+      "type": "language",
+      "released": 1742428800,
+      "context_window": 1048576,
+      "max_tokens": 65535,
+      "pricing": { "input": "0.00000125", "output": "0.00001" },
+      "tags": [
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "implicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-3-flash",
+      "type": "language",
+      "released": 1765929600,
+      "context_window": 1000000,
+      "max_tokens": 65000,
+      "pricing": { "input": "0.0000005", "output": "0.000003" },
+      "tags": [
+        "reasoning",
+        "file-input",
+        "vision",
+        "tool-use",
+        "web-search",
+        "implicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-3-flash-batch",
+      "type": "language",
+      "released": 1765929600,
+      "context_window": 1000000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.00000025", "output": "0.0000015" },
+      "tags": [
+        "reasoning",
+        "file-input",
+        "vision",
+        "tool-use",
+        "implicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-3-pro-image",
+      "type": "language",
+      "released": 1756684800,
+      "context_window": 65536,
+      "max_tokens": 32768,
+      "pricing": { "input": "0.000002", "output": "0.000012" },
+      "tags": [
+        "image-generation",
+        "web-search",
+        "implicit-caching",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-3.1-flash-image",
+      "type": "language",
+      "released": 1779926400,
+      "context_window": 131072,
+      "max_tokens": 32768,
+      "pricing": { "input": "0.0000005", "output": "0.000003" },
+      "tags": [
+        "image-generation",
+        "implicit-caching",
+        "reasoning",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-3.1-flash-lite",
+      "type": "language",
+      "released": 1778112000,
+      "context_window": 1000000,
+      "max_tokens": 65000,
+      "pricing": { "input": "0.00000025", "output": "0.0000015" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-3.1-flash-lite-batch",
+      "type": "language",
+      "released": 1778112000,
+      "context_window": 1000000,
+      "max_tokens": 65000,
+      "pricing": { "input": "0.000000125", "output": "0.00000075" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-3.1-flash-lite-image",
+      "type": "language",
+      "released": 1782777600,
+      "context_window": 65536,
+      "max_tokens": 4096,
+      "pricing": { "input": "0.00000025", "output": "0.0000015" },
+      "tags": [
+        "image-generation",
+        "implicit-caching",
+        "reasoning",
+        "vision",
+        "web-search"
+      ]
+    },
+    {
+      "id": "google/gemini-3.1-pro-preview",
+      "type": "language",
+      "released": 1771459200,
+      "context_window": 1000000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.000002", "output": "0.000012" },
+      "tags": [
+        "file-input",
+        "tool-use",
+        "reasoning",
+        "vision",
+        "web-search",
+        "implicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-3.1-pro-preview-batch",
+      "type": "language",
+      "released": 1771459200,
+      "context_window": 1000000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.000001", "output": "0.000006" },
+      "tags": [
+        "file-input",
+        "tool-use",
+        "reasoning",
+        "vision",
+        "implicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-3.5-flash",
+      "type": "language",
+      "released": 1779148800,
+      "context_window": 1000000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.0000015", "output": "0.000009" },
+      "tags": [
+        "reasoning",
+        "file-input",
+        "vision",
+        "tool-use",
+        "web-search",
+        "implicit-caching",
+        "video-input",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-3.5-flash-lite",
+      "type": "language",
+      "released": 1784592000,
+      "context_window": 1000000,
+      "max_tokens": 65000,
+      "pricing": { "input": "0.0000003", "output": "0.0000025" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "web-search",
+        "video-input",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-3.5-flash-lite-batch",
+      "type": "language",
+      "released": 1784592000,
+      "context_window": 1000000,
+      "max_tokens": 65000,
+      "pricing": { "input": "0.00000015", "output": "0.00000125" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "video-input",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-3.6-flash",
+      "type": "language",
+      "released": 1784592000,
+      "context_window": 1000000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.00000075", "output": "0.00000375" },
+      "tags": [
+        "reasoning",
+        "file-input",
+        "tool-use",
+        "vision",
+        "implicit-caching",
+        "web-search",
+        "video-input",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-3.6-flash-batch",
+      "type": "language",
+      "released": 1784592000,
+      "context_window": 1000000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.000000375", "output": "0.000001875" },
+      "tags": [
+        "reasoning",
+        "file-input",
+        "tool-use",
+        "vision",
+        "implicit-caching",
+        "video-input",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-3.7-flash",
+      "type": "language",
+      "released": 1786579200,
+      "context_window": 1000000,
+      "max_tokens": 65535,
+      "pricing": { "input": "0.00000075", "output": "0.00000375" },
+      "tags": [
+        "reasoning",
+        "file-input",
+        "vision",
+        "tool-use",
+        "web-search",
+        "implicit-caching",
+        "video-input",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-3.8-flash",
+      "type": "language",
+      "released": 1788307200,
+      "context_window": 1000000,
+      "max_tokens": 65535,
+      "pricing": { "input": "0.00000075", "output": "0.00000375" },
+      "tags": [
+        "reasoning",
+        "file-input",
+        "vision",
+        "tool-use",
+        "web-search",
+        "implicit-caching",
+        "video-input",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-4-argon",
+      "type": "language",
+      "released": 1791849600,
+      "context_window": 1000000,
+      "max_tokens": 1000000,
+      "pricing": { "input": "0.000004", "output": "0.00002" },
+      "tags": [
+        "reasoning",
+        "file-input",
+        "vision",
+        "tool-use",
+        "web-search",
+        "implicit-caching",
+        "video-input",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-4-carbon",
+      "type": "language",
+      "released": 1794268800,
+      "context_window": 1000000,
+      "max_tokens": 1000000,
+      "pricing": { "input": "0.000004", "output": "0.00002" },
+      "tags": [
+        "reasoning",
+        "file-input",
+        "vision",
+        "tool-use",
+        "web-search",
+        "implicit-caching",
+        "video-input",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-4-hydrogen",
+      "type": "language",
+      "released": 1794441600,
+      "context_window": 1000000,
+      "max_tokens": 1000000,
+      "pricing": { "input": "0.0000015", "output": "0.0000075" },
+      "tags": [
+        "reasoning",
+        "file-input",
+        "vision",
+        "tool-use",
+        "web-search",
+        "implicit-caching",
+        "video-input",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-4-neon",
+      "type": "language",
+      "released": 1794960000,
+      "context_window": 1000000,
+      "max_tokens": 1000000,
+      "pricing": { "input": "0.000003", "output": "0.000015" },
+      "tags": [
+        "reasoning",
+        "file-input",
+        "vision",
+        "tool-use",
+        "web-search",
+        "implicit-caching",
+        "video-input",
+        "structured-output",
+        "fast"
+      ]
+    },
+    {
+      "id": "google/gemini-4-neon-fast",
+      "type": "language",
+      "released": 1794960000,
+      "context_window": 1000000,
+      "max_tokens": 1000000,
+      "pricing": { "input": "0.0000054", "output": "0.000027" },
+      "tags": [
+        "reasoning",
+        "file-input",
+        "vision",
+        "tool-use",
+        "web-search",
+        "implicit-caching",
+        "video-input",
+        "structured-output",
+        "fast"
+      ]
+    },
+    {
+      "id": "google/gemini-nano-banana-2.1",
+      "type": "language",
+      "released": 1791244800,
+      "context_window": 131072,
+      "max_tokens": 32768,
+      "pricing": { "input": "0.0000015", "output": "0.0000075" },
+      "tags": [
+        "image-generation",
+        "reasoning",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemini-omni-1.2-flash",
+      "type": "language",
+      "released": 1793836800,
+      "context_window": 131072,
+      "max_tokens": 260640,
+      "pricing": { "input": "0.0000015", "output": "0.000009" },
+      "tags": [
+        "file-input",
+        "reasoning",
+        "vision",
+        "video-generation",
+        "video-input"
+      ]
+    },
+    {
+      "id": "google/gemini-omni-flash-preview",
+      "type": "language",
+      "released": 1782777600,
+      "context_window": 1000000,
+      "max_tokens": 57920,
+      "pricing": { "input": "0.0000015", "output": "0.000009" },
+      "tags": [
+        "file-input",
+        "reasoning",
+        "vision",
+        "video-generation",
+        "video-input",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "google/gemma-4-26b-a4b-it",
+      "type": "language",
+      "released": 1775088000,
+      "context_window": 262144,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.00000015", "output": "0.0000006" },
+      "tags": [
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output",
+        "open-weights",
+        "implicit-caching"
+      ]
+    },
+    {
+      "id": "google/gemma-4-31b-it",
+      "type": "language",
+      "released": 1775088000,
+      "context_window": 262144,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.00000014", "output": "0.0000004" },
+      "tags": [
+        "tool-use",
+        "vision",
+        "file-input",
+        "reasoning",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "humansand/ampersand-v0.1",
+      "type": "language",
+      "released": 1793923200,
+      "context_window": 1000000,
+      "max_tokens": 32768,
+      "pricing": { "input": "0.000001", "output": "0.0000052" },
+      "tags": ["implicit-caching", "reasoning", "tool-use"]
+    },
+    {
+      "id": "inception/mercury-3",
+      "type": "language",
+      "released": 1792368000,
+      "context_window": 1000000,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.0000001", "output": "0.00000035" },
+      "tags": ["implicit-caching", "reasoning", "structured-output", "tool-use"]
+    },
+    {
+      "id": "inclusionai/ling-3.0-flash",
+      "type": "language",
+      "released": 1785974400,
+      "context_window": 256000,
+      "max_tokens": 32000,
+      "pricing": { "input": "0.000000021", "output": "0.000000063" },
+      "tags": ["reasoning", "tool-use", "implicit-caching", "open-weights"]
+    },
+    {
+      "id": "inclusionai/ling-3.0-flash-fin",
+      "type": "language",
+      "released": 1787788800,
+      "context_window": 256000,
+      "max_tokens": 32000,
+      "pricing": { "input": "0.000000075", "output": "0.00000022" },
+      "tags": ["reasoning", "tool-use", "open-weights"]
+    },
+    {
+      "id": "inclusionai/ling-3.0-flash-sante",
+      "type": "language",
+      "released": 1788480000,
+      "context_window": 256000,
+      "max_tokens": 32000,
+      "pricing": { "input": "0.000000075", "output": "0.00000022" },
+      "tags": ["reasoning", "tool-use", "implicit-caching", "open-weights"]
+    },
+    {
+      "id": "inclusionai/ling-3.0-flash-vl",
+      "type": "language",
+      "released": 1788825600,
+      "context_window": 256000,
+      "max_tokens": 32000,
+      "pricing": { "input": "0.000000075", "output": "0.00000022" },
+      "tags": ["reasoning", "tool-use", "video-input", "vision", "open-weights"]
+    },
+    {
+      "id": "inclusionai/ling-3.1-flash",
+      "type": "language",
+      "released": 1790640000,
+      "context_window": 262144,
+      "max_tokens": 32768,
+      "pricing": { "input": "0.0000003", "output": "0.0000009" },
+      "tags": ["reasoning", "tool-use", "implicit-caching", "open-weights"]
+    },
+    {
+      "id": "inclusionai/ling-3.1-flash-1019",
+      "type": "language",
+      "released": 1793318400,
+      "context_window": 1000000,
+      "max_tokens": 262144,
+      "pricing": { "input": "0.0000003", "output": "0.0000009" },
+      "tags": ["implicit-caching", "reasoning", "tool-use", "open-weights"]
+    },
+    {
+      "id": "inference-net/schematron-v2-small",
+      "type": "language",
+      "released": 1776297600,
+      "context_window": 128000,
+      "max_tokens": 4096,
+      "pricing": { "input": "0.00000005", "output": "0.00000023" },
+      "tags": ["structured-output"]
+    },
+    {
+      "id": "inference-net/schematron-v2-turbo",
+      "type": "language",
+      "released": 1776297600,
+      "context_window": 128000,
+      "max_tokens": 8192,
+      "pricing": { "input": "0.00000003", "output": "0.00000015" },
+      "tags": ["structured-output"]
+    },
+    {
+      "id": "interfaze/interfaze-beta",
+      "type": "language",
+      "released": 1759795200,
+      "context_window": 1000000,
+      "max_tokens": 32000,
+      "pricing": { "input": "0.0000015", "output": "0.0000035" },
+      "tags": [
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "liquid/lfm2.5-24b-a2b",
+      "type": "language",
+      "released": 1791849600,
+      "context_window": 128000,
+      "max_tokens": 8200,
+      "pricing": { "input": "0.00000005", "output": "0.0000007" },
+      "tags": ["implicit-caching", "reasoning", "structured-output", "tool-use"]
+    },
+    {
+      "id": "meituan/longcat-2.5",
+      "type": "language",
+      "released": 1793577600,
+      "context_window": 1048576,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.0000003", "output": "0.0000012" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision"
+      ]
+    },
+    {
+      "id": "meta/llama-3.1-70b",
+      "type": "language",
+      "released": 1721692800,
+      "context_window": 128000,
+      "max_tokens": 8192,
+      "pricing": { "input": "0.00000072", "output": "0.00000072" },
+      "tags": ["tool-use", "open-weights"]
+    },
+    {
+      "id": "meta/llama-3.1-8b",
+      "type": "language",
+      "released": 1721692800,
+      "context_window": 128000,
+      "max_tokens": 8192,
+      "pricing": { "input": "0.00000022", "output": "0.00000022" },
+      "tags": ["tool-use", "open-weights", "structured-output"]
+    },
+    {
+      "id": "meta/llama-3.3-70b",
+      "type": "language",
+      "released": 1733443200,
+      "context_window": 128000,
+      "max_tokens": 8192,
+      "pricing": { "input": "0.00000072", "output": "0.00000072" },
+      "tags": ["tool-use", "open-weights"]
+    },
+    {
+      "id": "meta/llama-4-maverick",
+      "type": "language",
+      "released": 1743811200,
+      "context_window": 128000,
+      "max_tokens": 8192,
+      "pricing": { "input": "0.00000024", "output": "0.00000097" },
+      "tags": ["tool-use", "vision", "open-weights"]
+    },
+    {
+      "id": "meta/llama-4-scout",
+      "type": "language",
+      "released": 1743811200,
+      "context_window": 128000,
+      "max_tokens": 8192,
+      "pricing": { "input": "0.00000017", "output": "0.00000066" },
+      "tags": ["tool-use", "vision", "open-weights", "structured-output"]
+    },
+    {
+      "id": "meta/muse-ember",
+      "type": "language",
+      "released": 1794182400,
+      "context_window": 1048576,
+      "max_tokens": 1048576,
+      "pricing": { "input": "0.0000001", "output": "0.0000005" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "meta/muse-glimmer-30b",
+      "type": "language",
+      "released": 1786320000,
+      "context_window": 131072,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.00000035", "output": "0.0000015" },
+      "tags": [
+        "vision",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "meta/muse-spark-1.1",
+      "type": "language",
+      "released": 1783555200,
+      "context_window": 1048576,
+      "max_tokens": 1048576,
+      "pricing": { "input": "0.00000125", "output": "0.00000425" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "meta/muse-spark-1.2",
+      "type": "language",
+      "released": 1785888000,
+      "context_window": 1048576,
+      "max_tokens": 1048576,
+      "pricing": { "input": "0.00000125", "output": "0.00000425" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "meta/muse-spark-1.2-contributor",
+      "type": "language",
+      "released": 1785888000,
+      "context_window": 1048576,
+      "max_tokens": 1048576,
+      "pricing": { "input": "0.0000001", "output": "0.0000002" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "meta/muse-spark-1.3",
+      "type": "language",
+      "released": 1788307200,
+      "context_window": 1048576,
+      "max_tokens": 1048576,
+      "pricing": { "input": "0.00000125", "output": "0.00000425" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "meta/muse-spark-1.3-contributor",
+      "type": "language",
+      "released": 1788307200,
+      "context_window": 1048576,
+      "max_tokens": 1048576,
+      "pricing": { "input": "0.0000001", "output": "0.0000002" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "meta/muse-spark-open",
+      "type": "language",
+      "released": 1792022400,
+      "context_window": 1048576,
+      "max_tokens": 1048576,
+      "pricing": { "input": "0.00000125", "output": "0.00000425" },
+      "tags": [
+        "audio-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "video-input",
+        "vision"
+      ]
+    },
+    {
+      "id": "meta/muse-wonder-1.0",
+      "type": "language",
+      "released": 1791763200,
+      "context_window": 1048576,
+      "max_tokens": 1048576,
+      "pricing": { "input": "0.000004", "output": "0.00002" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "minimax/minimax-m2.1",
+      "type": "language",
+      "released": 1766448000,
+      "context_window": 204800,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.0000003", "output": "0.0000012" },
+      "tags": ["reasoning", "tool-use", "structured-output", "open-weights"]
+    },
+    {
+      "id": "minimax/minimax-m2.5",
+      "type": "language",
+      "released": 1770854400,
+      "context_window": 1000000,
+      "max_tokens": 8192,
+      "pricing": { "input": "0.0000003", "output": "0.0000012" },
+      "tags": ["reasoning", "tool-use", "structured-output", "open-weights"]
+    },
+    {
+      "id": "minimax/minimax-m2.7",
+      "type": "language",
+      "released": 1773792000,
+      "context_window": 204800,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.0000003", "output": "0.0000012" },
+      "tags": ["reasoning", "tool-use", "implicit-caching", "open-weights"]
+    },
+    {
+      "id": "minimax/minimax-m3",
+      "type": "language",
+      "released": 1780185600,
+      "context_window": 1000000,
+      "max_tokens": 1000000,
+      "pricing": { "input": "0.0000003", "output": "0.0000012" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "vision",
+        "implicit-caching",
+        "structured-output",
+        "open-weights",
+        "file-input"
+      ]
+    },
+    {
+      "id": "minimax/minimax-m3.1-flash",
+      "type": "language",
+      "released": 1792368000,
+      "context_window": 1000000,
+      "max_tokens": 524288,
+      "pricing": { "input": "0.00000015", "output": "0.0000006" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "minimax/minimax-m4",
+      "type": "language",
+      "released": 1796256000,
+      "context_window": 1000000,
+      "max_tokens": 262144,
+      "pricing": { "input": "0.0000008", "output": "0.0000031" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "mistral/codestral",
+      "type": "language",
+      "released": 1716940800,
+      "context_window": 128000,
+      "max_tokens": 4000,
+      "pricing": { "input": "0.0000003", "output": "0.0000009" },
+      "tags": ["tool-use", "structured-output"]
+    },
+    {
+      "id": "mistral/ministral-14b",
+      "type": "language",
+      "released": 1764633600,
+      "context_window": 262144,
+      "max_tokens": 256000,
+      "pricing": { "input": "0.0000002", "output": "0.0000002" },
+      "tags": [
+        "file-input",
+        "tool-use",
+        "vision",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "mistral/ministral-3b",
+      "type": "language",
+      "released": 1729036800,
+      "context_window": 131072,
+      "max_tokens": 4000,
+      "pricing": { "input": "0.0000001", "output": "0.0000001" },
+      "tags": ["tool-use", "vision", "open-weights"]
+    },
+    {
+      "id": "mistral/ministral-8b",
+      "type": "language",
+      "released": 1729036800,
+      "context_window": 262144,
+      "max_tokens": 4000,
+      "pricing": { "input": "0.00000015", "output": "0.00000015" },
+      "tags": ["tool-use", "vision", "structured-output", "open-weights"]
+    },
+    {
+      "id": "mistral/mistral-large-3",
+      "type": "language",
+      "released": 1764633600,
+      "context_window": 262144,
+      "max_tokens": 256000,
+      "pricing": { "input": "0.0000005", "output": "0.0000015" },
+      "tags": ["tool-use", "vision", "structured-output", "open-weights"]
+    },
+    {
+      "id": "mistral/mistral-large-4",
+      "type": "language",
+      "released": 1793232000,
+      "context_window": 1048576,
+      "max_tokens": 262144,
+      "pricing": { "input": "0.0000007", "output": "0.0000021" },
+      "tags": ["reasoning", "structured-output", "tool-use", "vision"]
+    },
+    {
+      "id": "mistral/mistral-medium-3.5",
+      "type": "language",
+      "released": 1777420800,
+      "context_window": 262144,
+      "max_tokens": 256000,
+      "pricing": { "input": "0.0000015", "output": "0.0000075" },
+      "tags": ["reasoning", "tool-use", "vision", "structured-output"]
+    },
+    {
+      "id": "mistral/mistral-nemo",
+      "type": "language",
+      "released": 1721260800,
+      "context_window": 131072,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.000000029", "output": "0.00000003" },
+      "tags": ["tool-use", "structured-output", "open-weights"]
+    },
+    {
+      "id": "mistral/mistral-small",
+      "type": "language",
+      "released": 1726531200,
+      "context_window": 262144,
+      "max_tokens": 4000,
+      "pricing": { "input": "0.00000015", "output": "0.0000006" },
+      "tags": ["tool-use", "vision", "structured-output", "open-weights"]
+    },
+    {
+      "id": "mixedbread/toast-1",
+      "type": "language",
+      "released": 1786579200,
+      "context_window": 131000,
+      "max_tokens": 4000,
+      "pricing": { "input": "0.0000003", "output": "0.00000072" },
+      "tags": ["implicit-caching", "tool-use", "structured-output"]
+    },
+    {
+      "id": "moonshotai/kimi-k2",
+      "type": "language",
+      "released": 1752192000,
+      "context_window": 131072,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.00000057", "output": "0.0000023" },
+      "tags": ["tool-use", "open-weights"]
+    },
+    {
+      "id": "moonshotai/kimi-k2.5",
+      "type": "language",
+      "released": 1769385600,
+      "context_window": 256000,
+      "max_tokens": 256000,
+      "pricing": { "input": "0.0000006", "output": "0.000003" },
+      "tags": [
+        "reasoning",
+        "vision",
+        "tool-use",
+        "structured-output",
+        "open-weights",
+        "implicit-caching"
+      ]
+    },
+    {
+      "id": "moonshotai/kimi-k2.6",
+      "type": "language",
+      "released": 1776643200,
+      "context_window": 262000,
+      "max_tokens": 262000,
+      "pricing": { "input": "0.00000095", "output": "0.000004" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "open-weights",
+        "video-input",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "moonshotai/kimi-k2.7-code",
+      "type": "language",
+      "released": 1781222400,
+      "context_window": 256000,
+      "max_tokens": 32768,
+      "pricing": { "input": "0.00000095", "output": "0.000004" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "video-input",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "moonshotai/kimi-k2.7-code-highspeed",
+      "type": "language",
+      "released": 1781481600,
+      "context_window": 262144,
+      "max_tokens": 32768,
+      "pricing": { "input": "0.0000019", "output": "0.000008" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "vision",
+        "file-input",
+        "implicit-caching",
+        "video-input",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "moonshotai/kimi-k3",
+      "type": "language",
+      "released": 1784160000,
+      "context_window": 1000000,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.000003", "output": "0.000015" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "structured-output",
+        "open-weights",
+        "explicit-caching",
+        "video-input"
+      ]
+    },
+    {
+      "id": "moonshotai/kimi-k3-fast",
+      "type": "language",
+      "released": 1785110400,
+      "context_window": 1000000,
+      "max_tokens": 1000000,
+      "pricing": { "input": "0.000006", "output": "0.0000225" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "moonshotai/kimi-k3.1-pro",
+      "type": "language",
+      "released": 1792713600,
+      "context_window": 1000000,
+      "max_tokens": 262144,
+      "pricing": { "input": "0.000002", "output": "0.00001" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "moonshotai/kimi-k3.1-pro-highspeed",
+      "type": "language",
+      "released": 1792713600,
+      "context_window": 1048576,
+      "max_tokens": 1048576,
+      "pricing": { "input": "0.000004", "output": "0.00002" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "open-weights",
+        "explicit-caching"
+      ]
+    },
+    {
+      "id": "morph/morph-v3-fast",
+      "type": "language",
+      "released": 1751846400,
+      "context_window": 81920,
+      "max_tokens": 16384,
+      "pricing": { "input": "0.0000008", "output": "0.0000012" },
+      "tags": ["structured-output"]
+    },
+    {
+      "id": "morph/morph-v3-large",
+      "type": "language",
+      "released": 1751846400,
+      "context_window": 81920,
+      "max_tokens": 16384,
+      "pricing": { "input": "0.0000009", "output": "0.0000019" },
+      "tags": ["structured-output"]
+    },
+    {
+      "id": "nvidia/nemotron-3-super-120b-a12b",
+      "type": "language",
+      "released": 1773187200,
+      "context_window": 256000,
+      "max_tokens": 32000,
+      "pricing": { "input": "0.00000015", "output": "0.00000065" },
+      "tags": ["reasoning", "tool-use", "structured-output", "open-weights"]
+    },
+    {
+      "id": "nvidia/nemotron-3-ultra-550b-a55b",
+      "type": "language",
+      "released": 1780531200,
+      "context_window": 1000000,
+      "max_tokens": 65000,
+      "pricing": { "input": "0.0000006", "output": "0.0000024" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "structured-output",
+        "open-weights",
+        "implicit-caching"
+      ]
+    },
+    {
+      "id": "nvidia/nemotron-3.5-lightning",
+      "type": "language",
+      "released": 1786406400,
+      "context_window": 262144,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.00000006", "output": "0.00000016" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "nvidia/nemotron-3.5-lightning-free",
+      "type": "language",
+      "released": 1791936000,
+      "context_window": 1000000,
+      "max_tokens": 65000,
+      "pricing": { "input": "0", "output": "0" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "structured-output",
+        "implicit-caching",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "nvidia/nemotron-3.5-super-vl",
+      "type": "language",
+      "released": 1792022400,
+      "context_window": 1048576,
+      "max_tokens": 1048576,
+      "pricing": { "input": "0.0000002", "output": "0.0000005" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "open-weights",
+        "video-input"
+      ]
+    },
+    {
+      "id": "nvidia/nemotron-nano-12b-v2-vl",
+      "type": "language",
+      "released": 1761609600,
+      "context_window": 131072,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.0000002", "output": "0.0000006" },
+      "tags": ["vision", "reasoning", "tool-use", "open-weights"]
+    },
+    {
+      "id": "nvidia/nemotron-nano-9b-v2",
+      "type": "language",
+      "released": 1755475200,
+      "context_window": 131072,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.00000006", "output": "0.00000023" },
+      "tags": ["reasoning", "tool-use", "open-weights"]
+    },
+    {
+      "id": "openai/gpt-4.1",
+      "type": "language",
+      "released": 1744588800,
+      "context_window": 1047576,
+      "max_tokens": 32768,
+      "pricing": { "input": "0.000002", "output": "0.000008" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-4.1-fast",
+      "type": "language",
+      "released": 1744588800,
+      "context_window": 1047576,
+      "max_tokens": 32768,
+      "pricing": { "input": "0.0000035", "output": "0.000014" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-4.1-batch",
+      "type": "language",
+      "released": 1744588800,
+      "context_window": 1047576,
+      "max_tokens": 32768,
+      "pricing": { "input": "0.000001", "output": "0.000004" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-4.1-mini",
+      "type": "language",
+      "released": 1747180800,
+      "context_window": 1047576,
+      "max_tokens": 32768,
+      "pricing": { "input": "0.0000004", "output": "0.0000016" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-4.1-mini-fast",
+      "type": "language",
+      "released": 1747180800,
+      "context_window": 1047576,
+      "max_tokens": 32768,
+      "pricing": { "input": "0.0000007", "output": "0.0000028" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-4.1-mini-batch",
+      "type": "language",
+      "released": 1747180800,
+      "context_window": 1047576,
+      "max_tokens": 32768,
+      "pricing": { "input": "0.0000002", "output": "0.0000008" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-4.1-nano",
+      "type": "language",
+      "released": 1744588800,
+      "context_window": 1047576,
+      "max_tokens": 32768,
+      "pricing": { "input": "0.0000001", "output": "0.0000004" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-4o",
+      "type": "language",
+      "released": 1715558400,
+      "context_window": 128000,
+      "max_tokens": 16384,
+      "pricing": { "input": "0.0000025", "output": "0.00001" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-4o-fast",
+      "type": "language",
+      "released": 1715558400,
+      "context_window": 128000,
+      "max_tokens": 16384,
+      "pricing": { "input": "0.00000425", "output": "0.000017" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-4o-batch",
+      "type": "language",
+      "released": 1715558400,
+      "context_window": 128000,
+      "max_tokens": 16384,
+      "pricing": { "input": "0.00000125", "output": "0.000005" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-4o-mini",
+      "type": "language",
+      "released": 1721260800,
+      "context_window": 128000,
+      "max_tokens": 16384,
+      "pricing": { "input": "0.00000015", "output": "0.0000006" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-4o-mini-fast",
+      "type": "language",
+      "released": 1721260800,
+      "context_window": 128000,
+      "max_tokens": 16384,
+      "pricing": { "input": "0.00000025", "output": "0.000001" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-4o-mini-batch",
+      "type": "language",
+      "released": 1721260800,
+      "context_window": 128000,
+      "max_tokens": 16384,
+      "pricing": { "input": "0.000000075", "output": "0.0000003" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5",
+      "type": "language",
+      "released": 1754524800,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000125", "output": "0.00001" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5-fast",
+      "type": "language",
+      "released": 1754524800,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000025", "output": "0.00002" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5-batch",
+      "type": "language",
+      "released": 1754524800,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000000625", "output": "0.000005" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5-codex",
+      "type": "language",
+      "released": 1757894400,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000125", "output": "0.00001" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5-mini",
+      "type": "language",
+      "released": 1754524800,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000025", "output": "0.000002" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5-mini-fast",
+      "type": "language",
+      "released": 1754524800,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000045", "output": "0.0000036" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5-mini-batch",
+      "type": "language",
+      "released": 1754524800,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000000125", "output": "0.000001" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5-nano",
+      "type": "language",
+      "released": 1754524800,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000005", "output": "0.0000004" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5-nano-batch",
+      "type": "language",
+      "released": 1754524800,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000000025", "output": "0.0000002" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5-pro",
+      "type": "language",
+      "released": 1759708800,
+      "context_window": 400000,
+      "max_tokens": 272000,
+      "pricing": { "input": "0.000015", "output": "0.00012" },
+      "tags": ["file-input", "reasoning", "tool-use", "vision", "web-search"]
+    },
+    {
+      "id": "openai/gpt-5-pro-batch",
+      "type": "language",
+      "released": 1759708800,
+      "context_window": 400000,
+      "max_tokens": 272000,
+      "pricing": { "input": "0.0000075", "output": "0.00006" },
+      "tags": ["file-input", "reasoning", "tool-use", "vision"]
+    },
+    {
+      "id": "openai/gpt-5.1-codex",
+      "type": "language",
+      "released": 1762905600,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000125", "output": "0.00001" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.1-codex-max",
+      "type": "language",
+      "released": 1763510400,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000125", "output": "0.00001" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.1-codex-mini",
+      "type": "language",
+      "released": 1762905600,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000025", "output": "0.000002" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.1-thinking",
+      "type": "language",
+      "released": 1762905600,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000125", "output": "0.00001" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.1-thinking-fast",
+      "type": "language",
+      "released": 1762905600,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000025", "output": "0.00002" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.2",
+      "type": "language",
+      "released": 1765411200,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000175", "output": "0.000014" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "websocket-realtime",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.2-fast",
+      "type": "language",
+      "released": 1765411200,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000035", "output": "0.000028" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "websocket-realtime",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.2-batch",
+      "type": "language",
+      "released": 1765411200,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000000875", "output": "0.000007" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.2-codex",
+      "type": "language",
+      "released": 1766016000,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000175", "output": "0.000014" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.2-pro",
+      "type": "language",
+      "released": 1765411200,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000021", "output": "0.000168" },
+      "tags": [
+        "tool-use",
+        "vision",
+        "reasoning",
+        "file-input",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.3-codex",
+      "type": "language",
+      "released": 1770249600,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000175", "output": "0.000014" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "websocket-realtime",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.3-codex-fast",
+      "type": "language",
+      "released": 1770249600,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000035", "output": "0.000028" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "websocket-realtime",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.4",
+      "type": "language",
+      "released": 1772668800,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000025", "output": "0.000015" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "websocket-realtime",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.4-fast",
+      "type": "language",
+      "released": 1772668800,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000005", "output": "0.00003" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "websocket-realtime",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.4-batch",
+      "type": "language",
+      "released": 1772668800,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000125", "output": "0.0000075" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.4-mini",
+      "type": "language",
+      "released": 1773705600,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000075", "output": "0.0000045" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "websocket-realtime",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.4-mini-fast",
+      "type": "language",
+      "released": 1773705600,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000015", "output": "0.000009" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "websocket-realtime",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.4-mini-batch",
+      "type": "language",
+      "released": 1773705600,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000000375", "output": "0.00000225" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.4-nano",
+      "type": "language",
+      "released": 1773705600,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000002", "output": "0.00000125" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "websocket-realtime"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.4-nano-batch",
+      "type": "language",
+      "released": 1773705600,
+      "context_window": 400000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000001", "output": "0.000000625" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.4-pro",
+      "type": "language",
+      "released": 1772668800,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00003", "output": "0.00018" },
+      "tags": [
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.5",
+      "type": "language",
+      "released": 1776988800,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000005", "output": "0.00003" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "websocket-realtime",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.5-fast",
+      "type": "language",
+      "released": 1776988800,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000125", "output": "0.000075" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output",
+        "websocket-realtime",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.5-batch",
+      "type": "language",
+      "released": 1776988800,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000025", "output": "0.000015" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.5-pro",
+      "type": "language",
+      "released": 1776988800,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00003", "output": "0.00018" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "file-input",
+        "web-search",
+        "vision",
+        "websocket-realtime",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.5-pro-batch",
+      "type": "language",
+      "released": 1776988800,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000015", "output": "0.00009" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "file-input",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.6-luna",
+      "type": "language",
+      "released": 1783555200,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000002", "output": "0.0000012" },
+      "tags": [
+        "reasoning",
+        "file-input",
+        "tool-use",
+        "vision",
+        "implicit-caching",
+        "web-search",
+        "explicit-caching",
+        "structured-output",
+        "websocket-realtime",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.6-luna-fast",
+      "type": "language",
+      "released": 1783555200,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000004", "output": "0.0000024" },
+      "tags": [
+        "reasoning",
+        "file-input",
+        "tool-use",
+        "vision",
+        "implicit-caching",
+        "web-search",
+        "explicit-caching",
+        "structured-output",
+        "websocket-realtime",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.6-luna-batch",
+      "type": "language",
+      "released": 1783555200,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000001", "output": "0.0000006" },
+      "tags": [
+        "reasoning",
+        "file-input",
+        "tool-use",
+        "vision",
+        "implicit-caching",
+        "explicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.6-sol",
+      "type": "language",
+      "released": 1783555200,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000004", "output": "0.00002" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "web-search",
+        "explicit-caching",
+        "structured-output",
+        "websocket-realtime",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.6-sol-fast",
+      "type": "language",
+      "released": 1783555200,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000008", "output": "0.00004" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "web-search",
+        "explicit-caching",
+        "structured-output",
+        "websocket-realtime",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.6-sol-batch",
+      "type": "language",
+      "released": 1783555200,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000002", "output": "0.00001" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "explicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.6-terra",
+      "type": "language",
+      "released": 1783555200,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000002", "output": "0.000012" },
+      "tags": [
+        "reasoning",
+        "web-search",
+        "file-input",
+        "tool-use",
+        "vision",
+        "implicit-caching",
+        "explicit-caching",
+        "structured-output",
+        "websocket-realtime",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.6-terra-fast",
+      "type": "language",
+      "released": 1783555200,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000004", "output": "0.000024" },
+      "tags": [
+        "reasoning",
+        "web-search",
+        "file-input",
+        "tool-use",
+        "vision",
+        "implicit-caching",
+        "explicit-caching",
+        "structured-output",
+        "websocket-realtime",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-5.6-terra-batch",
+      "type": "language",
+      "released": 1783555200,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000001", "output": "0.000006" },
+      "tags": [
+        "reasoning",
+        "file-input",
+        "tool-use",
+        "vision",
+        "implicit-caching",
+        "explicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-6-astra",
+      "type": "language",
+      "released": 1788480000,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00001", "output": "0.00005" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "websocket-realtime",
+        "explicit-caching",
+        "structured-output",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-6-astra-fast",
+      "type": "language",
+      "released": 1788480000,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00002", "output": "0.0001" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "websocket-realtime",
+        "explicit-caching",
+        "structured-output",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-6-astra-batch",
+      "type": "language",
+      "released": 1788480000,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000005", "output": "0.000025" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "explicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/gpt-6-luna",
+      "type": "language",
+      "released": 1790035200,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000001", "output": "0.0000005" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "web-search",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-6-luna-fast",
+      "type": "language",
+      "released": 1790035200,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000002", "output": "0.000001" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "web-search",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-6-luna-batch",
+      "type": "language",
+      "released": 1790035200,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000005", "output": "0.00000025" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision"
+      ]
+    },
+    {
+      "id": "openai/gpt-6-sol",
+      "type": "language",
+      "released": 1790035200,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000002", "output": "0.00001" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "web-search",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-6-sol-fast",
+      "type": "language",
+      "released": 1790035200,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000004", "output": "0.00002" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "web-search",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-6-sol-batch",
+      "type": "language",
+      "released": 1790035200,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000001", "output": "0.000005" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision"
+      ]
+    },
+    {
+      "id": "openai/gpt-6.1-sol",
+      "type": "language",
+      "released": 1790640000,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000002", "output": "0.00001" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "web-search",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-6.1-sol-fast",
+      "type": "language",
+      "released": 1790640000,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000004", "output": "0.00002" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "web-search",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-6.1-sol-batch",
+      "type": "language",
+      "released": 1790640000,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000001", "output": "0.000005" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision"
+      ]
+    },
+    {
+      "id": "openai/gpt-6.1-terra",
+      "type": "language",
+      "released": 1792972800,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000001", "output": "0.000005" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "web-search",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-6.1-terra-fast",
+      "type": "language",
+      "released": 1792972800,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000002", "output": "0.00001" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "web-search",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-6.2-astra",
+      "type": "language",
+      "released": 1794873600,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000008", "output": "0.00004" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "web-search",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-6.2-astra-fast",
+      "type": "language",
+      "released": 1794873600,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000016", "output": "0.00008" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "web-search",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-6.2-sol",
+      "type": "language",
+      "released": 1794873600,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000002", "output": "0.00001" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "web-search",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-6.2-sol-fast",
+      "type": "language",
+      "released": 1794873600,
+      "context_window": 1050000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.000004", "output": "0.00002" },
+      "tags": [
+        "explicit-caching",
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "web-search",
+        "fast"
+      ]
+    },
+    {
+      "id": "openai/gpt-oss-120b",
+      "type": "language",
+      "released": 1754352000,
+      "context_window": 131072,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.0000001", "output": "0.0000005" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "structured-output",
+        "open-weights",
+        "implicit-caching"
+      ]
+    },
+    {
+      "id": "openai/gpt-oss-20b",
+      "type": "language",
+      "released": 1754352000,
+      "context_window": 131072,
+      "max_tokens": 8192,
+      "pricing": { "input": "0.00000003", "output": "0.00000014" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "structured-output",
+        "open-weights",
+        "implicit-caching"
+      ]
+    },
+    {
+      "id": "openai/gpt-oss-safeguard-120b",
+      "type": "language",
+      "released": 1764633600,
+      "context_window": 128000,
+      "max_tokens": 16000,
+      "pricing": { "input": "0.00000015", "output": "0.0000006" },
+      "tags": ["reasoning", "tool-use", "structured-output", "open-weights"]
+    },
+    {
+      "id": "openai/gpt-oss-safeguard-20b",
+      "type": "language",
+      "released": 1761696000,
+      "context_window": 128000,
+      "max_tokens": 16000,
+      "pricing": { "input": "0.00000007", "output": "0.0000002" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "structured-output",
+        "open-weights",
+        "implicit-caching"
+      ]
+    },
+    {
+      "id": "openai/o1",
+      "type": "language",
+      "released": 1733356800,
+      "context_window": 200000,
+      "max_tokens": 100000,
+      "pricing": { "input": "0.000015", "output": "0.00006" },
+      "tags": [
+        "file-input",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "implicit-caching",
+        "structured-output",
+        "web-search"
+      ]
+    },
+    {
+      "id": "openai/o3",
+      "type": "language",
+      "released": 1744761600,
+      "context_window": 200000,
+      "max_tokens": 100000,
+      "pricing": { "input": "0.000002", "output": "0.000008" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "fast",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/o3-fast",
+      "type": "language",
+      "released": 1744761600,
+      "context_window": 200000,
+      "max_tokens": 100000,
+      "pricing": { "input": "0.0000035", "output": "0.000014" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "fast",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/o3-mini",
+      "type": "language",
+      "released": 1738281600,
+      "context_window": 200000,
+      "max_tokens": 100000,
+      "pricing": { "input": "0.0000011", "output": "0.0000044" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "structured-output",
+        "web-search"
+      ]
+    },
+    {
+      "id": "openai/o3-pro",
+      "type": "language",
+      "released": 1749513600,
+      "context_window": 200000,
+      "max_tokens": 100000,
+      "pricing": { "input": "0.00002", "output": "0.00008" },
+      "tags": [
+        "reasoning",
+        "vision",
+        "file-input",
+        "tool-use",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "openai/o4-mini",
+      "type": "language",
+      "released": 1744761600,
+      "context_window": 200000,
+      "max_tokens": 100000,
+      "pricing": { "input": "0.0000011", "output": "0.0000044" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "paperinstruments/ultramarine-1-flash",
+      "type": "language",
+      "released": 1794441600,
+      "context_window": 1048576,
+      "max_tokens": 131000,
+      "pricing": { "input": "0.00000015", "output": "0.0000005" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "particle/particle-1",
+      "type": "language",
+      "released": 1793145600,
+      "context_window": 1048576,
+      "max_tokens": 1048576,
+      "pricing": { "input": "0.000000125", "output": "0.0000005" },
+      "tags": ["implicit-caching", "reasoning", "tool-use", "vision"]
+    },
+    {
+      "id": "perplexity/sonar",
+      "type": "language",
+      "released": 1739923200,
+      "context_window": 127000,
+      "max_tokens": 8000,
+      "pricing": { "input": "0.00000025", "output": "0.0000025" },
+      "tags": ["vision", "web-search", "structured-output", "reasoning"]
+    },
+    {
+      "id": "quiverai/arrow-2",
+      "type": "language",
+      "released": 1789516800,
+      "context_window": 131072,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.000004", "output": "0.00002" },
+      "tags": [
+        "tool-use",
+        "reasoning",
+        "vision",
+        "image-generation",
+        "implicit-caching"
+      ]
+    },
+    {
+      "id": "quiverai/arrow-2-telos",
+      "type": "language",
+      "released": 1789516800,
+      "context_window": 131072,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.000006", "output": "0.00003" },
+      "tags": [
+        "tool-use",
+        "reasoning",
+        "vision",
+        "image-generation",
+        "implicit-caching"
+      ]
+    },
+    {
+      "id": "recursive/flint-v1.1",
+      "type": "language",
+      "released": 1796169600,
+      "context_window": 262144,
+      "max_tokens": 262144,
+      "pricing": { "input": "0", "output": "0" },
+      "tags": ["reasoning", "structured-output", "tool-use", "open-weights"]
+    },
+    {
+      "id": "reflection/beam",
+      "type": "language",
+      "released": 1792108800,
+      "context_window": 1048576,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.000000125", "output": "0.0000004" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "reflection/beam-contributor",
+      "type": "language",
+      "released": 1796083200,
+      "context_window": 1048576,
+      "max_tokens": 131072,
+      "pricing": { "input": "0", "output": "0" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "sakana/fugu-max",
+      "type": "language",
+      "released": 1788998400,
+      "context_window": 1000000,
+      "max_tokens": 1000000,
+      "pricing": { "input": "0.000002", "output": "0.000006" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "vision",
+        "implicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "sakana/fugu-ultra",
+      "type": "language",
+      "released": 1782000000,
+      "context_window": 1000000,
+      "max_tokens": 1000000,
+      "pricing": { "input": "0.000005", "output": "0.00003" },
+      "tags": ["vision", "tool-use", "reasoning", "structured-output"]
+    },
+    {
+      "id": "sakana/fugu-ultra-v2",
+      "type": "language",
+      "released": 1788998400,
+      "context_window": 1000000,
+      "max_tokens": 1000000,
+      "pricing": { "input": "0.000005", "output": "0.00003" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "vision",
+        "implicit-caching",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "sakana/namazu",
+      "type": "language",
+      "released": 1785715200,
+      "context_window": 256000,
+      "max_tokens": 256000,
+      "pricing": { "input": "0.0000019", "output": "0.000006" },
+      "tags": [
+        "vision",
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "web-search"
+      ]
+    },
+    {
+      "id": "scaledown/scaledown-extract-1",
+      "type": "language",
+      "released": 1792454400,
+      "context_window": 1000000,
+      "max_tokens": 1000000,
+      "pricing": { "input": "0.00000005", "output": "0" },
+      "tags": ["structured-output"]
+    },
+    {
+      "id": "scaledown/scaledown-summarize-1",
+      "type": "language",
+      "released": 1792454400,
+      "context_window": 1000000,
+      "max_tokens": 1000,
+      "pricing": { "input": "0.00000005", "output": "0" }
+    },
+    {
+      "id": "scaledown/toolcall",
+      "type": "language",
+      "released": 1796083200,
+      "context_window": 1000000,
+      "max_tokens": 0,
+      "pricing": { "input": "0", "output": "0" },
+      "tags": ["tool-use"]
+    },
+    {
+      "id": "stealth/glyph-cluster",
+      "type": "language",
+      "released": 1791331200,
+      "context_window": 256000,
+      "max_tokens": 256000,
+      "pricing": { "input": "0", "output": "0" },
+      "tags": ["reasoning", "tool-use", "implicit-caching"]
+    },
+    {
+      "id": "stealth/tinsel-alpha",
+      "type": "language",
+      "released": 1796342400,
+      "context_window": 1048576,
+      "max_tokens": 1048576,
+      "pricing": { "input": "0", "output": "0" },
+      "tags": [
+        "file-input",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision"
+      ]
+    },
+    {
+      "id": "stepfun/step-3.7-flash",
+      "type": "language",
+      "released": 1779926400,
+      "context_window": 256000,
+      "max_tokens": 256000,
+      "pricing": { "input": "0.0000002", "output": "0.00000115" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "stepfun/step-5",
+      "type": "language",
+      "released": 1795996800,
+      "context_window": 1000000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.000001", "output": "0.0000027" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "video-input",
+        "vision"
+      ]
+    },
+    {
+      "id": "stepfun/step-5-preview",
+      "type": "language",
+      "released": 1789862400,
+      "context_window": 1000000,
+      "max_tokens": 1000000,
+      "pricing": { "input": "0.000001", "output": "0.0000027" },
+      "tags": [
+        "implicit-caching",
+        "vision",
+        "structured-output",
+        "open-weights",
+        "reasoning",
+        "tool-use"
+      ]
+    },
+    {
+      "id": "subquadratic/subq-savant-1.4",
+      "type": "language",
+      "released": 1796169600,
+      "context_window": 4194304,
+      "max_tokens": 4194304,
+      "pricing": { "input": "0.0000001", "output": "0.0000005" },
+      "tags": [
+        "file-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision"
+      ]
+    },
+    {
+      "id": "tencent/hy-mt2-lite",
+      "type": "language",
+      "released": 1781222400,
+      "context_window": 8000,
+      "max_tokens": 4000,
+      "pricing": { "input": "0.000000044", "output": "0.000000177" },
+      "tags": ["open-weights"]
+    },
+    {
+      "id": "tencent/hy-mt2-plus",
+      "type": "language",
+      "released": 1781222400,
+      "context_window": 8000,
+      "max_tokens": 4000,
+      "pricing": { "input": "0.000000074", "output": "0.000000295" },
+      "tags": ["structured-output", "open-weights"]
+    },
+    {
+      "id": "tencent/hy-mt2-pro",
+      "type": "language",
+      "released": 1779321600,
+      "context_window": 8000,
+      "max_tokens": 4000,
+      "pricing": { "input": "0.000000074", "output": "0.000000295" },
+      "tags": ["structured-output", "open-weights"]
+    },
+    {
+      "id": "tencent/hy3",
+      "type": "language",
+      "released": 1783296000,
+      "context_window": 262144,
+      "max_tokens": 262144,
+      "pricing": { "input": "0.00000014", "output": "0.00000058" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "open-weights",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "tencent/hy4",
+      "type": "language",
+      "released": 1793664000,
+      "context_window": 1024000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.000000417", "output": "0.0000012505" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "tencent/hy4-flash",
+      "type": "language",
+      "released": 1794787200,
+      "context_window": 1024000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.00000007", "output": "0.000000281" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "tencent/hy4-preview",
+      "type": "language",
+      "released": 1787875200,
+      "context_window": 1024000,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.000000834", "output": "0.000002501" },
+      "tags": ["reasoning", "tool-use", "implicit-caching", "open-weights"]
+    },
+    {
+      "id": "thinkingmachines/inkling",
+      "type": "language",
+      "released": 1784073600,
+      "context_window": 256000,
+      "max_tokens": 256000,
+      "pricing": { "input": "0.000001", "output": "0.00000405" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "vision",
+        "file-input",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "thinkingmachines/inkling-2-mini",
+      "type": "language",
+      "released": 1795478400,
+      "context_window": 1048576,
+      "max_tokens": 1000000,
+      "pricing": { "input": "0.000000075", "output": "0.0000003" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "thinkingmachines/inkling-2-small",
+      "type": "language",
+      "released": 1794441600,
+      "context_window": 1048576,
+      "max_tokens": 262144,
+      "pricing": { "input": "0.0000003", "output": "0.000001" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "thinkingmachines/inkling-small",
+      "type": "language",
+      "released": 1785369600,
+      "context_window": 1000000,
+      "max_tokens": 1000000,
+      "pricing": { "input": "0.00000045", "output": "0.0000012" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "vision",
+        "file-input",
+        "implicit-caching",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "spacexai/grok-4.20-multi-agent",
+      "type": "language",
+      "released": 1773100800,
+      "context_window": 2000000,
+      "max_tokens": 2000000,
+      "pricing": { "input": "0.00000125", "output": "0.0000025" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "vision",
+        "file-input",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "spacexai/grok-4.20-multi-agent-batch",
+      "type": "language",
+      "released": 1773100800,
+      "context_window": 2000000,
+      "max_tokens": 2000000,
+      "pricing": { "input": "0.000001", "output": "0.000002" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "vision",
+        "file-input",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "spacexai/grok-4.20-multi-agent-beta",
+      "type": "language",
+      "released": 1773187200,
+      "context_window": 2000000,
+      "max_tokens": 2000000,
+      "pricing": { "input": "0.00000125", "output": "0.0000025" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "vision",
+        "file-input",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "spacexai/grok-4.20-non-reasoning",
+      "type": "language",
+      "released": 1773100800,
+      "context_window": 2000000,
+      "max_tokens": 2000000,
+      "pricing": { "input": "0.00000125", "output": "0.0000025" },
+      "tags": [
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "structured-output",
+        "web-search"
+      ]
+    },
+    {
+      "id": "spacexai/grok-4.20-non-reasoning-batch",
+      "type": "language",
+      "released": 1773100800,
+      "context_window": 2000000,
+      "max_tokens": 2000000,
+      "pricing": { "input": "0.000001", "output": "0.000002" },
+      "tags": [
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "spacexai/grok-4.20-non-reasoning-beta",
+      "type": "language",
+      "released": 1773187200,
+      "context_window": 2000000,
+      "max_tokens": 2000000,
+      "pricing": { "input": "0.00000125", "output": "0.0000025" },
+      "tags": [
+        "tool-use",
+        "implicit-caching",
+        "vision",
+        "file-input",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "spacexai/grok-4.20-reasoning",
+      "type": "language",
+      "released": 1773100800,
+      "context_window": 2000000,
+      "max_tokens": 2000000,
+      "pricing": { "input": "0.00000125", "output": "0.0000025" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "vision",
+        "file-input",
+        "structured-output",
+        "web-search"
+      ]
+    },
+    {
+      "id": "spacexai/grok-4.20-reasoning-batch",
+      "type": "language",
+      "released": 1773100800,
+      "context_window": 2000000,
+      "max_tokens": 2000000,
+      "pricing": { "input": "0.000001", "output": "0.000002" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "vision",
+        "file-input",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "spacexai/grok-4.20-reasoning-beta",
+      "type": "language",
+      "released": 1773187200,
+      "context_window": 2000000,
+      "max_tokens": 2000000,
+      "pricing": { "input": "0.00000125", "output": "0.0000025" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "vision",
+        "file-input",
+        "implicit-caching",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "spacexai/grok-4.3",
+      "type": "language",
+      "released": 1777507200,
+      "context_window": 1000000,
+      "max_tokens": 1000000,
+      "pricing": { "input": "0.00000125", "output": "0.0000025" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "structured-output",
+        "web-search"
+      ]
+    },
+    {
+      "id": "spacexai/grok-4.3-batch",
+      "type": "language",
+      "released": 1777507200,
+      "context_window": 1000000,
+      "max_tokens": 1000000,
+      "pricing": { "input": "0.000001", "output": "0.000002" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "spacexai/grok-4.5",
+      "type": "language",
+      "released": 1783468800,
+      "context_window": 500000,
+      "max_tokens": 500000,
+      "pricing": { "input": "0.000002", "output": "0.000006" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "file-input",
+        "vision",
+        "web-search",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "spacexai/grok-4.6",
+      "type": "language",
+      "released": 1786492800,
+      "context_window": 500000,
+      "max_tokens": 500000,
+      "pricing": { "input": "0.000002", "output": "0.000006" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "web-search"
+      ]
+    },
+    {
+      "id": "spacexai/grok-4.7",
+      "type": "language",
+      "released": 1789948800,
+      "context_window": 500000,
+      "max_tokens": 500000,
+      "pricing": { "input": "0.000002", "output": "0.000006" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "web-search"
+      ]
+    },
+    {
+      "id": "xiaomi/mimo-v2.6-flash",
+      "type": "language",
+      "released": 1789948800,
+      "context_window": 1048576,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.00000014", "output": "0.00000028" },
+      "tags": [
+        "audio-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "video-input",
+        "vision",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "xiaomi/mimo-v2.6-pro",
+      "type": "language",
+      "released": 1789948800,
+      "context_window": 1048576,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.000000435", "output": "0.00000087" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "open-weights",
+        "audio-input",
+        "video-input"
+      ]
+    },
+    {
+      "id": "xiaomi/mimo-v2.6-pro-ultraspeed",
+      "type": "language",
+      "released": 1789948800,
+      "context_window": 1048576,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.00000435", "output": "0.0000087" },
+      "tags": [
+        "audio-input",
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "video-input",
+        "vision",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "zai/glm-4.5",
+      "type": "language",
+      "released": 1753660800,
+      "context_window": 128000,
+      "max_tokens": 96000,
+      "pricing": { "input": "0.0000006", "output": "0.0000022" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "zai/glm-4.5-air",
+      "type": "language",
+      "released": 1753660800,
+      "context_window": 128000,
+      "max_tokens": 96000,
+      "pricing": { "input": "0.0000002", "output": "0.0000011" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "zai/glm-4.5v",
+      "type": "language",
+      "released": 1754870400,
+      "context_window": 66000,
+      "max_tokens": 16000,
+      "pricing": { "input": "0.0000006", "output": "0.0000018" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "vision",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "zai/glm-4.6",
+      "type": "language",
+      "released": 1759190400,
+      "context_window": 200000,
+      "max_tokens": 96000,
+      "pricing": { "input": "0.0000006", "output": "0.0000022" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "zai/glm-4.7",
+      "type": "language",
+      "released": 1766361600,
+      "context_window": 200000,
+      "max_tokens": 120000,
+      "pricing": { "input": "0.0000006", "output": "0.0000022" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "structured-output",
+        "open-weights",
+        "implicit-caching"
+      ]
+    },
+    {
+      "id": "zai/glm-4.7-flash",
+      "type": "language",
+      "released": 1768780800,
+      "context_window": 200000,
+      "max_tokens": 131000,
+      "pricing": { "input": "0.00000007", "output": "0.0000004" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "structured-output",
+        "open-weights",
+        "implicit-caching"
+      ]
+    },
+    {
+      "id": "zai/glm-4.7-flashx",
+      "type": "language",
+      "released": 1768780800,
+      "context_window": 200000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.00000006", "output": "0.0000004" },
+      "tags": ["reasoning", "tool-use", "implicit-caching", "open-weights"]
+    },
+    {
+      "id": "zai/glm-5",
+      "type": "language",
+      "released": 1770854400,
+      "context_window": 202800,
+      "max_tokens": 131100,
+      "pricing": { "input": "0.000001", "output": "0.0000032" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "structured-output",
+        "open-weights",
+        "implicit-caching"
+      ]
+    },
+    {
+      "id": "zai/glm-5-turbo",
+      "type": "language",
+      "released": 1773532800,
+      "context_window": 202800,
+      "max_tokens": 131100,
+      "pricing": { "input": "0.0000012", "output": "0.000004" },
+      "tags": ["reasoning", "tool-use", "implicit-caching"]
+    },
+    {
+      "id": "zai/glm-5.1",
+      "type": "language",
+      "released": 1775520000,
+      "context_window": 202800,
+      "max_tokens": 64000,
+      "pricing": { "input": "0.0000014", "output": "0.0000044" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "zai/glm-5.2",
+      "type": "language",
+      "released": 1781568000,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000014", "output": "0.0000044" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "zai/glm-5.2-fast",
+      "type": "language",
+      "released": 1782172800,
+      "context_window": 1000000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000028", "output": "0.0000088" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "zai/glm-5.3",
+      "type": "language",
+      "released": 1787011200,
+      "context_window": 1000000,
+      "max_tokens": 1000000,
+      "pricing": { "input": "0.0000014", "output": "0.0000044" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "tool-use",
+        "structured-output",
+        "open-weights",
+        "explicit-caching"
+      ]
+    },
+    {
+      "id": "zai/glm-5.3-fast",
+      "type": "language",
+      "released": 1788307200,
+      "context_window": 1048576,
+      "max_tokens": 262144,
+      "pricing": { "input": "0.0000021", "output": "0.0000066" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "open-weights",
+        "structured-output"
+      ]
+    },
+    {
+      "id": "zai/glm-5.3-flash",
+      "type": "language",
+      "released": 1787702400,
+      "context_window": 1000000,
+      "max_tokens": 131000,
+      "pricing": { "input": "0.00000015", "output": "0.0000005" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "vision",
+        "structured-output",
+        "open-weights",
+        "video-input"
+      ]
+    },
+    {
+      "id": "zai/glm-5.3-flashx",
+      "type": "language",
+      "released": 1789689600,
+      "context_window": 1000000,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.00000037", "output": "0.00000125" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "vision",
+        "structured-output",
+        "open-weights"
+      ]
+    },
+    {
+      "id": "zai/glm-5.3-flashx-legal",
+      "type": "language",
+      "released": 1793577600,
+      "context_window": 1000000,
+      "max_tokens": 131072,
+      "pricing": { "input": "0.00000037", "output": "0.00000125" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision"
+      ]
+    },
+    {
+      "id": "zai/glm-5.4",
+      "type": "language",
+      "released": 1796083200,
+      "context_window": 1048576,
+      "max_tokens": 262144,
+      "pricing": { "input": "0.0000014", "output": "0.0000044" },
+      "tags": [
+        "implicit-caching",
+        "reasoning",
+        "structured-output",
+        "tool-use",
+        "vision",
+        "explicit-caching"
+      ]
+    },
+    {
+      "id": "zai/glm-5v-turbo",
+      "type": "language",
+      "released": 1775001600,
+      "context_window": 200000,
+      "max_tokens": 128000,
+      "pricing": { "input": "0.0000012", "output": "0.000004" },
+      "tags": [
+        "reasoning",
+        "tool-use",
+        "implicit-caching",
+        "vision",
+        "file-input",
+        "structured-output"
+      ]
+    }
+  ]
+}
