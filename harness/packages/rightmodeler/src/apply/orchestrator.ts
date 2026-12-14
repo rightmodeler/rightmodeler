@@ -502,7 +502,7 @@ function evidenceBody(
       sameVendorJudge === undefined
         ? []
         : [
-            `${verdict.familyId}: ${sameVendorGrading(sameVendorJudge)}, allowed with \`--allow-same-vendor-judge\`. That judge is never one of the two models compared. Run \`rightmodeler docs model-routes\` for details.`,
+            `${verdict.familyId}: ${sameVendorGrading(sameVendorJudge)}. That judge is never one of the two models compared. Run \`rightmodeler docs model-routes\` for details.`,
           ],
     ),
     "",

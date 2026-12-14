@@ -21,6 +21,7 @@ import {
   factKey,
   failRun,
   FsStore,
+  isRecord,
   jsonValueSchema,
   mintAssessmentId,
   readLedger,
@@ -763,9 +764,12 @@ interface PipelineContext {
   requestHeaders?: Readonly<Record<string, string>>;
   catalogReference?: string;
   routes?: { readonly candidates: RouteKind; readonly judge: RouteKind };
-  // The vendor of the login the judge runs on, when the user allowed it to
-  // grade comparisons from that vendor (--allow-same-vendor-judge).
+  // The vendor of the judge when it may grade comparisons from that vendor:
+  // a judge on a login, or one named with --judge-model, unless
+  // --no-same-vendor-judge is given.
   sameVendorJudge?: string;
+  // --no-same-vendor-judge: the strict rule.
+  noSameVendorJudge?: boolean;
   // --judge-model as given; judgeChoice is that model, or the login's
   // default, once the judge route's list is read.
   judgeModel?: string;
@@ -789,7 +793,7 @@ export interface PipelineOptions {
   apiKeyEnv?: string;
   route?: RouteKind;
   judgeRoute?: RouteKind;
-  allowSameVendorJudge?: boolean;
+  noSameVendorJudge?: boolean;
   judgeModel?: string;
   maxCostUsd?: number;
   maxConcurrency?: number;
@@ -2374,11 +2378,17 @@ function createContext(options: PipelineOptions): PipelineContext {
             judge: options.judgeRoute ?? candidateRoute,
           },
         }),
-    ...(options.allowSameVendorJudge === true &&
-    options.judgeRoute !== undefined &&
-    isPlanRouteKind(options.judgeRoute)
-      ? { sameVendorJudge: planRouteVendors[options.judgeRoute] }
-      : {}),
+    ...(options.noSameVendorJudge === true
+      ? { noSameVendorJudge: true }
+      : candidateRoute !== undefined &&
+          isPlanRouteKind(options.judgeRoute ?? candidateRoute)
+        ? {
+            sameVendorJudge:
+              planRouteVendors[
+                (options.judgeRoute ?? candidateRoute) as PlanRouteKind
+              ],
+          }
+        : {}),
     ...(options.judgeModel === undefined
       ? {}
       : { judgeModel: options.judgeModel }),
@@ -2586,23 +2596,17 @@ function loadMatchers(path: string): readonly DeclarativeMatcher[] {
   return compilation.matchers;
 }
 
-// A run that allows a judge from the same vendor keeps its evidence apart: the
-// key is written only then, so every other run's ids stay as they were.
 function evaluatorPlan(context: PipelineContext): JsonValue {
-  const sameVendor: Record<string, JsonValue> =
-    context.sameVendorJudge === undefined ? {} : { allowSameVendorJudge: true };
   return context.evaluator === undefined
     ? {
         evaluatorKind: "judge",
         gateMetric: "replacement-quality",
-        ...sameVendor,
       }
     : {
         evaluatorKind: context.evaluator.provider,
         scorers: [...context.evaluator.scorers],
         gateMetric: context.evaluator.gateMetric,
         gateThreshold: context.evaluator.gateThreshold ?? null,
-        ...sameVendor,
       };
 }
 
@@ -2750,6 +2754,8 @@ async function inputDigest(
       extra.evaluatorIdentity = digest(await evaluatorRunIdentity(context));
     }
     extra.approvedRunSpecDigest = context.approvedRunSpecDigest ?? null;
+    // Written only when set, so every other run's digest stays as it was.
+    if (context.noSameVendorJudge === true) extra.noSameVendorJudge = true;
     if (context.existingRunId !== undefined) {
       extra.catalog = digest(
         jsonValue(
@@ -4414,64 +4420,94 @@ function dropJudgeVendorCandidates(
   judgeCatalog: readonly ModelCatalogEntry[],
 ): StepShortlist[] {
   const judgeKind = context.routes?.judge;
-  if (judgeKind === undefined || judgeKind === "api") return candidates;
-  const vendor = planRouteVendors[judgeKind];
-  // Under the opt-in, a candidate of the judge's vendor stays unless the login
-  // offers no model besides the two compared.
+  if (judgeKind === undefined) return candidates;
+  // By default a judge of the vendor grades its own vendor; under
+  // --no-same-vendor-judge a login judge's vendor is left out instead.
   const sameVendor = context.sameVendorJudge !== undefined;
+  const vendor =
+    context.sameVendorJudge ??
+    (isPlanRouteKind(judgeKind) ? planRouteVendors[judgeKind] : undefined);
+  if (vendor === undefined) return candidates;
   const named =
     context.judgeChoice?.named === true ? context.judgeChoice.id : undefined;
+  const judgeName = named ?? judgeKind;
   const comparison = judgeComparisons(context, plan, candidates, known);
-  // The opt-in is named as a way out only where it would keep a candidate.
+  const references = referenceFamiliesByStep(plan, candidates, known);
+  // Leaving out --no-same-vendor-judge is named as a way out only where it
+  // would keep a candidate.
   const wouldJudge = offeredSameVendor(context, plan, candidates, known);
   const offer =
     wouldJudge !== undefined &&
     candidates.some((assignment) =>
-      assignment.candidates.some(
-        (candidate) =>
-          candidate.family === vendor &&
-          hasJudge(judgeCatalog, wouldJudge(assignment.stepId, candidate)),
+      assignment.candidates.some((candidate) =>
+        hasJudge(judgeCatalog, wouldJudge(assignment.stepId, candidate)),
       ),
     );
+  // Under the strict rule a family recorded on the judge's vendor is left
+  // out by name, and the other families run.
+  const familyOf = (stepId: string) =>
+    plan.steps.find((step) => step.stepId === stepId)!.family;
+  const familiesLeftOut = sameVendor
+    ? []
+    : [
+        ...new Set(
+          candidates.flatMap(({ stepId, candidates: stepCandidates }) =>
+            stepCandidates.length > 0 && references.get(stepId) === vendor
+              ? [familyOf(stepId)]
+              : [],
+          ),
+        ),
+      ].sort(compareText);
   const leftOut = (stepId: string, candidate: ModelCatalogEntry) =>
-    candidate.family === vendor &&
-    (!sameVendor || !hasJudge(judgeCatalog, comparison(stepId, candidate)));
+    sameVendor
+      ? (candidate.family === vendor || references.get(stepId) === vendor) &&
+        !hasJudge(judgeCatalog, comparison(stepId, candidate))
+      : candidate.family === vendor && references.get(stepId) !== vendor;
+  const familyLeftOut = (stepId: string) =>
+    familiesLeftOut.includes(familyOf(stepId));
+  if (familiesLeftOut.length > 0) {
+    context.reporter.warning(
+      "judge_vendor_family_left_out",
+      `${familiesLeftOut.length === 1 ? "Family" : "Families"} ${familiesLeftOut.join(", ")} ${familiesLeftOut.length === 1 ? "is" : "are"} left out: ${familiesLeftOut.length === 1 ? "it is" : "they are"} recorded on ${vendor}, the vendor of the judge ${judgeName}, and --no-same-vendor-judge keeps that judge from grading its own vendor. The other families run. To include ${familiesLeftOut.length === 1 ? "it" : "them"}, leave out --no-same-vendor-judge.`,
+    );
+  }
+
   const dropped = [
     ...new Set(
       candidates.flatMap((assignment) =>
-        assignment.candidates.flatMap((candidate) =>
-          leftOut(assignment.stepId, candidate) ? [candidate.id] : [],
-        ),
+        familyLeftOut(assignment.stepId)
+          ? []
+          : assignment.candidates.flatMap((candidate) =>
+              leftOut(assignment.stepId, candidate) ? [candidate.id] : [],
+            ),
       ),
     ),
   ].sort(compareText);
-  if (dropped.length === 0) {
+  if (dropped.length === 0 && familiesLeftOut.length === 0) {
     return warnSameVendorJudge(context, plan, known, candidates);
   }
   const kept = candidates.map((assignment) => ({
     ...assignment,
-    candidates: assignment.candidates.filter(
-      (candidate) => !leftOut(assignment.stepId, candidate),
-    ),
+    candidates: familyLeftOut(assignment.stepId)
+      ? []
+      : assignment.candidates.filter(
+          (candidate) => !leftOut(assignment.stepId, candidate),
+        ),
   }));
-  const vendors = [
-    vendor,
-    ...referenceFamiliesByStep(plan, candidates, known).values(),
-  ];
-  context.reporter.warning(
-    "judge_vendor_candidates_dropped",
-    `Candidates ${dropped.slice(0, 5).join(", ")}${dropped.length > 5 ? ` and ${dropped.length - 5} more` : ""} were left out: the judge runs through ${judgeKind} (${vendor}), and ${sameVendor ? `a judge from the same vendor is never one of the two models compared, and ${named === undefined ? "the login offers no other model" : `the judge is ${named}, chosen with --judge-model`}` : "it must come from another vendor than the candidate"}. To keep them, ${lowerFirst(neutralJudgeRemedy(judgeKind, vendors, [], offer))}`,
-  );
+  if (dropped.length > 0)
+    context.reporter.warning(
+      "judge_vendor_candidates_dropped",
+      `Candidates ${dropped.slice(0, 5).join(", ")}${dropped.length > 5 ? ` and ${dropped.length - 5} more` : ""} were left out: the judge is ${judgeName} (${vendor}), and ${sameVendor ? `a judge from the same vendor is never one of the two models compared, and ${named === undefined ? "the login offers no other model" : `the judge is ${named}, chosen with --judge-model`}` : "--no-same-vendor-judge keeps it from grading its own vendor"}. To keep them, ${lowerFirst(neutralJudgeRemedy(judgeKind, [], offer))}`,
+    );
   if (kept.every((assignment) => assignment.candidates.length === 0)) {
     throw new ProtocolError({
       exitCode: 2,
       code: "no_neutral_judge",
       message: sameVendor
-        ? `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, and ${named === undefined ? "the login offers no model besides the candidate and the recorded model" : `the judge chosen with --judge-model, ${named}, is one of the two models compared`}, so no candidate can be judged.`
-        : `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, so no candidate can be judged neutrally.`,
+        ? `Every shortlisted candidate is from ${vendor}, the vendor of the judge ${judgeName}, or recorded on it, and ${named === undefined ? "the login offers no model besides the candidate and the recorded model" : `the judge chosen with --judge-model, ${named}, is one of the two models compared`}, so no candidate can be judged.`
+        : `No candidate is left to judge: every shortlisted candidate is from ${vendor}, the vendor of the judge ${judgeName}, or its family is recorded on it, and --no-same-vendor-judge keeps that judge from grading its own vendor.`,
       remedy: neutralJudgeRemedy(
         judgeKind,
-        vendors,
         [
           "replay the candidates through an api --route whose catalog lists other vendors",
         ],
@@ -4480,6 +4516,46 @@ function dropJudgeVendorCandidates(
     });
   }
   return warnSameVendorJudge(context, plan, known, kept);
+}
+
+// Under --no-same-vendor-judge, grades a judge from the same vendor gave in an
+// earlier run stay in the store but no verdict rests on them: their
+// candidates are left out of this run. One line names them.
+async function warnUnusedSameVendorGrades(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  candidates: readonly StepShortlist[],
+): Promise<void> {
+  if (context.noSameVendorJudge !== true) return;
+  const ledger = await readLedger(context.store, context.projectId);
+  const questions = new Set(plan.steps.map((step) => step.evidenceQuestionId));
+  const kept = new Set(
+    candidates.flatMap(({ stepId, candidates: stepCandidates }) =>
+      stepCandidates.map(({ id }) => `${stepId} ${id}`),
+    ),
+  );
+  const executions = new Map(
+    ledger.executions.map((execution) => [execution.executionId, execution]),
+  );
+  const unused = [
+    ...new Set(
+      ledger.assessments.flatMap(({ executionId, artifactRef }) => {
+        const execution = executions.get(executionId);
+        return execution !== undefined &&
+          questions.has(execution.evidenceQuestionId) &&
+          isRecord(artifactRef) &&
+          artifactRef.sameVendorJudge !== undefined &&
+          !kept.has(`${execution.stepId} ${execution.candidateId}`)
+          ? [execution.candidateId]
+          : [];
+      }),
+    ),
+  ].sort(compareText);
+  if (unused.length === 0) return;
+  context.reporter.warning(
+    "same_vendor_grades_unused",
+    `Grades from a judge from the same vendor exist in this store for ${unused.join(", ")}; --no-same-vendor-judge leaves them out, so no verdict rests on them. Leave out --no-same-vendor-judge to use them.`,
+  );
 }
 
 // Names what a judge from the same vendor will grade, in estimate and at run
@@ -4522,7 +4598,7 @@ function warnSameVendorJudge(
   ].join(" and ");
   context.reporter.warning(
     "same_vendor_judge",
-    `The judge runs through ${context.routes!.judge} (${vendor}) and, with --allow-same-vendor-judge, grades ${graded}. These grades come from a judge from the same vendor, never one of the two models compared; they are kept apart from other evidence and labelled in the report, and the judge's preference on candidates that cost more is not asked of it.`,
+    `The judge ${context.judgeChoice?.named === true ? context.judgeChoice.id : `runs through ${context.routes!.judge}`} (${vendor}) and grades ${graded}. These grades come from a judge from the same vendor, never one of the two models compared; they are labelled in the report, and the judge's preference on candidates that cost more is not asked of it. To leave them out instead, pass --no-same-vendor-judge.`,
   );
   return candidates;
 }
@@ -4536,8 +4612,7 @@ function offeredSameVendor(
   known: readonly ModelCatalogEntry[],
 ): JudgeComparison | undefined {
   const judge = context.routes?.judge;
-  return context.sameVendorJudge === undefined &&
-    context.approvedRunSpecDigest === undefined &&
+  return context.noSameVendorJudge === true &&
     judge !== undefined &&
     isPlanRouteKind(judge)
     ? judgeComparisons(
@@ -4789,7 +4864,6 @@ const judgeLogins = {
 // is not already on it.
 function neutralJudgeRemedy(
   judgeRoute: RouteKind | undefined,
-  vendors: readonly string[],
   others: readonly string[] = [],
   sameVendor = false,
 ): string {
@@ -4797,15 +4871,16 @@ function neutralJudgeRemedy(
     judgeRoute === undefined || judgeRoute === "api"
       ? "List or price a model from a third vendor (a multi-vendor gateway, --catalog-reference or --pricing-file)"
       : "Judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor",
+    // A judge the caller names, or one on a login, grades its own vendor too.
+    "name the judge with --judge-model <id>",
     ...(Object.keys(judgeLogins) as PlanRouteKind[])
-      .filter(
-        (kind) =>
-          kind !== judgeRoute && !vendors.includes(planRouteVendors[kind]),
-      )
+      .filter((kind) => kind !== judgeRoute)
       .map((kind) => judgeLogins[kind]),
     ...others,
     ...(sameVendor
-      ? ["allow a judge from the same vendor (--allow-same-vendor-judge)"]
+      ? [
+          "let the judge grade its own vendor (leave out --no-same-vendor-judge)",
+        ]
       : []),
     "grade with your own evaluator (--evaluator)",
   ];
@@ -4921,17 +4996,8 @@ function assertNeutralJudges(
           ? `No judge is available for ${family} (recorded on ${recordedByStepId.get(stepId)}): the candidates come from ${candidateFamily} and the recorded model from ${referenceFamily}, and the built-in judge must come from another vendor, but the catalog has no priced model from one.`
           : `No judge is available for ${sameVendor.candidateModel} against the recorded model ${sameVendor.referenceModel} in ${family}: a judge from the same vendor is never one of the two models compared, and the login offers no other priced model.`
       }${others.length === 0 ? "" : ` The same holds for ${others.join(", ")}.`}`,
-      // A login is offered only when its vendor records no family of this run.
       remedy: neutralJudgeRemedy(
         judgeRoute,
-        [
-          candidateFamily,
-          ...new Set(
-            [...recordedByStepId.keys()].map((id) =>
-              referenceFamilyByStepId.get(id)!,
-            ),
-          ),
-        ],
         [],
         wouldJudge !== undefined &&
           hasJudge(judgeCatalog, wouldJudge(stepId, candidate)),
@@ -5049,6 +5115,7 @@ async function executeReplay(
     selection.shortlists,
     judgeCatalog,
   );
+  await warnUnusedSameVendorGrades(context, plan, candidates);
   await reportShortlistAbstentions(context, plan, candidates);
   assertPricedCandidates(routes.candidates.label, candidates);
   reportCandidateSelection(
@@ -7260,6 +7327,9 @@ async function chooseJudgeModel(
       });
     }
     context.judgeChoice = { id: entry.id, named: true };
+    if (context.noSameVendorJudge !== true) {
+      context.sameVendorJudge = entry.family;
+    }
     return;
   }
   if (route.defaultModel === undefined || context.existingRunId !== undefined) {
@@ -7972,9 +8042,7 @@ function normalizePipelineError(
       remedy: neutralJudgeRemedy(
         context.routes?.judge,
         [],
-        [],
-        context.sameVendorJudge === undefined &&
-          context.approvedRunSpecDigest === undefined &&
+        context.noSameVendorJudge === true &&
           context.routes !== undefined &&
           isPlanRouteKind(context.routes.judge),
       ),
@@ -8495,20 +8563,28 @@ async function buildReport(
   const executionsById = new Map(
     ledger.executions.map((execution) => [execution.executionId, execution]),
   );
+  const replay = await loadReplayOutput(context);
+  // ... and of the candidates the run replayed: a candidate the run left out
+  // (under --no-same-vendor-judge) keeps its grades in the store, uncounted.
+  const replayedCandidates = new Set(
+    replay.candidates.flatMap(({ stepId, candidates }) =>
+      candidates.map(({ id }) => `${stepId} ${id}`),
+    ),
+  );
   const consistency = ledger.assessments.flatMap((assessment) => {
     const execution = executionsById.get(assessment.executionId);
     if (
       execution !== undefined &&
       (execution.selectionStage === "shortlist" ||
         execution.selectionStage === "holdout") &&
-      !evidenceQuestionIds.has(execution.evidenceQuestionId)
+      (!evidenceQuestionIds.has(execution.evidenceQuestionId) ||
+        !replayedCandidates.has(`${execution.stepId} ${execution.candidateId}`))
     ) {
       return [];
     }
     const metadata = judgeMetadata(assessment);
     return metadata === undefined ? [] : [metadata.orderConsistent];
   });
-  const replay = await loadReplayOutput(context);
   const replayedCorpus = await resolveCheckpointedPipelineCorpus(context);
   const aggregationFacts = await materializeAggregationFacts(
     context.release.gate,
@@ -8737,7 +8813,7 @@ function renderReport(report: ReportData): string {
       "",
       "## Grades from a judge from the same vendor",
       "",
-      "These verdicts rest on grades from a judge from the same vendor as the candidate or the recorded model, allowed with --allow-same-vendor-judge. That judge is never one of the two models compared, the grades are kept apart from evidence graded by a judge from another vendor, and the judge's preference on candidates that cost more is not asked of it.",
+      "These verdicts rest on grades from a judge from the same vendor as the candidate or the recorded model: a judge on a login, or one named with --judge-model, grades its own vendor unless --no-same-vendor-judge is given. That judge is never one of the two models compared, and the judge's preference on candidates that cost more is not asked of it.",
       "",
       "| Family | Candidate | Same vendor as |",
       "| --- | --- | --- |",

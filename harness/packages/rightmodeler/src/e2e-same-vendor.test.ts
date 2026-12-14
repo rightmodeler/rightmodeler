@@ -28,7 +28,7 @@ import {
 afterAll(removeTemporaryDirectories);
 
 // The built CLI with a judge on a faked login that may grade its own vendor
-// (--allow-same-vendor-judge). The candidates replay on the stub provider.
+// (the default on a login). The candidates replay on the stub provider.
 
 const fakeBin = fileURLToPath(
   new URL("../../../fixtures/plan-cli-stub/bin", import.meta.url),
@@ -104,7 +104,6 @@ describe("built CLI with a judge from the same vendor", () => {
           traces,
           "--judge",
           "claude-code",
-          "--allow-same-vendor-judge",
           "--base-url",
           `http://127.0.0.1:${stub.port}/v1`,
           "--api-key-env",
@@ -135,7 +134,6 @@ describe("built CLI with a judge from the same vendor", () => {
           traces,
           "--judge",
           "claude-code",
-          "--allow-same-vendor-judge",
           "--base-url",
           `http://127.0.0.1:${stub.port}/v1`,
           "--api-key-env",
@@ -244,44 +242,49 @@ describe("built CLI with a judge from the same vendor", () => {
     return { root, repo, stub, args };
   }
   const recordedWarning =
-    "The judge runs through codex-login (openai) and, with --allow-same-vendor-judge, grades candidates from openai (openai/large-1) and families recorded on openai (router). These grades come from a judge from the same vendor, never one of the two models compared; they are kept apart from other evidence and labelled in the report, and the judge's preference on candidates that cost more is not asked of it.";
+    "The judge runs through codex-login (openai) and grades candidates from openai (openai/large-1) and families recorded on openai (router). These grades come from a judge from the same vendor, never one of the two models compared; they are labelled in the report, and the judge's preference on candidates that cost more is not asked of it. To leave them out instead, pass --no-same-vendor-judge.";
 
-  it("estimate stops an app recorded on the judge's vendor naming the opt-in, and with it warns what the judge from the same vendor grades (S7 i)", async () => {
+  it("estimates an app recorded on the judge's vendor by default, warning what the judge from the same vendor grades, and leaves that family out by name under --no-same-vendor-judge (S7 i)", async () => {
     const { root, stub, args } = await recordedStore("same-vendor-estimate");
     try {
-      const stopped = await runCli(args("estimate"), {
-        env: await codexEnv(root, "recorded-off"),
+      const estimated = await runCli(args("estimate"), {
+        env: await codexEnv(root, "recorded-estimate"),
       });
-      expect(stopped.code, stopped.stderr).toBe(2);
-      expect(lastStderrEvent(stopped)).toMatchObject({
-        code: "no_neutral_judge",
-        remedy: expect.stringContaining(
-          "allow a judge from the same vendor (--allow-same-vendor-judge)",
-        ),
-      });
-
-      const estimated = await runCli(
-        args("estimate", ["--allow-same-vendor-judge"]),
-        { env: await codexEnv(root, "recorded-estimate") },
-      );
       expect(estimated.code, estimated.stderr).toBe(0);
       expect(warningMessages(estimated.stderr, "same_vendor_judge")).toEqual([
         recordedWarning,
       ]);
+
+      const strict = await runCli(
+        args("estimate", ["--no-same-vendor-judge"]),
+        { env: await codexEnv(root, "recorded-strict") },
+      );
+      expect(strict.code, strict.stderr).toBe(0);
+      expect(
+        warningMessages(strict.stderr, "judge_vendor_family_left_out"),
+      ).toEqual([
+        "Family router is left out: it is recorded on openai, the vendor of the judge codex-login, and --no-same-vendor-judge keeps that judge from grading its own vendor. The other families run. To include it, leave out --no-same-vendor-judge.",
+      ]);
+      expect(warningMessages(strict.stderr, "same_vendor_judge")).toEqual([]);
+      const families = (
+        JSON.parse(strict.stdout) as {
+          shortlist: Array<{ candidateIds: string[] }>;
+        }
+      ).shortlist.filter(({ candidateIds }) => candidateIds.length > 0);
+      expect(families.length).toBeGreaterThan(0);
     } finally {
       await stub.close();
     }
   });
 
-  it("init with the opt-in labels exactly the family the same vendor graded (S7 i, S6)", async () => {
+  it("init labels exactly the family the same vendor graded (S7 i, S6)", async () => {
     const { root, repo, stub, args } = await recordedStore(
       "same-vendor-recorded",
     );
     try {
-      const initialized = await runCli(
-        args("init", ["--allow-same-vendor-judge"]),
-        { env: await codexEnv(root, "recorded-on") },
-      );
+      const initialized = await runCli(args("init"), {
+        env: await codexEnv(root, "recorded-on"),
+      });
       expect([0, 1], initialized.stderr).toContain(initialized.code);
       expect(warningMessages(initialized.stderr, "same_vendor_judge")).toEqual([
         recordedWarning,
@@ -354,9 +357,8 @@ describe("built CLI with a judge from the same vendor", () => {
     }
   });
 
-  // S7 (ii): commands without judge options read the opt-in run's evidence
-  // and keep its label.
-  it("keeps the label in report, status, apply --dry-run and watch after an init with the opt-in, none of which takes the option (S7 ii)", async () => {
+  // S7 (ii): later commands read the stored grades and keep their label.
+  it("keeps the label in report, status, apply --dry-run and watch after an init with a login judge (S7 ii)", async () => {
     const { root, repo } = await fixtureCopy("same-vendor-commands");
     const traces = await narrowDemoFixtureForApply(root, repo);
     const stub = await startRenamedCatalogStub({
@@ -423,7 +425,6 @@ describe("built CLI with a judge from the same vendor", () => {
         apiKeyEnv,
         "--judge",
         "codex",
-        "--allow-same-vendor-judge",
         "--candidate",
         "openai/small-1",
         "--catalog-reference",
@@ -471,7 +472,7 @@ describe("built CLI with a judge from the same vendor", () => {
       expect(preview.status).toBe("dry_run");
       expect(preview.sameVendorJudgeFamilies).toEqual(["summarize"]);
       expect(preview.body).toContain(
-        "\nsummarize: graded by a judge from the same vendor as the candidate, allowed with `--allow-same-vendor-judge`. That judge is never one of the two models compared. Run `rightmodeler docs model-routes` for details.\n",
+        "\nsummarize: graded by a judge from the same vendor as the candidate. That judge is never one of the two models compared. Run `rightmodeler docs model-routes` for details.\n",
       );
 
       const applied = await plain(["apply", ...github_]);
@@ -506,17 +507,18 @@ describe("built CLI with a judge from the same vendor", () => {
     }
   });
 
-  // S7 (iii): the opt-in after a default run, and the reverse. Each run reads
-  // only its own evidence: the first switch asks everything again, and
-  // switching back asks nothing.
-  it("asks everything again when the opt-in is switched on or off the first time, and nothing when switching back (S7 iii)", async () => {
+  // S7 (iii): --no-same-vendor-judge after a default run, and back. The
+  // switch enters the replay digest, so each switch runs the replay stage
+  // again; nothing already replayed or graded is called again, and under the
+  // switch the same-vendor grades in the store are named and not used.
+  it("leaves stored same-vendor grades unused under --no-same-vendor-judge and asks nothing again when switching (S7 iii)", async () => {
     const { root, repo } = await fixtureCopy("same-vendor-switch");
     const traces = await narrowDemoFixtureForApply(root, repo);
     const stub = await startRenamedCatalogStub({
       "acme/small-1": "anthropic/small-1",
     });
     const env = planEnv(root, "switch");
-    const run = (optIn: boolean) =>
+    const run = (strict: boolean) =>
       runCli(
         [
           "init",
@@ -528,7 +530,7 @@ describe("built CLI with a judge from the same vendor", () => {
           apiKeyEnv,
           "--judge",
           "claude-code",
-          ...(optIn ? ["--allow-same-vendor-judge"] : []),
+          ...(strict ? ["--no-same-vendor-judge"] : []),
           "--candidate",
           "acme/lite-1",
           "--candidate",
@@ -549,30 +551,52 @@ describe("built CLI with a judge from the same vendor", () => {
           ({ method, path }) =>
             method === "POST" && path === "/v1/chat/completions",
         ).length;
-    const counts: Array<{ candidates: number; judge: number }> = [];
+    const runs: Array<{
+      candidates: number;
+      judge: number;
+      executed: string[];
+      unused: string[];
+      labelled: unknown[];
+    }> = [];
     try {
-      for (const optIn of [false, true, false, true]) {
+      for (const strict of [false, true, false, true]) {
         const before = {
           candidates: candidateCalls(),
           judge: (await claudeCalls(root, "switch").catch(() => ({ gate: 0 })))
             .gate,
         };
-        const result = await run(optIn);
+        const result = await run(strict);
         expect([0, 1], result.stderr).toContain(result.code);
-        counts.push({
+        const output = JSON.parse(result.stdout) as {
+          executedStages: string[];
+          familyOutcomes: Array<{ sameVendorJudge?: unknown }>;
+        };
+        runs.push({
           candidates: candidateCalls() - before.candidates,
           judge: (await claudeCalls(root, "switch")).gate - before.judge,
+          executed: output.executedStages,
+          unused: warningMessages(result.stderr, "same_vendor_grades_unused"),
+          labelled: output.familyOutcomes.flatMap(({ sameVendorJudge }) =>
+            sameVendorJudge === undefined ? [] : [sameVendorJudge],
+          ),
         });
       }
-      const [first, second, third, fourth] = counts;
+      const [first, strict, back, strictAgain] = runs;
       expect(first!.candidates).toBeGreaterThan(0);
       expect(first!.judge).toBeGreaterThan(0);
-      // The opt-in adds anthropic/small-1, which the default run left out,
-      // and asks acme/lite-1 again under its own evidence.
-      expect(second!.candidates).toBeGreaterThan(first!.candidates);
-      expect(second!.judge).toBeGreaterThan(first!.judge);
-      expect(third).toEqual({ candidates: 0, judge: 0 });
-      expect(fourth).toEqual({ candidates: 0, judge: 0 });
+      expect(first!.unused).toEqual([]);
+      for (const later of [strict, back, strictAgain]) {
+        expect(later!.executed).toContain("replay");
+        expect(later!.candidates).toBe(0);
+        expect(later!.judge).toBe(0);
+      }
+      for (const run of [strict, strictAgain]) {
+        expect(run!.unused).toEqual([
+          "Grades from a judge from the same vendor exist in this store for anthropic/small-1; --no-same-vendor-judge leaves them out, so no verdict rests on them. Leave out --no-same-vendor-judge to use them.",
+        ]);
+        expect(run!.labelled).toEqual([]);
+      }
+      expect(back!.unused).toEqual([]);
     } finally {
       await stub.close();
     }
@@ -639,7 +663,6 @@ describe("built CLI with a judge from the same vendor", () => {
           apiKeyEnv,
           "--judge",
           "codex",
-          "--allow-same-vendor-judge",
           "--candidate",
           "openai/small-1",
           "--catalog-reference",
@@ -704,7 +727,6 @@ describe("built CLI with a judge from the same vendor", () => {
           apiKeyEnv,
           "--judge",
           "codex",
-          "--allow-same-vendor-judge",
           "--candidate",
           "openai/gpt-5.6-sol",
           "--catalog-reference",
@@ -736,16 +758,16 @@ describe("built CLI with a judge from the same vendor", () => {
     }
   });
 
-  // The report describes the evidence of the run it reports. After a run with
-  // the option and a run without it on one store, the report counts the grades
-  // of the evidence it shows, not every grade in the store.
-  it("reports the judge disagreement and receipts of the evidence shown after the option was switched on and off", async () => {
+  // The report describes the evidence of the run it reports. After a run under
+  // --no-same-vendor-judge and a default run on one store, the report counts
+  // the grades of the evidence it shows, not every grade in the store.
+  it("reports the judge disagreement and receipts of the evidence shown when --no-same-vendor-judge is switched off and on", async () => {
     const { root, repo } = await fixtureCopy("same-vendor-disagreement");
     const traces = await narrowDemoFixtureForApply(root, repo);
     const stub = await startRenamedCatalogStub({
       "acme/small-1": "anthropic/small-1",
     });
-    const run = (optIn: boolean) =>
+    const run = (strict: boolean) =>
       runCli(
         [
           "init",
@@ -757,7 +779,7 @@ describe("built CLI with a judge from the same vendor", () => {
           apiKeyEnv,
           "--judge",
           "claude-code",
-          ...(optIn ? ["--allow-same-vendor-judge"] : []),
+          ...(strict ? ["--no-same-vendor-judge"] : []),
           "--candidate",
           "acme/lite-1",
           "--candidate",
@@ -788,17 +810,17 @@ describe("built CLI with a judge from the same vendor", () => {
       };
     };
     try {
-      const first = await run(false);
+      const first = await run(true);
       expect([0, 1], first.stderr).toContain(first.code);
       const before = await sections();
-      const on = await run(true);
+      const on = await run(false);
       expect([0, 1], on.stderr).toContain(on.code);
       const afterOn = await sections();
-      const off = await run(false);
+      const off = await run(true);
       expect([0, 1], off.stderr).toContain(off.code);
       expect(await sections()).toEqual(before);
-      // The run with the option counts its own grades: as many as the
-      // run without it, and more, since it also grades anthropic/small-1.
+      // The default run also grades anthropic/small-1, so it counts more
+      // grades than the run under the switch.
       const counted = (line: string) => Number(/\/(\d+) /u.exec(line)![1]);
       expect(counted(afterOn.disagreement)).toBeGreaterThan(
         counted(before.disagreement),

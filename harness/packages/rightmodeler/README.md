@@ -7,8 +7,10 @@ for model swaps: it reads the model calls your app already recorded, replays the
 steps on candidate models from your provider's live catalog (by default up to three cheaper
 ones released in the last 90 days; models you name with `--candidate` at any price, or newer
 models at any price with `--include-newer`; a candidate that costs more than the current
-model is report only), and has a judge from a different vendor, or your own evaluator, grade
-every answer against the output you accepted. Replay sends each recorded step on its own: the
+model is report only), and has a judge, or your own evaluator, grade every answer against the
+output you accepted. By default the judge comes from a different vendor; a judge on your login,
+or one you name, may share a vendor with a model it grades, is never one of the two compared,
+and those results are labelled. Replay sends each recorded step on its own: the
 conversation up to that step, with the tool definitions and the response schema the trace
 recorded. The candidate's next move (text, tool calls or a JSON object) is graded against the
 one you accepted, and no tool is run. Cases with non-text parts, and cases whose trace does not

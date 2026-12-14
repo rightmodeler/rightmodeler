@@ -221,16 +221,20 @@ one of these suffixes and no base model listed is ranked like any other. Never b
 evaluated family. The built-in judge is checked before replay calls any model, also when it
 stands in for an unreachable external evaluator: a candidate or recorded model whose bare id
 names no vendor stops the run with exit 2 `judge_family_unknown`, and no eligible third-vendor
-judge stops it with exit 2 `no_neutral_judge`. When the judge runs through a plan route
-(`claude-login` or `codex-login`), candidates from the judge's vendor are left out with a
-`judge_vendor_candidates_dropped` warning. With `--allow-same-vendor-judge` and the judge on a
-login, those candidates stay and a recorded model from the judge's vendor does not stop the
-run: the judge is ranked among the login's other models and is never the candidate's own model
+judge for a ranked API judge stops it with exit 2 `no_neutral_judge`, naming the family and
+the flags that let it run. A judge on a plan route (`claude-login` or `codex-login`), or one
+named with `--judge-model`, also grades candidates from its own vendor and families recorded on
+it: it is ranked among the route's other models and is never the candidate's own model
 nor the recorded model, under any spelling of their ids: a model of the same vendor counts as
 one of them when its name matches the way catalogs match names (ignoring case, a dated snapshot
 suffix, and dots for dashes). Its grades carry
 `sameVendorJudge` in the assessment's `artifactRef`, and the warning `same_vendor_judge` names
-what it grades. When the catalog publishes no prices, price at least
+what it grades. With `--no-same-vendor-judge`, candidates of the judge's vendor are left out
+with `judge_vendor_candidates_dropped`, families recorded on it with
+`judge_vendor_family_left_out`, and the other families run; the switch enters the replay
+stage's input digest only when set, and grades a same-vendor judge gave earlier stay stored but
+unused (`same_vendor_grades_unused`). Evidence ids never depend on the judge rule. When the
+catalog publishes no prices, price at least
 one third-family model with `--pricing-file` or `--catalog-reference`.
 
 Rank eligible judges by the sum of equal-weight percentile signals for release/creation recency,

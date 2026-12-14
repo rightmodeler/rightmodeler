@@ -222,7 +222,7 @@ function evidenceReply(verdicts: readonly ApplyVerdict[]): string {
           ? []
           : [
               "",
-              `This decision was ${sameVendorGrading(sameVendorJudge)}, allowed with \`--allow-same-vendor-judge\`. That judge is never one of the two models compared.`,
+              `This decision was ${sameVendorGrading(sameVendorJudge)}. That judge is never one of the two models compared.`,
             ]),
       ];
       return table.join("\n");

@@ -92,7 +92,8 @@ interface PipelineCommandOptions {
   route?: RouteKind;
   judgeRoute?: RouteKind;
   judge?: keyof typeof judgeSources;
-  allowSameVendorJudge?: boolean;
+  // false with --no-same-vendor-judge
+  sameVendorJudge?: boolean;
   judgeModel?: string;
   evaluator?: "braintrust" | "langfuse" | "langsmith" | "promptfoo";
   evaluatorBaseUrl?: string;
@@ -821,8 +822,8 @@ function addPipelineOptions(
         ).choices(Object.keys(judgeSources)),
       )
       .option(
-        "--allow-same-vendor-judge",
-        "let the judge on your Codex or Claude Code login also grade candidates and recorded models from its own vendor; it is never one of the two models compared, and its grades are kept apart from other evidence and labelled",
+        "--no-same-vendor-judge",
+        "keep a judge on your Codex or Claude Code login, or one named with --judge-model, from grading candidates and recorded models of its own vendor: those candidates and families are left out by name, and the other families run. Without it, such a judge grades them, is never one of the two models compared, and its results are labelled",
       )
       .option(
         "--judge-model <id>",
@@ -1127,16 +1128,6 @@ function pipelineOptions(
       "--base-url, --api-key-env and --header configure the api route, which neither --route nor --judge-route uses",
     );
   }
-  if (local.allowSameVendorJudge === true && !planJudge) {
-    throw invalidOption(
-      "--allow-same-vendor-judge applies only to a judge on a subscription login (--judge codex or --judge claude-code); a judge on the API route always comes from another vendor than the candidate and the recorded model",
-    );
-  }
-  if (local.allowSameVendorJudge === true && local.approvedRun !== undefined) {
-    throw invalidOption(
-      "--approved-run replays a merged swap, and an approval does not record a judge from the same vendor; remove --allow-same-vendor-judge",
-    );
-  }
   if (local.detach && (planCandidates || planJudge)) {
     throw invalidOption(
       "--detach runs only on the api route; plan routes run in the foreground",
@@ -1156,9 +1147,7 @@ function pipelineOptions(
     apiKeyEnv: local.apiKeyEnv,
     route: local.route,
     judgeRoute: local.judgeRoute,
-    ...(local.allowSameVendorJudge === true
-      ? { allowSameVendorJudge: true }
-      : {}),
+    ...(local.sameVendorJudge === false ? { noSameVendorJudge: true } : {}),
     ...(local.judgeModel === undefined ? {} : { judgeModel: local.judgeModel }),
     maxCostUsd,
     maxConcurrency,
@@ -1216,9 +1205,7 @@ async function guidedPipelineOptions(
   // A judge flag alone takes the candidates' side from the saved route below.
   let options = pipelineOptions(
     global,
-    readsSaved
-      ? { ...local, judgeRoute: undefined, allowSameVendorJudge: undefined }
-      : given,
+    readsSaved ? { ...local, judgeRoute: undefined } : given,
     reporter,
   );
   if (readsSaved) {
@@ -1269,10 +1256,7 @@ async function guidedPipelineOptions(
         );
       }
       options = pipelineOptions(global, chosen, reporter);
-    } else if (
-      local.judgeRoute !== undefined ||
-      local.allowSameVendorJudge === true
-    ) {
+    } else if (local.judgeRoute !== undefined) {
       // No candidates' route to put the judge on: the flag's own refusal.
       options = pipelineOptions(global, given, reporter);
     }
@@ -1607,11 +1591,7 @@ const PIPELINE_ARG_OPTIONS = [
   { flag: "--route", key: "route", kind: "value" },
   { flag: "--judge-route", key: "judgeRoute", kind: "value" },
   { flag: "--judge", key: "judge", kind: "value" },
-  {
-    flag: "--allow-same-vendor-judge",
-    key: "allowSameVendorJudge",
-    kind: "flag",
-  },
+  { flag: "--no-same-vendor-judge", key: "sameVendorJudge", kind: "off" },
   { flag: "--judge-model", key: "judgeModel", kind: "value" },
   { flag: "--max-cost-usd", key: "maxCostUsd", kind: "value" },
   { flag: "--max-concurrency", key: "maxConcurrency", kind: "value" },
@@ -1674,7 +1654,8 @@ const PIPELINE_ARG_OPTIONS = [
 ] as const satisfies readonly {
   flag: string;
   key: keyof PipelineCommandOptions;
-  kind: "value" | "path" | "reference" | "command" | "flag" | "repeated";
+  kind:
+    "value" | "path" | "reference" | "command" | "flag" | "off" | "repeated";
 }[];
 
 export function pipelineArgv(options: PipelineCommandOptions): string[] {
@@ -1683,6 +1664,10 @@ export function pipelineArgv(options: PipelineCommandOptions): string[] {
     const value = options[key];
     if (kind === "flag") {
       if (value === true) args.push(flag);
+      continue;
+    }
+    if (kind === "off") {
+      if (value === false) args.push(flag);
       continue;
     }
     if (kind === "repeated") {

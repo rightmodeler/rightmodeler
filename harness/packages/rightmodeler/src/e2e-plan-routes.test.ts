@@ -402,7 +402,7 @@ describe("built CLI through plan routes", () => {
     expect(await stubRecords(root, "plan-only")).toEqual([]);
   }, 180_000);
 
-  it("drops candidates from the judge route's vendor with a warning and judges the rest through claude-login", async () => {
+  it("drops candidates from the judge's vendor by name under --no-same-vendor-judge and judges the rest through claude-login", async () => {
     const { root, repo } = await fixtureCopy("plan-judge-vendor");
     const stub = await startRenamedCatalogStub({
       "acme/lite-1": "anthropic/claude-haiku-4.5",
@@ -424,7 +424,13 @@ describe("built CLI through plan routes", () => {
     ];
     try {
       const result = await runCli(
-        ["init", "--judge-route", "claude-login", ...apiArgs],
+        [
+          "init",
+          "--judge-route",
+          "claude-login",
+          "--no-same-vendor-judge",
+          ...apiArgs,
+        ],
         { env: planEnv(root, "judge-vendor") },
       );
 
@@ -432,7 +438,7 @@ describe("built CLI through plan routes", () => {
       expect(
         warningMessages(result.stderr, "judge_vendor_candidates_dropped"),
       ).toEqual([
-        "Candidates anthropic/claude-haiku-4.5 were left out: the judge runs through claude-login (anthropic), and it must come from another vendor than the candidate. To keep them, judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, judge through your Codex login (--judge codex), allow a judge from the same vendor (--allow-same-vendor-judge), or grade with your own evaluator (--evaluator).",
+        "Candidates anthropic/claude-haiku-4.5 were left out: the judge is claude-login (anthropic), and --no-same-vendor-judge keeps it from grading its own vendor. To keep them, judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, name the judge with --judge-model <id>, judge through your Codex login (--judge codex), let the judge grade its own vendor (leave out --no-same-vendor-judge), or grade with your own evaluator (--evaluator).",
       ]);
       const chats = chatModels(stub.upstream);
       expect(chats.length).toBeGreaterThan(0);
@@ -449,14 +455,20 @@ describe("built CLI through plan routes", () => {
         judge: ["claude-login"],
       });
       const estimated = await runCli(
-        ["estimate", "--judge-route", "claude-login", ...apiArgs],
+        [
+          "estimate",
+          "--judge-route",
+          "claude-login",
+          "--no-same-vendor-judge",
+          ...apiArgs,
+        ],
         { env: planEnv(root, "judge-vendor-estimate") },
       );
       expect(estimated.code, estimated.stderr).toBe(0);
       expect(
         warningMessages(estimated.stderr, "judge_vendor_candidates_dropped"),
       ).toEqual([
-        "Candidates anthropic/claude-haiku-4.5 were left out: the judge runs through claude-login (anthropic), and it must come from another vendor than the candidate. To keep them, judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, judge through your Codex login (--judge codex), allow a judge from the same vendor (--allow-same-vendor-judge), or grade with your own evaluator (--evaluator).",
+        "Candidates anthropic/claude-haiku-4.5 were left out: the judge is claude-login (anthropic), and --no-same-vendor-judge keeps it from grading its own vendor. To keep them, judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, name the judge with --judge-model <id>, judge through your Codex login (--judge codex), let the judge grade its own vendor (leave out --no-same-vendor-judge), or grade with your own evaluator (--evaluator).",
       ]);
       expect(
         modelCalls(await stubRecords(root, "judge-vendor-estimate")),
@@ -526,9 +538,12 @@ describe("built CLI through plan routes", () => {
         "unavailable",
       ]);
 
-      const switched = await runCli([...args, "--judge", "claude-code"], {
-        env: planEnv(root, "switch-login"),
-      });
+      const switched = await runCli(
+        [...args, "--judge", "claude-code", "--no-same-vendor-judge"],
+        {
+          env: planEnv(root, "switch-login"),
+        },
+      );
       expect([0, 1], switched.stderr).toContain(switched.code);
       expect(
         warningMessages(switched.stderr, "judge_vendor_candidates_dropped"),
@@ -575,7 +590,7 @@ describe("built CLI through plan routes", () => {
     }
   }, 180_000);
 
-  it("stops before any model call when every candidate shares the judge route's vendor", async () => {
+  it("stops before any model call under --no-same-vendor-judge when every candidate shares the judge's vendor, naming the flags that let it run", async () => {
     const { root, repo } = await fixtureCopy("plan-same-vendor");
     const result = await runCli(
       [
@@ -586,6 +601,7 @@ describe("built CLI through plan routes", () => {
         "claude-login",
         "--judge-route",
         "claude-login",
+        "--no-same-vendor-judge",
         ...priceListArgs(await writePlanPrices(root)),
         "--policy",
         await writePolicy(root, 1),
@@ -601,9 +617,9 @@ describe("built CLI through plan routes", () => {
     expect(lastStderrEvent(result)).toEqual({
       code: "no_neutral_judge",
       message:
-        "Every shortlisted candidate is from anthropic, the vendor of the judge route claude-login, so no candidate can be judged neutrally.",
+        "No candidate is left to judge: every shortlisted candidate is from anthropic, the vendor of the judge claude-login, or its family is recorded on it, and --no-same-vendor-judge keeps that judge from grading its own vendor.",
       remedy:
-        "Judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, judge through your Codex login (--judge codex), replay the candidates through an api --route whose catalog lists other vendors, allow a judge from the same vendor (--allow-same-vendor-judge), or grade with your own evaluator (--evaluator).",
+        "Judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, name the judge with --judge-model <id>, judge through your Codex login (--judge codex), replay the candidates through an api --route whose catalog lists other vendors, let the judge grade its own vendor (leave out --no-same-vendor-judge), or grade with your own evaluator (--evaluator).",
     });
     expect(modelCalls(await stubRecords(root, "same-vendor"))).toEqual([]);
   }, 180_000);
@@ -1164,16 +1180,19 @@ describe("built CLI through plan routes", () => {
     return { root, repo, prices, args };
   }
 
-  // Measured for 0.8.0: one family recorded on the judge's vendor stops the
-  // whole run, before any call, in estimate and in init.
-  it("stops a store with one family recorded on openai and one on anthropic at no_neutral_judge under --judge codex, before any call", async () => {
-    const { root, repo } = await lookupTableFixtureCopy("codex-mixed-store");
+  // A store with one family recorded on openai and one on `enricher`'s vendor.
+  async function mixedStore(
+    label: string,
+    renames: Record<string, string>,
+    enricher = "anthropic/max-1",
+  ) {
+    const { root, repo } = await lookupTableFixtureCopy(label);
     const modelsPath = join(repo, "src", "lib", "models.ts");
     await writeFile(
       modelsPath,
       (await readFile(modelsPath, "utf8"))
         .replace('router: "acme/large-1"', 'router: "openai/large-1"')
-        .replace('enricher: "acme/large-1"', 'enricher: "anthropic/max-1"'),
+        .replace('enricher: "acme/large-1"', `enricher: "${enricher}"`),
     );
     await execFileAsync("git", ["-C", repo, "commit", "-qam", "Mixed vendors"]);
     const dir = await lookupTableCases(root, ["router", "enrich-summary"]);
@@ -1185,182 +1204,113 @@ describe("built CLI through plan routes", () => {
         .map((line) =>
           line.startsWith('{"name":"router"')
             ? line.replace('"model":"acme/large-1"', '"model":"openai/large-1"')
-            : line.replace(
-                '"model":"acme/large-1"',
-                '"model":"anthropic/max-1"',
-              ),
+            : line.replace('"model":"acme/large-1"', `"model":"${enricher}"`),
         )
         .join("\n"),
     );
     const stub = await startRenamedCatalogStub({
       "acme/large-1": "openai/large-1",
-      "acme/max-1": "anthropic/max-1",
+      "acme/max-1": enricher,
+      ...renames,
     });
+    const args = (command: string, extra: readonly string[]) => [
+      command,
+      "--traces",
+      dir,
+      "--base-url",
+      `http://127.0.0.1:${stub.port}/v1`,
+      "--api-key-env",
+      apiKeyEnv,
+      ...extra,
+      "--output",
+      "json",
+      "--repo",
+      repo,
+    ];
+    return { root, repo, stub, args };
+  }
+
+  // Under --judge codex a family recorded on openai no longer stops the run:
+  // the Codex judge grades it, labelled; under --no-same-vendor-judge it is
+  // left out by name and the other family runs.
+  it("judges a family recorded on the judge's vendor by default under --judge codex, and leaves it out by name under --no-same-vendor-judge", async () => {
+    const { root, stub, args } = await mixedStore("codex-mixed-store", {});
+    const prices = priceListArgs(await writePlanPrices(root));
     try {
-      for (const command of ["estimate", "init"]) {
-        const result = await runCli(
-          [
-            command,
-            "--traces",
-            dir,
-            "--base-url",
-            `http://127.0.0.1:${stub.port}/v1`,
-            "--api-key-env",
-            apiKeyEnv,
+      const result = await runCli(
+        args("init", ["--judge", "codex", ...prices]),
+        {
+          env: await codexEnv(root, "mixed-default"),
+        },
+      );
+      expect([0, 1], result.stderr).toContain(result.code);
+      const families = (
+        JSON.parse(result.stdout) as {
+          familyOutcomes: Array<{
+            familyId: string;
+            sameVendorJudge?: unknown;
+          }>;
+        }
+      ).familyOutcomes;
+      expect(
+        families.find(({ familyId }) => familyId === "router")?.sameVendorJudge,
+      ).toEqual(["recorded"]);
+      expect(warningMessages(result.stderr, "same_vendor_judge")).toHaveLength(
+        1,
+      );
+
+      const strict = await mixedStore("codex-mixed-store-strict", {});
+      const strictPrices = priceListArgs(await writePlanPrices(strict.root));
+      try {
+        const left = await runCli(
+          strict.args("estimate", [
             "--judge",
             "codex",
-            ...priceListArgs(await writePlanPrices(root)),
-            "--output",
-            "json",
-            "--repo",
-            repo,
-          ],
-          { env: await codexEnv(root, `mixed-${command}`) },
+            "--no-same-vendor-judge",
+            ...strictPrices,
+          ]),
+          { env: await codexEnv(strict.root, "mixed-strict") },
         );
-        expect(result.code, result.stderr).toBe(2);
+        expect(left.code, left.stderr).toBe(0);
         expect(
-          warningMessages(result.stderr, "judge_vendor_candidates_dropped"),
+          warningMessages(left.stderr, "judge_vendor_family_left_out"),
         ).toEqual([
-          "Candidates openai/large-1 were left out: the judge runs through codex-login (openai), and it must come from another vendor than the candidate. To keep them, judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, allow a judge from the same vendor (--allow-same-vendor-judge), or grade with your own evaluator (--evaluator).",
+          "Family router is left out: it is recorded on openai, the vendor of the judge codex-login, and --no-same-vendor-judge keeps that judge from grading its own vendor. The other families run. To include it, leave out --no-same-vendor-judge.",
         ]);
-        // The family at fault is named, and the Claude Code login is not
-        // offered: enricher is recorded on anthropic, so it would stop too.
-        expect(lastStderrEvent(result)).toEqual({
-          code: "no_neutral_judge",
-          message:
-            "No judge is available for router (recorded on openai/large-1): the candidates come from acme and the recorded model from openai, and the built-in judge must come from another vendor, but the catalog has no priced model from one.",
-          remedy:
-            "Judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, allow a judge from the same vendor (--allow-same-vendor-judge), or grade with your own evaluator (--evaluator).",
-        });
-        expect(chatModels(stub.upstream)).toEqual([]);
-        expect(await codexExecs(root, `mixed-${command}`)).toEqual([]);
+        expect(await codexExecs(strict.root, "mixed-strict")).toEqual([]);
+      } finally {
+        await strict.stub.close();
       }
     } finally {
       await stub.close();
     }
   }, 180_000);
 
-  it("names the family at fault under --judge claude-code and never offers the Codex login, which would stop the run too", async () => {
-    const { root, repo } = await lookupTableFixtureCopy("claude-mixed-store");
-    const modelsPath = join(repo, "src", "lib", "models.ts");
-    await writeFile(
-      modelsPath,
-      (await readFile(modelsPath, "utf8"))
-        .replace('router: "acme/large-1"', 'router: "openai/large-1"')
-        .replace('enricher: "acme/large-1"', 'enricher: "anthropic/max-1"'),
+  // An API judge chosen by the ranking must still come from another vendor:
+  // with every listed judge on openai, a family recorded on openai has none,
+  // and the stop names every family at fault and flags the agent can pass.
+  it("stops an API ranking with no judge from another vendor, naming the family and the flags that let it run", async () => {
+    // Both families recorded on openai, and every listed judge on openai.
+    const { root, stub, args } = await mixedStore(
+      "api-no-neutral",
+      {
+        "zeta/judge-1": "openai/judge-1",
+        "yotta/judge-2": "openai/judge-2",
+      },
+      "openai/max-1",
     );
-    await execFileAsync("git", ["-C", repo, "commit", "-qam", "Mixed vendors"]);
-    const dir = await lookupTableCases(root, ["router", "enrich-summary"]);
-    const casesPath = join(dir, "lookup-table-app.jsonl");
-    await writeFile(
-      casesPath,
-      (await readFile(casesPath, "utf8"))
-        .split("\n")
-        .map((line) =>
-          line.startsWith('{"name":"router"')
-            ? line.replace('"model":"acme/large-1"', '"model":"openai/large-1"')
-            : line.replace(
-                '"model":"acme/large-1"',
-                '"model":"anthropic/max-1"',
-              ),
-        )
-        .join("\n"),
-    );
-    const stub = await startRenamedCatalogStub({
-      "acme/large-1": "openai/large-1",
-      "acme/max-1": "anthropic/max-1",
-    });
     try {
-      const result = await runCli(
-        [
-          "estimate",
-          "--traces",
-          dir,
-          "--base-url",
-          `http://127.0.0.1:${stub.port}/v1`,
-          "--api-key-env",
-          apiKeyEnv,
-          "--judge",
-          "claude-code",
-          ...priceListArgs(await writePlanPrices(root)),
-          "--output",
-          "json",
-          "--repo",
-          repo,
-        ],
-        { env: planEnv(root, "claude-mixed") },
-      );
+      const result = await runCli(args("estimate", []), {
+        env: planEnv(root, "api-no-neutral"),
+      });
       expect(result.code, result.stderr).toBe(2);
       expect(lastStderrEvent(result)).toEqual({
         code: "no_neutral_judge",
-        message:
-          "No judge is available for enrich-summary (recorded on anthropic/max-1): the candidates come from acme and the recorded model from anthropic, and the built-in judge must come from another vendor, but the catalog has no priced model from one.",
-        remedy:
-          "Judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, allow a judge from the same vendor (--allow-same-vendor-judge), or grade with your own evaluator (--evaluator).",
-      });
-      expect(chatModels(stub.upstream)).toEqual([]);
-    } finally {
-      await stub.close();
-    }
-  }, 180_000);
-
-  it("names every family at fault under --judge codex and still offers the Claude Code login when no family is recorded on anthropic", async () => {
-    const { root, repo } = await lookupTableFixtureCopy("codex-openai-store");
-    const modelsPath = join(repo, "src", "lib", "models.ts");
-    await writeFile(
-      modelsPath,
-      (await readFile(modelsPath, "utf8"))
-        .replace('router: "acme/large-1"', 'router: "openai/large-1"')
-        .replace('enricher: "acme/large-1"', 'enricher: "openai/large-1"'),
-    );
-    await execFileAsync("git", ["-C", repo, "commit", "-qam", "Mixed vendors"]);
-    const dir = await lookupTableCases(root, ["router", "enrich-summary"]);
-    const casesPath = join(dir, "lookup-table-app.jsonl");
-    await writeFile(
-      casesPath,
-      (await readFile(casesPath, "utf8"))
-        .split("\n")
-        .map((line) =>
-          line.startsWith('{"name":"router"')
-            ? line.replace('"model":"acme/large-1"', '"model":"openai/large-1"')
-            : line.replace(
-                '"model":"acme/large-1"',
-                '"model":"openai/large-1"',
-              ),
-        )
-        .join("\n"),
-    );
-    const stub = await startRenamedCatalogStub({
-      "acme/large-1": "openai/large-1",
-    });
-    try {
-      const result = await runCli(
-        [
-          "estimate",
-          "--traces",
-          dir,
-          "--base-url",
-          `http://127.0.0.1:${stub.port}/v1`,
-          "--api-key-env",
-          apiKeyEnv,
-          "--judge",
-          "codex",
-          ...priceListArgs(await writePlanPrices(root)),
-          "--output",
-          "json",
-          "--repo",
-          repo,
-        ],
-        { env: await codexEnv(root, "codex-openai") },
-      );
-      expect(result.code, result.stderr).toBe(2);
-      expect(lastStderrEvent(result)).toMatchObject({
-        code: "no_neutral_judge",
-        message:
-          "No judge is available for enrich-summary (recorded on openai/large-1): the candidates come from acme and the recorded model from openai, and the built-in judge must come from another vendor, but the catalog has no priced model from one. The same holds for router.",
-        remedy: expect.stringContaining(
-          "judge through your Claude Code login (--judge claude-code)",
+        message: expect.stringMatching(
+          /^No judge is available for (router|enrich-summary) \(recorded on openai\/(large|max)-1\): the candidates come from acme and the recorded model from openai, and the built-in judge must come from another vendor, but the catalog has no priced model from one\. The same holds for (router|enrich-summary)\.$/u,
         ),
+        remedy:
+          "List or price a model from a third vendor (a multi-vendor gateway, --catalog-reference or --pricing-file), name the judge with --judge-model <id>, judge through your Codex login (--judge codex), judge through your Claude Code login (--judge claude-code), or grade with your own evaluator (--evaluator).",
       });
       expect(chatModels(stub.upstream)).toEqual([]);
     } finally {
@@ -1368,7 +1318,7 @@ describe("built CLI through plan routes", () => {
     }
   }, 180_000);
 
-  it("exits 2 before any codex call when both roles are codex-login", async () => {
+  it("runs with both roles on codex-login and no extra flag, labelling the grades, and leaves every candidate out by name under --no-same-vendor-judge", async () => {
     const run = await codexRouteRun(
       "codex-same-vendor",
       "codex-login",
@@ -1379,15 +1329,36 @@ describe("built CLI through plan routes", () => {
       env: await codexEnv(run.root, "codex-same-vendor"),
     });
 
-    expect(result.code, result.stderr).toBe(2);
-    expect(lastStderrEvent(result)).toEqual({
+    expect([0, 1], result.stderr).toContain(result.code);
+    expect(warningMessages(result.stderr, "same_vendor_judge")).toHaveLength(1);
+    const ledger = await readLedger(
+      new FsStore(join(run.repo, ".rightmodeler")),
+      "project",
+    );
+    expect(ledger.assessments.length).toBeGreaterThan(0);
+    for (const { artifactRef } of ledger.assessments) {
+      expect(artifactRef).toMatchObject({ sameVendorJudge: ["candidate"] });
+    }
+
+    const strictRun = await codexRouteRun(
+      "codex-same-vendor-strict",
+      "codex-login",
+      "codex-login",
+    );
+    const strict = await runCli(
+      strictRun.args("init", ["--no-same-vendor-judge"]),
+      { env: await codexEnv(strictRun.root, "codex-same-vendor-strict") },
+    );
+    expect(strict.code, strict.stderr).toBe(2);
+    expect(lastStderrEvent(strict)).toMatchObject({
       code: "no_neutral_judge",
-      message:
-        "Every shortlisted candidate is from openai, the vendor of the judge route codex-login, so no candidate can be judged neutrally.",
-      remedy:
-        "Judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor, judge through your Claude Code login (--judge claude-code), replay the candidates through an api --route whose catalog lists other vendors, allow a judge from the same vendor (--allow-same-vendor-judge), or grade with your own evaluator (--evaluator).",
+      remedy: expect.stringContaining(
+        "let the judge grade its own vendor (leave out --no-same-vendor-judge)",
+      ),
     });
-    expect(await codexExecs(run.root, "codex-same-vendor")).toEqual([]);
+    expect(
+      await codexExecs(strictRun.root, "codex-same-vendor-strict"),
+    ).toEqual([]);
   }, 180_000);
 
   it("replays candidates through codex-login and judges through claude-login", async () => {
@@ -2326,6 +2297,7 @@ describe("built CLI through plan routes", () => {
       judgeModel: string,
       command: string,
       renames: Readonly<Record<string, string>> = {},
+      extra: readonly string[] = [],
     ) {
       const { root, repo } = await fixtureCopy(label);
       const stub = await startRenamedCatalogStub(renames);
@@ -2343,6 +2315,7 @@ describe("built CLI through plan routes", () => {
             await writePolicy(root, 1),
             "--judge-model",
             judgeModel,
+            ...extra,
             "--output",
             "json",
             "--repo",
@@ -2402,11 +2375,23 @@ describe("built CLI through plan routes", () => {
       expect(chats).toEqual([]);
     }, 180_000);
 
-    it("stops at no_neutral_judge when the named model comes from the candidate's vendor, naming the model and the rule", async () => {
+    it("lets a named judge grade its own vendor, labelled, and stops under --no-same-vendor-judge naming the model and the rule", async () => {
+      const graded = await apiRun(
+        "api-same-vendor-named",
+        "acme/max-1",
+        "estimate",
+      );
+      expect(graded.result.code, graded.result.stderr).toBe(0);
+      expect(
+        warningMessages(graded.result.stderr, "same_vendor_judge"),
+      ).toHaveLength(1);
+
       const { result, chats } = await apiRun(
         "api-excluded-judge",
         "acme/max-1",
         "estimate",
+        {},
+        ["--no-same-vendor-judge"],
       );
 
       expect(result.code).toBe(2);

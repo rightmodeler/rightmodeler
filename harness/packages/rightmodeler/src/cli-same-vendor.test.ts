@@ -16,8 +16,8 @@ import {
 } from "./pipeline.js";
 import { makeGitFixture } from "./test-utils/git-fixture.js";
 
-// Where --allow-same-vendor-judge applies: a judge on a subscription login,
-// named on the command line or saved for the repository. The pipeline is
+// --no-same-vendor-judge, the strict rule, with every way to choose the
+// judge: named on the command line or saved for the repository. The pipeline is
 // replaced, so a cell records the options a command would run with, or its
 // refusal.
 
@@ -72,16 +72,13 @@ beforeAll(async () => {
   }
 }, 60_000);
 
-const refusalOffLogin =
-  "--allow-same-vendor-judge applies only to a judge on a subscription login (--judge codex or --judge claude-code); a judge on the API route always comes from another vendor than the candidate and the recorded model";
-
 async function run(
   saved: Saved,
   args: readonly string[],
   human = false,
 ): Promise<
   | { readonly refused: string }
-  | { readonly judgeRoute?: string; readonly allowSameVendorJudge?: boolean }
+  | { readonly judgeRoute?: string; readonly noSameVendorJudge?: boolean }
 > {
   calls.length = 0;
   let stderr = "";
@@ -121,10 +118,10 @@ async function run(
         : (JSON.parse(stderr) as { message: string }).message,
     };
   }
-  const { judgeRoute, allowSameVendorJudge } = calls[0]!;
+  const { judgeRoute, noSameVendorJudge } = calls[0]!;
   return {
     ...(judgeRoute === undefined ? {} : { judgeRoute }),
-    ...(allowSameVendorJudge === undefined ? {} : { allowSameVendorJudge }),
+    ...(noSameVendorJudge === undefined ? {} : { noSameVendorJudge }),
   };
 }
 
@@ -145,25 +142,22 @@ const loginOf = {
   "--judge-route claude-login": "claude-login",
 } as const;
 
-describe("--allow-same-vendor-judge on the command line (exhaustive)", () => {
+describe("--no-same-vendor-judge on the command line (exhaustive)", () => {
   for (const command of commands) {
-    it(`${command}: allowed with a login judge, refused otherwise`, async () => {
+    it(`${command}: accepted with every judge, and nothing set without it`, async () => {
       for (const [name, flags] of Object.entries(judges)) {
         const login = loginOf[name as keyof typeof loginOf];
+        const route =
+          name === "no judge flag" ? {} : { judgeRoute: login ?? "api" };
         const result = await run("none", [
           command,
           ...traces,
           "--base-url",
           api.baseUrl,
           ...flags,
-          "--allow-same-vendor-judge",
+          "--no-same-vendor-judge",
         ]);
-        expect(result, name).toEqual(
-          login === undefined
-            ? { refused: refusalOffLogin }
-            : { judgeRoute: login, allowSameVendorJudge: true },
-        );
-        // Without the flag nothing is set.
+        expect(result, name).toEqual({ ...route, noSameVendorJudge: true });
         const without = await run("none", [
           command,
           ...traces,
@@ -171,45 +165,39 @@ describe("--allow-same-vendor-judge on the command line (exhaustive)", () => {
           api.baseUrl,
           ...flags,
         ]);
-        expect(without, name).toEqual(
-          name === "no judge flag" ? {} : { judgeRoute: login ?? "api" },
-        );
+        expect(without, name).toEqual(route);
       }
     });
   }
 
-  it("refuses it with --approved-run", async () => {
-    expect(
-      await run("none", [
-        "replay",
-        "--base-url",
-        api.baseUrl,
-        "--judge",
-        "codex",
-        "--approved-run",
-        "a".repeat(64),
-        "--allow-same-vendor-judge",
-      ]),
-    ).toEqual({
-      refused:
-        "--approved-run replays a merged swap, and an approval does not record a judge from the same vendor; remove --allow-same-vendor-judge",
+  it("is accepted with --approved-run, and the default applies without it", async () => {
+    const args = [
+      "replay",
+      "--base-url",
+      api.baseUrl,
+      "--judge",
+      "codex",
+      "--approved-run",
+      "a".repeat(64),
+    ];
+    expect(await run("none", args)).toEqual({ judgeRoute: "codex-login" });
+    expect(await run("none", [...args, "--no-same-vendor-judge"])).toEqual({
+      judgeRoute: "codex-login",
+      noSameVendorJudge: true,
     });
   });
 });
 
-describe("--allow-same-vendor-judge with a saved model route", () => {
-  it("applies to a saved login judge, is refused on a saved API judge and without a route, and is never saved", async () => {
+describe("--no-same-vendor-judge with a saved model route", () => {
+  it("applies with any saved judge and is never saved", async () => {
     for (const command of ["init", "estimate"] as const) {
-      const args = [command, ...traces, "--yes", "--allow-same-vendor-judge"];
+      const args = [command, ...traces, "--yes", "--no-same-vendor-judge"];
       expect(await run("codex judge", args, true), command).toEqual({
         judgeRoute: "codex-login",
-        allowSameVendorJudge: true,
+        noSameVendorJudge: true,
       });
       expect(await run("api judge", args, true), command).toEqual({
-        refused: `${refusalOffLogin} Remedy: Correct the option and rerun; run rightmodeler <command> --help for accepted values.`,
-      });
-      expect(await run("none", args, true), command).toEqual({
-        refused: `${refusalOffLogin} Remedy: Correct the option and rerun; run rightmodeler <command> --help for accepted values.`,
+        noSameVendorJudge: true,
       });
     }
     for (const saved of ["api judge", "codex judge"] as const) {

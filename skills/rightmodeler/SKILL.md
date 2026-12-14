@@ -226,8 +226,7 @@ the shortlist is planned; and
 
 Leave `ROUTE_ARGS` empty for an API route. Set it only after the user agrees to a plan route
 (section 1), and then always name both roles: a plan `--route` is refused without a
-`--judge-route`, and the judge must come from a vendor other than both the candidates' and
-the recorded model's. `--judge codex` is the same as `--judge-route codex-login`, and
+`--judge-route`. `--judge codex` is the same as `--judge-route codex-login`, and
 `--judge claude-code` the same as `--judge-route claude-login`; when the user asks to judge
 through their Codex or Claude Code login, either form works. Pass one of them, not both.
 
@@ -237,12 +236,12 @@ through their Codex or Claude Code login, either form works. Pass one of them, n
 - Plan candidates judged through a multi-vendor gateway, keeping `PROVIDER_BASE_URL` and
   `API_KEY_ENV`: for example `ROUTE_ARGS=(--route claude-login --judge-route api)`.
 - API candidates judged through a plan, keeping `PROVIDER_BASE_URL` and `API_KEY_ENV`: for
-  example `ROUTE_ARGS=(--route api --judge-route claude-login)`. Candidates from the judge's
-  vendor are left out. Never add `--allow-same-vendor-judge` on your own: it waives the rule
-  that the judge comes from another vendor, for a judge on a login. When a message names it,
-  tell the user that the judge on their login would then also grade candidates or recorded
-  models from its own vendor, never one of the two models compared, with those grades kept
-  apart and labelled, and ask before adding it to `ROUTE_ARGS`. A direct OpenAI or Anthropic key serves one vendor and lists no prices:
+  example `ROUTE_ARGS=(--route api --judge-route claude-login)`. A judge on a login, or one
+  named with `--judge-model`, also grades candidates and recorded models of its own vendor; it
+  is never one of the two models compared, and those results are labelled. When the
+  `same_vendor_judge` warning appears, tell the user which results a judge from the same vendor
+  graded. `--no-same-vendor-judge` leaves those candidates and families out by name instead;
+  add it when the user asks for a judge from another vendor only. A direct OpenAI or Anthropic key serves one vendor and lists no prices:
   judge through the other vendor's CLI and add
   `--catalog-reference https://ai-gateway.vercel.sh/v1/models` to `ROUTE_ARGS`.
 
@@ -375,11 +374,11 @@ Model routes add these exit-2 codes. Report the `message` and `remedy`, then:
   route.
 - `judge_family_unknown`: model ids name no vendor, so the judge's vendor cannot be checked.
   Replay checks it before any model call. Relay the remedy and ask the user which fix to use.
-- `no_neutral_judge`: no judge is available from a vendor other than the candidates' and the
-  recorded model's. Replay checks it before any model call. Relay the remedy and ask the user
-  for a third-vendor catalog, another judge route (a plan route only after their yes), or an
-  evaluator. With the judge on a login the remedy can also name `--allow-same-vendor-judge`:
-  say what it waives and ask; never add it yourself.
+- `no_neutral_judge`: the ranking found no judge from a vendor other than the candidates' and
+  the recorded model's, for the family the message names, or no candidate is left under
+  `--no-same-vendor-judge`. Replay checks it before any model call. Relay the remedy. You may
+  name the judge with `--judge-model` yourself; another judge route (a plan route only after
+  the user's yes), a third-vendor catalog or an evaluator need the user.
 - `no_usable_judge`: every ranked judge was retired (rate limited, three failed calls, or retired
   in an earlier run), so replay stopped before more candidate calls. Relay the message and the
   remedy; completed calls are kept, so rerunning later resumes.
@@ -429,7 +428,8 @@ relay the report's `## Model routes` section, and say that spend on a plan route
 list-price equivalent drawn from the plan's allowance, not a bill. Report every `warning`
 event with its `code` and `message`; on a plan route these include `plan_route_key_withheld`,
 `plan_usage_warning`, `codex_global_instructions`, `judge_vendor_candidates_dropped`,
-`same_vendor_judge`, `judge_default_model_unused`, and `plan_route_cases_left_out`. Any command can add `skill_outdated` when an installed copy of
+`same_vendor_judge`, `judge_vendor_family_left_out`, `same_vendor_grades_unused`,
+`judge_default_model_unused`, and `plan_route_cases_left_out`. Any command can add `skill_outdated` when an installed copy of
 this skill is older than the CLI. Candidate selection can add `release_window_skipped`,
 `shortlist_no_recent_candidates`, `shortlist_candidate_left_out`,
 `shortlist_no_capable_candidates`, `newer_release_date_unknown`, `report_only_candidate`, and

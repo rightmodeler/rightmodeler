@@ -10,7 +10,7 @@ Replay sends each recorded request to cheaper or newer candidate models, and the
 - `--judge-route api`, `--judge-route claude-login` or `--judge-route codex-login` picks where the built-in judge runs. With `--base-url` and no route flag, the judge uses the API route too.
 - `--judge codex` and `--judge claude-code` choose the judge through your Codex login or your Claude Code login. They are the same as `--judge-route codex-login` and `--judge-route claude-login`; pass one of `--judge` and `--judge-route`, not both.
 
-The judge must come from a vendor other than both the candidate's and the recorded model's. A plan route serves one vendor's models, so a plan `--route` needs an explicit `--judge-route` or `--judge`; without one, rightmodeler stops with `invalid_option`. Candidates from the judge route's own vendor are left out with the warning `judge_vendor_candidates_dropped`, and the run stops before any model call with `no_neutral_judge` when no candidate is left or the recorded model comes from the judge's vendor. That holds for the whole run: when one family's recorded model comes from the judge's vendor, no family is replayed. Both messages name the ways out that can work for the vendors involved: the judge on the API route, the other login, a judge from the same vendor when the judge is on a login (see [A judge from the same vendor](#a-judge-from-the-same-vendor)), or your own evaluator.
+A judge the ranking picks on an API route comes from a vendor other than both the candidate's and the recorded model's; when the catalog has none, the run stops before any model call with `no_neutral_judge`, naming the family and the flags that let it run (`--judge-model`, `--judge codex`, `--judge claude-code`, `--evaluator`). A judge on a login, or one named with `--judge-model`, also grades candidates and families of its own vendor, labelled (see [A judge from the same vendor](#a-judge-from-the-same-vendor)). A plan route serves one vendor's models, so a plan `--route` needs an explicit `--judge-route` or `--judge`; without one, rightmodeler stops with `invalid_option`.
 
 `--base-url`, `--api-key-env` and `--header` configure the API route, so they are refused when both `--route` and `--judge-route` name a plan route. `--detach` and `--modeb-config` are refused when either role uses a plan route: detached replay and Mode B confirmation call models only through an API endpoint. `--evaluator` works with every route; the built-in judge on `--judge-route` grades when the evaluator is unreachable.
 
@@ -98,20 +98,20 @@ With `claude`, your recorded prompts are sent to Anthropic under your plan accou
 
 ## A judge from the same vendor
 
-By default the judge comes from a vendor other than both the candidate's and the recorded model's. `--allow-same-vendor-judge` waives that rule for a judge on a subscription login (`--judge codex`, `--judge claude-code`, `--judge-route codex-login` or `claude-login`, or a saved answer whose judge is a login): that judge may also grade candidates from its own vendor, and families whose recorded model comes from its vendor. The option is off by default. It is refused with the judge on the API route and with `--approved-run`, and it is never saved: pass it on each run.
+A judge on a subscription login (`--judge codex`, `--judge claude-code`, `--judge-route codex-login` or `claude-login`, or a saved answer whose judge is a login), and a judge named with `--judge-model` on any route, grades candidates from its own vendor and families whose recorded model comes from its vendor. A judge the ranking picks on an API route still comes from another vendor.
 
 ```sh
-npx rightmodeler init --traces traces.jsonl --base-url https://openrouter.ai/api/v1 --api-key-env OPENROUTER_API_KEY --judge codex --allow-same-vendor-judge
+npx rightmodeler init --traces traces.jsonl --base-url https://openrouter.ai/api/v1 --api-key-env OPENROUTER_API_KEY --judge codex
 ```
 
-- The judge is never one of the two models compared: never the candidate's own model and never the recorded model. When the login offers no other model, that comparison keeps the default outcome (the candidate is left out, or the run stops with `no_neutral_judge`), and the message says why.
-- A comparison that a judge from another vendor can grade is judged as it is without the option.
-- Both roles can use the same login, for example `--route codex-login --judge codex --allow-same-vendor-judge`.
-- The evidence is kept apart. Runs with and without the option use different evidence ids, so neither reads the other's answers or grades. Switching the option on or off replays every candidate of every family and judges it again; switching back reuses what the earlier run stored.
+- The judge is never one of the two models compared: never the candidate's own model and never the recorded model. When the judge has no other model to use, that candidate is left out by name (`judge_vendor_candidates_dropped`), and when no candidate is left the run stops with `no_neutral_judge`.
+- Both roles can use the same login, for example `--route codex-login --judge codex`.
+- These grades use the same evidence ids as any other: nothing is replayed again because of them, and a later run reuses them.
 - The judge's preference on candidates that cost more is not asked of a judge from the same vendor. Those rows say "not asked: the judge is from the same vendor".
 - The run warns with `same_vendor_judge`, naming the vendor and what that judge grades. Each such grade records which side the judge shares a vendor with. The report labels the decision "graded by a judge from the same vendor as the candidate" (or "as the recorded model", or both) and lists those families under "Grades from a judge from the same vendor". `apply` puts the same label in the draft pull request body and names those families in its result, and `watch` keeps the label in its evidence replies.
-- An approval does not record which judge graded the swap, so `--approved-run` refuses the option, and the regression replay of a merged swap judges it as a run without the option does.
-- Mode B confirmation needs both roles on an API route, where the option does not apply. A family that shows `recommend (unconfirmed)` under the option is confirmed only by a later run with `--base-url` and `--modeb-config`, without the option: that run uses other evidence ids, so it validates the family again from the start with a judge from another vendor, and the grades from the same vendor do not carry over.
+- `--approved-run` follows the same rule.
+- Mode B confirmation needs both roles on an API route, and its judge is ranked, so it comes from another vendor. The replay grades a family's verdict rests on keep their label.
+- `--no-same-vendor-judge` restores the strict rule: candidates of the judge's vendor are left out by name (`judge_vendor_candidates_dropped`), a family recorded on the judge's vendor is left out by name (`judge_vendor_family_left_out`), and the other families run. The switch is part of the replay stage's input, so the first run with it, or without it again, runs the replay stage once more and calls nothing already replayed or graded. Grades a judge from the same vendor gave earlier stay in the store, unused while the switch is set; `same_vendor_grades_unused` names them.
 
 ## Costs, the cap and usage limits
 
@@ -135,7 +135,7 @@ A plan route's candidates take their release dates from the price list, and the 
 - `plan_login_required` (exit `2`): `claude` is not signed in with a Claude plan, `codex` is not signed in with ChatGPT, the CLI would use an API key, or it lost its login during the run.
 - `plan_usage_limit` (exit `2`): the plan reached its usage limit.
 - `no_usable_judge` (exit `2`): every judge model was retired, for example after rate limits on the judge's login; replay stopped before more candidate calls. See [Exit codes](exit-codes.md).
-- `no_neutral_judge` and `judge_family_unknown` (exit `2`): no judge from a third vendor is available. See [Exit codes](exit-codes.md).
+- `no_neutral_judge` and `judge_family_unknown` (exit `2`): the ranking found no judge from another vendor, or no candidate is left to judge. See [Exit codes](exit-codes.md).
 
 ## Terms
 

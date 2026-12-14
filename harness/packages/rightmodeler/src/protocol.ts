@@ -111,7 +111,7 @@ export class Reporter {
 }
 
 // The label of a verdict graded by a judge from the same vendor as the
-// candidate, the recorded model, or both (--allow-same-vendor-judge).
+// candidate, the recorded model, or both.
 export function sameVendorLabel(sides: unknown): string {
   if (!Array.isArray(sides) || sides.length === 0) return "";
   return ` (${sameVendorGrading(sides)})`;

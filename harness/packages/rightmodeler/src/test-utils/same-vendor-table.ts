@@ -25,7 +25,7 @@ import { hermeticPath } from "./fake-cli.js";
 // a faked login and the judge on a faked login. No model is called. One test
 // file per candidates' route, judge login and recorded vendor {the judge's,
 // another} keeps each file short; its cells are candidate vendor {the judge's,
-// another} x opt-in {off, on}. Cells a one-vendor login route cannot produce are built with
+// another} x rule {strict (--no-same-vendor-judge), default}. Cells a one-vendor login route cannot produce are built with
 // --candidate and pinned as they come out. The scan's own warning
 // (call_sites_collapsed) is left out of the outcomes: only the first cell of a
 // store runs the scan.
@@ -179,7 +179,7 @@ export function sameVendorTable(
   async function cell(
     target: { repo: string; traces: string },
     side: Side,
-    optIn: boolean,
+    strict: boolean,
   ): Promise<CellOutcome> {
     const warnings = new Set<string>();
     const options: PipelineOptions = {
@@ -193,7 +193,7 @@ export function sameVendorTable(
       catalogReference: prices,
       releasedSince: "2000-01-01",
       namedCandidates: [candidateId(side)],
-      ...(optIn ? { allowSameVendorJudge: true } : {}),
+      ...(strict ? { noSameVendorJudge: true } : {}),
       reporter: new Reporter("json", {
         stdout: () => undefined,
         stderr: (text) => {
@@ -245,13 +245,14 @@ export function sameVendorTable(
         const outcomes: Record<string, CellOutcome> = {};
         for (const side of ["judge", "other"] as const) {
           const name = `${candidates} x ${judge} x recorded ${recorded} x candidate ${side} (${candidateId(side)})`;
-          const off = await cell(target, side, false);
-          outcomes[`${name} x opt-in off`] = off;
-          // On: a cell that meets the judge's vendor is judged by a judge from
-          // the same vendor, which this login always has besides the two
-          // models compared; every other cell is unchanged.
-          expect(await cell(target, side, true), `${name} x opt-in on`).toEqual(
-            off.outcome !== "error" &&
+          const strict = await cell(target, side, true);
+          outcomes[`${name} x strict`] = strict;
+          // By default a cell that meets the judge's vendor is judged by a
+          // judge from the same vendor, which this login always has besides
+          // the two models compared; every other cell is as under the strict
+          // rule.
+          expect(await cell(target, side, false), `${name} x default`).toEqual(
+            strict.outcome !== "error" &&
               (side === "judge" || recorded === "judge")
               ? {
                   outcome: "judged",
@@ -259,7 +260,7 @@ export function sameVendorTable(
                   kept: [candidateId(side)],
                   judgeCalls: 168,
                 }
-              : off,
+              : strict,
           );
         }
         await checkGolden(outcomes);
@@ -273,7 +274,7 @@ async function checkGolden(outcomes: Record<string, CellOutcome>) {
     await readFile(goldenPath, "utf8").catch(() => "{}"),
   ) as Record<string, CellOutcome>;
   const off = Object.fromEntries(
-    Object.entries(outcomes).filter(([name]) => name.endsWith("opt-in off")),
+    Object.entries(outcomes).filter(([name]) => name.endsWith(" x strict")),
   );
   if (process.env.RIGHTMODELER_WRITE_GOLDEN === "1") {
     const merged = { ...golden, ...off };

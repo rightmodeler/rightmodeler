@@ -1,6 +1,6 @@
 # Getting started
 
-rightmodeler validates swaps to cheaper or newer models on recorded model calls. It replays the recorded steps on cheaper or newer candidate models, has a judge from a different vendor, or your own evaluator, grade every answer against the output you accepted, and writes a report with a verdict for each family. Each recorded step is replayed on its own, with the tool definitions and the response schema its trace recorded, and no tool is run; cases with non-text parts, and cases whose trace does not record what the call needs, are left out of the replay sample (see [Run the complete pipeline](#run-the-complete-pipeline)). A swap that clears every release gate and does not cost more can become a draft pull request that changes only model identifiers, as the [GitHub guide](github.md) describes. Published on npm as `rightmodeler`.
+rightmodeler validates swaps to cheaper or newer models on recorded model calls. It replays the recorded steps on cheaper or newer candidate models, has a judge, or your own evaluator, grade every answer against the output you accepted (by default the judge comes from a different vendor; a judge on your login, or one you name, may share a vendor with a model it grades, never one of the two compared, and those results are labelled), and writes a report with a verdict for each family. Each recorded step is replayed on its own, with the tool definitions and the response schema its trace recorded, and no tool is run; cases with non-text parts, and cases whose trace does not record what the call needs, are left out of the replay sample (see [Run the complete pipeline](#run-the-complete-pipeline)). A swap that clears every release gate and does not cost more can become a draft pull request that changes only model identifiers, as the [GitHub guide](github.md) describes. Published on npm as `rightmodeler`.
 
 ## Requirements
 
@@ -11,7 +11,7 @@ rightmodeler validates swaps to cheaper or newer models on recorded model calls.
 
 Instead of an API key, candidates or the judge can run through the `claude`
 CLI you are signed in to on this machine, under your Claude plan:
-`--route claude-login` with a `--judge-route` from another vendor. To choose
+`--route claude-login` with a `--judge-route`. To choose
 the judge, `--judge codex` judges through your Codex login and
 `--judge claude-code` through your Claude Code login. Run
 `rightmodeler docs model-routes` for what a plan route measures, what it costs
@@ -266,17 +266,17 @@ endpoint ignores, so a step that needs a response schema finds no candidate ther
 `max_completion_tokens`, which OpenAI's chat reference names in place of the
 deprecated `max_tokens`; every other host still gets `max_tokens`.
 
-The built-in judge must come from a vendor other than both the candidate's and
-the recorded model's, and rightmodeler checks this before any paid call, also
-when an unreachable `--evaluator` falls back to the built-in judge. One vendor's
-key lists only that vendor's models, so a run on it alone stops with
-`no_neutral_judge` unless the judge runs through the other vendor's CLI you are
-signed in to (`--judge codex`, `--judge claude-code` or `--judge-route`, see
-`rightmodeler docs model-routes`) or your own
-evaluator grades the replays. With the judge on a login,
-`--allow-same-vendor-judge` lets it grade candidates and recorded models from its
-own vendor: it is never one of the two models compared, and its grades are kept
-apart from other evidence and labelled in the report. Bare ids from any other host name no vendor, and
+A judge the ranking picks on an API route comes from a vendor other than both
+the candidate's and the recorded model's, and rightmodeler checks this before any
+paid call, also when an unreachable `--evaluator` falls back to the built-in
+judge. One vendor's key lists only that vendor's models, so a run on it alone
+stops with `no_neutral_judge` unless you name the judge (`--judge-model`), judge
+through a CLI you are signed in to (`--judge codex`, `--judge claude-code` or
+`--judge-route`, see `rightmodeler docs model-routes`) or your own evaluator
+grades the replays. A judge on a login, or one you name, also grades candidates
+and recorded models from its own vendor: it is never one of the two models
+compared, and those results are labelled in the report; `--no-same-vendor-judge`
+leaves them out instead. Bare ids from any other host name no vendor, and
 a run on them stops with `judge_family_unknown`; use a gateway whose ids carry
 their vendor (`vendor/model`), or `--evaluator`.
 

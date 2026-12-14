@@ -167,8 +167,8 @@ export function pickJudges(
       model.family !== options.referenceFamily,
   );
   const sameVendor = options.sameVendor;
-  const eligible =
-    neutral.length > 0 || sameVendor === undefined
+  const notCompared =
+    sameVendor === undefined
       ? neutral
       : usable.filter(
           (model) =>
@@ -179,10 +179,14 @@ export function pickJudges(
             ) &&
             !isModel(model, options.referenceFamily, sameVendor.referenceModel),
         );
+  const eligible = neutral.length > 0 ? neutral : notCompared;
 
   const chosen = options.judgeModel;
+  // A judge the caller named may grade its own vendor wherever the
+  // comparison allows that, even when another vendor's model is listed.
   const chosenEligible =
-    chosen !== undefined && eligible.some(({ id }) => id === chosen.id);
+    chosen !== undefined &&
+    (chosen.named ? notCompared : eligible).some(({ id }) => id === chosen.id);
   if (chosen?.named === true) {
     if (chosenEligible) return [chosen.id];
     throw new JudgeModelExcludedError(
