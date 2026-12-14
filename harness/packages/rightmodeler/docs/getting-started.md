@@ -132,7 +132,9 @@ npx rightmodeler estimate --traces /path/to/traces.json --base-url https://provi
 Estimate projects candidate replay spend from recorded token usage and the current
 model catalog before paid model calls begin. Each case is priced at its own output
 limit, and each judge call of a tool step includes the tool definitions the judge receives.
-`--max-cost-usd` caps candidate replays and judge calls together: each call reserves
+`estimate` splits the total into `cashCostUsd`, billed in dollars through the API route, and
+`planEquivalentUsd`, plan usage priced at list price and not billed, and says which is which in
+`billing`. `--max-cost-usd` counts both. It caps candidate replays and judge calls together: each call reserves
 its worst case before it is sent, and a call the cap cannot cover is not sent.
 A run counts toward the cap what earlier runs of the same inputs spent without finishing
 (cut off, or stopped by the cap), and a run on new inputs, or after a run of these inputs

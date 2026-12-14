@@ -1,6 +1,7 @@
 import { compareText } from "@rightmodeler/core";
 import {
   estimateInputTokens,
+  isPlanRouteKind,
   replayCorrelationKey,
   replayOutputLimit,
   type ModelCatalogEntry,
@@ -57,6 +58,43 @@ export const PREFERENCE_BASIS =
 
 export const REUSED_BASIS =
   " Answers, grades and preferences already stored for this evidence are reused by the replay and left out.";
+
+// What of an estimate is billed in dollars (calls through the API route) and what is
+// plan usage priced at list price (calls through a plan login). Display only: the cap
+// counts both, as projectedCostUsd does.
+export function costSplit(
+  estimate: Pick<
+    ReplayCostEstimate,
+    | "projectedCostUsd"
+    | "shortlistCostUsd"
+    | "holdoutCostUsd"
+    | "judgeCostUsd"
+    | "preferenceCostUsd"
+  >,
+  routes: { readonly candidates: string; readonly judge: string },
+): { cashCostUsd: number; planEquivalentUsd: number; billing: string } {
+  const candidateUsd = estimate.shortlistCostUsd + estimate.holdoutCostUsd;
+  const judgeUsd = estimate.judgeCostUsd + (estimate.preferenceCostUsd ?? 0);
+  const planEquivalentUsd =
+    (isPlanRouteKind(routes.candidates) ? candidateUsd : 0) +
+    (isPlanRouteKind(routes.judge) ? judgeUsd : 0);
+  const cashCostUsd = estimate.projectedCostUsd - planEquivalentUsd;
+  const total = usd(estimate.projectedCostUsd);
+  return {
+    cashCostUsd,
+    planEquivalentUsd,
+    billing:
+      planEquivalentUsd === 0
+        ? `All ${total} is billed in dollars through the API route.`
+        : cashCostUsd === 0
+          ? `None of the ${total} is billed: it is plan usage priced at list price, charged to your plan's usage allowance.`
+          : `${usd(cashCostUsd)} of the ${total} is billed in dollars through the API route; ${usd(planEquivalentUsd)} is plan usage priced at list price, charged to your plan's usage allowance and not billed.`,
+  };
+}
+
+function usd(value: number): string {
+  return `$${value.toFixed(value === 0 || value >= 0.01 ? 2 : 6)}`;
+}
 
 export interface ReplayCostJudge {
   readonly modelId: string;

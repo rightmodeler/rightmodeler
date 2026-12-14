@@ -154,6 +154,7 @@ import {
   type ApplyVerdict,
 } from "./apply/orchestrator.js";
 import {
+  costSplit,
   estimateReplayCost,
   PREFERENCE_BASIS,
   REUSED_BASIS,
@@ -1365,6 +1366,10 @@ export async function estimateReplay(options: PipelineOptions): Promise<
   );
   return {
     ...estimate,
+    ...costSplit(estimate, {
+      candidates: context.routes?.candidates ?? "api",
+      judge: context.routes?.judge ?? "api",
+    }),
     shortlist: estimate.shortlist.map(({ stepId, ...entry }) => {
       const family = derivedFamilies.get(stepId);
       return family === undefined
@@ -8076,6 +8081,10 @@ interface ReportData {
   spend: {
     events: number;
     totalCostUsd: number;
+    // Display only: what of the total was billed in dollars through the API route, and
+    // what was plan usage priced at list price.
+    cashCostUsd: number;
+    planEquivalentUsd: number;
     byActor: Record<string, { events: number; costUsd: number }>;
     routes?: Array<{
       actor: string;
@@ -8286,6 +8295,12 @@ export function spendSummary(
       (total, spend) => roundUsd(total + spend.costUsd),
       0,
     ),
+    cashCostUsd: spendEvents
+      .filter(({ provider }) => !isPlanRouteKind(provider))
+      .reduce((total, spend) => roundUsd(total + spend.costUsd), 0),
+    planEquivalentUsd: spendEvents
+      .filter(({ provider }) => isPlanRouteKind(provider))
+      .reduce((total, spend) => roundUsd(total + spend.costUsd), 0),
     byActor,
     ...(spendEvents.some(({ provider }) => isPlanRouteKind(provider))
       ? {
@@ -8934,7 +8949,7 @@ function renderReport(report: ReportData): string {
       : candidateSections(report.families, report.candidates)),
     "## Spend",
     "",
-    `Total: $${report.spend.totalCostUsd.toFixed(8)} across ${report.spend.events} events.`,
+    `Total: $${report.spend.totalCostUsd.toFixed(8)} across ${report.spend.events} events.${report.spend.planEquivalentUsd > 0 ? ` Billed in dollars: $${report.spend.cashCostUsd.toFixed(8)}; plan usage priced at list price, not billed: $${report.spend.planEquivalentUsd.toFixed(8)}.` : ""}`,
     "",
     ...(report.spend.routes === undefined
       ? []

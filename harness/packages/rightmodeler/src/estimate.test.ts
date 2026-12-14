@@ -12,7 +12,7 @@ import {
 } from "@rightmodeler/replay";
 import { describe, expect, it } from "vitest";
 
-import { estimateReplayCost, REUSED_BASIS } from "./estimate.js";
+import { costSplit, estimateReplayCost, REUSED_BASIS } from "./estimate.js";
 
 const first = model("provider/first", 0.001, 0.002);
 const second = model("provider/second", 0.002, 0.003);
@@ -363,6 +363,57 @@ describe("estimateReplayCost", () => {
       expect(judgeInput(false)).toBeLessThan(reserved);
     });
   });
+});
+
+describe("costSplit: what of an estimate is billed (table: candidate route x judge route)", () => {
+  const parts = {
+    projectedCostUsd: 19.5,
+    shortlistCostUsd: 2,
+    holdoutCostUsd: 1.04,
+    judgeCostUsd: 12,
+    preferenceCostUsd: 4.46,
+  };
+  it.each([
+    [
+      "api",
+      "api",
+      19.5,
+      0,
+      "All $19.50 is billed in dollars through the API route.",
+    ],
+    [
+      "api",
+      "codex-login",
+      3.04,
+      16.46,
+      "$3.04 of the $19.50 is billed in dollars through the API route; $16.46 is plan usage priced at list price, charged to your plan's usage allowance and not billed.",
+    ],
+    [
+      "claude-login",
+      "api",
+      16.46,
+      3.04,
+      "$16.46 of the $19.50 is billed in dollars through the API route; $3.04 is plan usage priced at list price, charged to your plan's usage allowance and not billed.",
+    ],
+    [
+      "claude-login",
+      "codex-login",
+      0,
+      19.5,
+      "None of the $19.50 is billed: it is plan usage priced at list price, charged to your plan's usage allowance.",
+    ],
+  ] as const)(
+    "candidates %s, judge %s",
+    (candidatesRoute, judgeRoute, cashCostUsd, planEquivalentUsd, billing) => {
+      const split = costSplit(parts, {
+        candidates: candidatesRoute,
+        judge: judgeRoute,
+      });
+      expect(split.cashCostUsd).toBeCloseTo(cashCostUsd);
+      expect(split.planEquivalentUsd).toBeCloseTo(planEquivalentUsd);
+      expect(split.billing).toBe(billing);
+    },
+  );
 });
 
 describe("estimateReplayCost with stored replay work (table: nothing stored, everything stored, one candidate missing)", () => {
