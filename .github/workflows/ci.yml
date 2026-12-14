@@ -75,6 +75,10 @@ jobs:
       - name: Check
         run: pnpm check
 
+      - name: Refuse a known advisory in the code bundled into the CLI
+        # npm audit cannot see packages compiled into cli.js, so pnpm audit is matched against them.
+        run: node scripts/audit-shipped.mjs
+
       - name: Refuse a stale committed CLI bundle
         # CI builds the CLI fresh, never from a cache, so the committed bundle must equal that build
         # byte for byte.

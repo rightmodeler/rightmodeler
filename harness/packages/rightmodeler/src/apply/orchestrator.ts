@@ -204,6 +204,7 @@ export type ApplyRefusalCode =
   | "dirty_worktree"
   | "stale_location"
   | "model_outside_call"
+  | "model_id_not_catalog_form"
   | "shared_call_site"
   | "ambiguous_call_site"
   | "diff_lint_failed"
@@ -1215,6 +1216,17 @@ export async function applySwaps({
         code: failure.reason,
         message: `The model for ${failure.path}:${failure.line} is set outside the call (a lookup table, a helper or a variable), so rightmodeler cannot edit it. Change the model identifier where it is defined.`,
         detail: { path: failure.path, line: failure.line },
+      });
+    } else if (failure.reason === "model_id_not_catalog_form") {
+      reasons.push({
+        code: failure.reason,
+        message: `The call at ${failure.path}:${failure.line} writes its model as ${failure.model}, and the provider catalog lists that model as ${failure.catalogModelId}. rightmodeler cannot tell which form this call accepts, so it does not edit it. Replay through the provider this call uses, or change the model there yourself.`,
+        detail: {
+          path: failure.path,
+          line: failure.line,
+          model: failure.model,
+          catalogModelId: failure.catalogModelId,
+        },
       });
     } else if (failure.reason === "shared_call_site") {
       reasons.push({

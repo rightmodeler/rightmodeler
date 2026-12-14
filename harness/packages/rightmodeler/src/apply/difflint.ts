@@ -165,8 +165,13 @@ function valueAfter(
   let index = start;
   while (/\s/.test(content[index] ?? "")) index += 1;
   if (allowWrapper) {
-    const wrapper = /^[A-Za-z_$][\w$]*\s*\(\s*/.exec(scan.mask.slice(index));
-    if (wrapper !== null) index += wrapper[0].length;
+    // The mask blanks string literals to spaces, so whitespace after the parenthesis is
+    // skipped on the source text, where the literal still starts with its quote.
+    const wrapper = /^[A-Za-z_$][\w$]*\s*\(/.exec(scan.mask.slice(index));
+    if (wrapper !== null) {
+      index += wrapper[0].length;
+      while (/\s/.test(content[index] ?? "")) index += 1;
+    }
   }
   const string = scan.stringAt.get(index);
   if (string !== undefined) {

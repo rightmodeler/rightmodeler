@@ -57,7 +57,10 @@ the product-fact gate in `scripts/check-content.mjs` both cover it.
 ## Response headers: what the platform honours
 
 Header rules stay in `vercel.json` because the deployment platform, not local `next start`, serves
-the site. Two findings, both verified rather than assumed, so nobody has to rediscover them:
+the site. The one exception is the security headers (nosniff, Referrer-Policy, a frame-ancestors
+CSP, Permissions-Policy): they live in `next.config.ts` `headers()` so `next start` shows them too.
+Check them with `curl -sI` on the live site after a deploy, and move them to `vercel.json` if one is
+missing. Two findings, both verified rather than assumed, so nobody has to rediscover them:
 
 1. **`next.config.ts` `headers()` reaches prerendered responses locally** in Next 16.3.4. A marker
    header for `/about` arrived under `next start`, and the rule compiled into

@@ -1386,6 +1386,24 @@ describe("applySwaps", () => {
       },
     ],
     [
+      {
+        reason: "model_id_not_catalog_form",
+        line: 4,
+        model: "large-1",
+        catalogModelId: "acme/large-1",
+      },
+      {
+        code: "model_id_not_catalog_form",
+        message: `The call at ${sourcePath}:4 writes its model as large-1, and the provider catalog lists that model as acme/large-1. rightmodeler cannot tell which form this call accepts, so it does not edit it. Replay through the provider this call uses, or change the model there yourself.`,
+        detail: {
+          path: sourcePath,
+          line: 4,
+          model: "large-1",
+          catalogModelId: "acme/large-1",
+        },
+      },
+    ],
+    [
       { reason: "ambiguous_call_site", line: 4, calls: 2 },
       {
         code: "ambiguous_call_site",

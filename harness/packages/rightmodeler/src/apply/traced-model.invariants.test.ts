@@ -255,7 +255,9 @@ describe("apply never edits a lookup key (exhaustive)", () => {
           toModel,
           ...(resolution.source === "traces"
             ? { currentModelFromTraces: true as const }
-            : {}),
+            : resolution.kind === "resolved"
+              ? { catalogModelId: resolution.model.id }
+              : {}),
         };
         const applyVerdict: ApplyVerdict = {
           verdict: verdict(`family-${scannedKind}`),

@@ -2204,6 +2204,16 @@ async function prepareApply(context: PipelineContext): Promise<{
       currentModelSource === "traces" ? [stepId] : [],
     ),
   );
+  // A written model that the catalog lists under another spelling, such as large-1 for
+  // acme/large-1.
+  const catalogModelIds = new Map(
+    replay.candidates.flatMap(
+      ({ stepId, resolvedCurrentModelId, currentModelSource }) =>
+        resolvedCurrentModelId === undefined || currentModelSource === "traces"
+          ? []
+          : [[stepId, resolvedCurrentModelId] as const],
+    ),
+  );
   const verdicts: ApplyVerdict[] = families.map((family) => {
     const familyRecords = plan.steps
       .filter(({ family: familyId }) => familyId === family.familyId)
@@ -2226,6 +2236,9 @@ async function prepareApply(context: PipelineContext): Promise<{
               : { callerSite: callerSite(stepRecord.callerKeyOf) }),
             ...(tracedStepIds.has(stepRecord.stepId)
               ? { currentModelFromTraces: true as const }
+              : {}),
+            ...(catalogModelIds.has(stepRecord.stepId)
+              ? { catalogModelId: catalogModelIds.get(stepRecord.stepId)! }
               : {}),
           }));
     const radius = radii.find(({ familyId }) => familyId === family.familyId);
