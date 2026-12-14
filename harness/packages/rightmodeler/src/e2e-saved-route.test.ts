@@ -137,7 +137,7 @@ describe("saved model route without a terminal", () => {
         {
           event: "warning",
           code: "saved_model_route_not_used",
-          message: `The model route saved for this repository was not used, because this store already holds a replay, which is resumed as it is. To replay on the saved route, pass its flags: --base-url ${savedUrl} --api-key-env ${apiKeyEnv}`,
+          message: `The model route saved for this repository was not used: the replay this store holds was made with other options, and the saved route would start a new paid replay, so the stored one is resumed as it is. To replay on the saved route, pass its flags: --base-url ${savedUrl} --api-key-env ${apiKeyEnv}`,
         },
       ]);
       expect(saved.getRequestHeaders()).toEqual([]);
@@ -159,9 +159,74 @@ describe("saved model route without a terminal", () => {
           .filter(({ path }) => !path.endsWith("/models")),
       ).toEqual([]);
       expect(first.getRequestHeaders()).toHaveLength(firstRequests);
+
+      // After that estimate, init still keeps the stored replay.
+      const again = await runCli(
+        ["init", "--output", "jsonl", "--repo", repo],
+        env,
+      );
+      expect(again.code, again.stderr).toBe(1);
+      expect(warnings(again.stdout).map(({ code }) => code)).toContain(
+        "saved_model_route_not_used",
+      );
+      expect(
+        saved
+          .getRequestHeaders()
+          .filter(({ path }) => !path.endsWith("/models")),
+      ).toEqual([]);
     } finally {
       await first.close();
       await saved.close();
+    }
+  });
+
+  it("resumes a replay made on the saved route on it, with no new model call", async () => {
+    const { root, repo } = await fixtureCopy("saved-route-resume");
+    const traces = await narrowDemoFixtureForApply(root, repo);
+    const stub = await startStub();
+    try {
+      await saveModelRoute(
+        { repo },
+        {
+          route: "api",
+          judgeRoute: "api",
+          api: {
+            preset: "other",
+            baseUrl: `http://127.0.0.1:${stub.port}/v1`,
+            apiKeyEnv,
+          },
+        },
+      );
+      const args = [
+        "init",
+        "--traces",
+        traces,
+        "--candidate",
+        "acme/lite-1",
+        "--output",
+        "jsonl",
+        "--repo",
+        repo,
+      ];
+      const replayed = await runCli(args, env);
+      expect(replayed.code, replayed.stderr).toBe(1);
+      const chats = () =>
+        stub
+          .getRequestHeaders()
+          .filter(({ path }) => path.endsWith("/chat/completions")).length;
+      const before = chats();
+      expect(before).toBeGreaterThan(0);
+
+      const resumed = await runCli(args, env);
+      expect(resumed.code, resumed.stderr).toBe(1);
+      expect(
+        warnings(resumed.stdout)
+          .map(({ code }) => code)
+          .filter((code) => code.startsWith("saved_model_route")),
+      ).toEqual(["saved_model_route"]);
+      expect(chats()).toBe(before);
+    } finally {
+      await stub.close();
     }
   });
 });

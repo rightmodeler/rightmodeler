@@ -252,9 +252,9 @@ Without a route flag (`--route`, `--base-url`, `--api-key-env` or `--header`), `
 `estimate` use the model route saved for this repository and say so with a `saved_model_route`
 warning that gives it as flags. So before asking the user for a provider, run `estimate`
 without route flags: when it prints `saved_model_route`, leave `PROVIDER_BASE_URL` empty and
-`ROUTE_ARGS` empty and tell the user which route will be used. On a store that already holds a
-replay, `init` keeps that replay instead and prints `saved_model_route_not_used` with the flags
-that replay on the saved route; pass them only after the user agrees to the new replay's spend.
+`ROUTE_ARGS` empty and tell the user which route will be used. On a store whose replay was
+made with other options, `init` keeps that replay instead and prints `saved_model_route_not_used`
+with the flags that replay on the saved route; pass them only after the user agrees to the new replay's spend.
 
 Leave `CANDIDATE_ARGS` empty unless the user named models to try, asked for newer models, or
 asked for older or specific release dates, for example

@@ -1090,8 +1090,19 @@ export async function readSavedModelRoute(options: {
   return { route, judgeRoute, ...(api === undefined ? {} : { api }) };
 }
 
-// Whether the store already holds a replay, which a run without route flags
-// resumes as it is.
+// Whether the store holds a replay that these options would not resume, so
+// running with them starts a new paid replay.
+export async function replayWouldRestart(
+  options: PipelineOptions,
+): Promise<boolean> {
+  const context = createContext(options);
+  const state = await readSetupState(context.store, context.projectId);
+  const stored = state.stages.replay;
+  if (stored === undefined) return false;
+  return (await inputDigest("replay", context, state)) !== stored.inputDigest;
+}
+
+// Whether the store already holds a replay.
 export async function hasStoredReplay(options: {
   readonly repo: string;
   readonly store?: string;

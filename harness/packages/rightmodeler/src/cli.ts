@@ -31,6 +31,7 @@ import {
   readRunStatus,
   readSavedModelRoute,
   readStatus,
+  replayWouldRestart,
   runAuditTabulate,
   runCorpusImport,
   runPipeline,
@@ -1260,20 +1261,23 @@ async function guidedPipelineOptions(
       usable === undefined || local.judgeRoute === undefined
         ? usable
         : savedWithJudge(usable, local.judgeRoute);
-    // Without a terminal, init on a store that already holds a replay keeps
-    // it, as before the saved route was read here: the saved route could
-    // differ from the one that replay used and start a new paid replay nobody
-    // was shown. estimate spends nothing, so it projects the saved route.
+    // Without a terminal, init on a store whose replay was made with other
+    // options keeps that replay, as before the saved route was read here:
+    // the saved route would start a new paid replay nobody was shown. A
+    // replay made on the saved route resumes on it. estimate spends nothing,
+    // so it projects the saved route.
     const keepsReplay =
       command === "init" &&
       !interactive &&
       found !== undefined &&
-      (await hasStoredReplay(options));
+      (await replayWouldRestart(
+        pipelineOptions(global, routeOptions(found, local), reporter),
+      ));
     const saved = keepsReplay ? undefined : found;
     if (keepsReplay) {
       reporter.warning(
         "saved_model_route_not_used",
-        `The model route saved for this repository was not used, because this store already holds a replay, which is resumed as it is. To replay on the saved route, pass its flags: ${routeFlags(routeOptions(found, {}))}`,
+        `The model route saved for this repository was not used: the replay this store holds was made with other options, and the saved route would start a new paid replay, so the stored one is resumed as it is. To replay on the saved route, pass its flags: ${routeFlags(routeOptions(found, {}))}`,
       );
     } else if (!asks && saved !== undefined) {
       const flags = routeFlags(routeOptions(saved, {}));
@@ -1422,7 +1426,7 @@ async function namingSavedRoute(
             : name === "init" &&
                 !interactive &&
                 (await hasStoredReplay(options))
-              ? "by init without a terminal on a store that already holds a replay"
+              ? "by init without a terminal when the replay this store holds was made with other options"
               : "in this run";
   const flags = routeFlags(routeOptions(saved, {}));
   return new ProtocolError({
