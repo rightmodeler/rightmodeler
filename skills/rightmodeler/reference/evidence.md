@@ -202,7 +202,8 @@ family under Blocked families as `not-replayed` with what to do, with no gate ro
 sample size of 0.
 
 A candidate whose blended list price is above the recorded model's at any call site of the family
-with a known recorded price is report only (`report_only_candidate`, before any spend). It goes
+with a known recorded price is report only (`report_only_candidate`, before any spend, once per
+candidate naming each such family). It goes
 through shortlist, held-out selection and every release gate as any candidate does. When it
 clears them, the family's `decisionDisplay` is `recommend (report only)`, its
 `effectiveRecommendation` is false, its `reportOnly` field gives both prices, and the result's

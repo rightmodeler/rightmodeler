@@ -540,6 +540,25 @@ describe("lookup-table app with tool and JSON reference cases", () => {
     );
   });
 
+  it("names a pricier candidate once, with every family where it costs more", async () => {
+    const pricier = await run({
+      label: "lookup-tools-pricier-two-families",
+      families: ["chat-agent", "triage-ticket"],
+      nextMoves: { "acme/max-1": "same" },
+      supportedParameters: capable("acme/max-1"),
+      args: ["--candidate", "acme/max-1"],
+    });
+
+    expect(pricier.result.code, pricier.result.stderr).toBe(0);
+    expect(
+      warningMessages(pricier.result.stderr, "report_only_candidate"),
+    ).toEqual([
+      expect.stringMatching(
+        /^acme\/max-1 costs more than the recorded model in families chat-agent \(recorded [^,]+, 3 vs [\d.]+ USD per million tokens\), triage-ticket \(recorded [^,]+, 3 vs [\d.]+ USD per million tokens\); it is replayed, judged and reported, and rightmodeler will not open a pull request for it\.$/u,
+      ),
+    ]);
+  });
+
   // triage.ts sets toolChoice, so its call site needs a recorded tool choice. Cases whose
   // lines lose tool_choice are left out by name; estimate plans the run without spending.
   for (const [label, dropped] of [

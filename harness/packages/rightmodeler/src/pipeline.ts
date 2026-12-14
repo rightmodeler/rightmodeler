@@ -4728,10 +4728,12 @@ function reportNewerAndPricierCandidates(
     }
   }
   const priced = withCurrentPricing(plan, known, candidates);
+  // One warning per candidate, naming each family where it costs more.
+  const byCandidate = new Map<string, string[]>();
   for (const [familyId, candidateIds] of [
     ...pricierCandidatesByFamily(plan, priced),
   ].sort(([left], [right]) => compareText(left, right))) {
-    for (const candidateId of [...candidateIds].sort(compareText)) {
+    for (const candidateId of candidateIds) {
       const { candidateUsdPerMillion, recordedUsdPerMillion } = reportOnlyFor(
         familyListPricing(plan, priced, familyId, candidateId),
       )!;
@@ -4745,11 +4747,19 @@ function reportNewerAndPricierCandidates(
             blendedPrice(model) !== null &&
             usdPerMillion(blendedPrice(model)!) === recordedUsdPerMillion,
         )!.model!;
-      context.reporter.warning(
-        "report_only_candidate",
-        `Family ${familyId}: ${candidateId} costs more than the recorded model ${recordedModel.id} (${candidateUsdPerMillion} vs ${recordedUsdPerMillion} USD per million tokens); it is replayed, judged and reported, and rightmodeler will not open a pull request for it.`,
-      );
+      byCandidate.set(candidateId, [
+        ...(byCandidate.get(candidateId) ?? []),
+        `${familyId} (recorded ${recordedModel.id}, ${candidateUsdPerMillion} vs ${recordedUsdPerMillion} USD per million tokens)`,
+      ]);
     }
+  }
+  for (const [candidateId, families] of [...byCandidate].sort(
+    ([left], [right]) => compareText(left, right),
+  )) {
+    context.reporter.warning(
+      "report_only_candidate",
+      `${candidateId} costs more than the recorded model in ${families.length === 1 ? "family" : "families"} ${families.join(", ")}; it is replayed, judged and reported, and rightmodeler will not open a pull request for it.`,
+    );
   }
 }
 

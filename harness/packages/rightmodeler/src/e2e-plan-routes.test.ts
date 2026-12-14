@@ -1695,7 +1695,7 @@ describe("built CLI through plan routes", () => {
 
       expect(result.code, result.stderr).toBe(0);
       expect(warningMessages(result.stderr, "report_only_candidate")).toEqual([
-        "Family summarize: acme/max-1 costs more than the recorded model acme/small-1 (3 vs 0.35 USD per million tokens); it is replayed, judged and reported, and rightmodeler will not open a pull request for it.",
+        "acme/max-1 costs more than the recorded model in family summarize (recorded acme/small-1, 3 vs 0.35 USD per million tokens); it is replayed, judged and reported, and rightmodeler will not open a pull request for it.",
       ]);
       const storeRoot = join(repo, ".rightmodeler");
       const ledger = await readLedger(new FsStore(storeRoot), "project");
