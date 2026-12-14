@@ -920,11 +920,13 @@ export async function watchOnce(input: WatchOnceInput): Promise<WatchResult> {
             }))
         : []),
     ]
+      // A cancelled run is not a result: it neither comments nor counts toward closing.
       .filter(
         ({ conclusion }) =>
           conclusion !== null &&
           conclusion !== "neutral" &&
-          conclusion !== "skipped",
+          conclusion !== "skipped" &&
+          conclusion !== "cancelled",
       )
       .sort(
         (left, right) =>

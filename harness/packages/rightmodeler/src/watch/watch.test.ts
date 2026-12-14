@@ -827,9 +827,13 @@ describe("watchOnce", () => {
     },
   );
 
-  it.each(["cancelled", "timed_out", "action_required"])(
-    "closes after a completed %s rerun of a failing check",
-    async (conclusion) => {
+  it.each([
+    { conclusion: "cancelled", state: "open" },
+    { conclusion: "timed_out", state: "closed" },
+    { conclusion: "action_required", state: "closed" },
+  ])(
+    "after a completed $conclusion rerun of a failing check the pull request is $state",
+    async ({ conclusion, state }) => {
       const harness = await createHarness();
       await control(harness.stub, "/__test/check-runs", {
         ...repository,
@@ -853,7 +857,7 @@ describe("watchOnce", () => {
           ...repository,
           pullNumber: harness.prNumber,
         }),
-      ).resolves.toMatchObject({ state: "closed", merged: false });
+      ).resolves.toMatchObject({ state, merged: false });
     },
   );
 
@@ -895,6 +899,51 @@ describe("watchOnce", () => {
     ).resolves.toMatchObject({ state: "open" });
     expect(postedComments(harness.stub, harness.prNumber)).toHaveLength(1);
   });
+
+  // Exhaustive over a check run's conclusion and how many runs of it one head saw.
+  it.each([
+    { conclusion: "success", once: [], twice: [] },
+    { conclusion: "neutral", once: [], twice: [] },
+    { conclusion: "skipped", once: [], twice: [] },
+    { conclusion: "cancelled", once: [], twice: [] },
+    {
+      conclusion: "failure",
+      once: ["ci_failure_observed"],
+      twice: ["pr_closed_rejected", "watch_ended"],
+    },
+    {
+      conclusion: "timed_out",
+      once: ["ci_failure_observed"],
+      twice: ["pr_closed_rejected", "watch_ended"],
+    },
+  ])(
+    "exhaustive: a $conclusion check run seen once and then twice on one head",
+    async ({ conclusion, once, twice }) => {
+      const harness = await createHarness();
+      const actions = async () => {
+        await control(harness.stub, "/__test/check-runs", {
+          ...repository,
+          ref: harness.head,
+          append: true,
+          runs: [{ name: "test", conclusion }],
+        });
+        return (await watchOnce(watchInput(harness))).actions.map(
+          ({ type }) => type,
+        );
+      };
+
+      expect(await actions()).toEqual(once);
+      expect(await actions()).toEqual(twice);
+      await expect(
+        harness.githubClient.getPullRequest({
+          ...repository,
+          pullNumber: harness.prNumber,
+        }),
+      ).resolves.toMatchObject({
+        state: twice.length === 0 ? "open" : "closed",
+      });
+    },
+  );
 
   it("stays open when a second distinct check fails for the first time", async () => {
     const harness = await createHarness();

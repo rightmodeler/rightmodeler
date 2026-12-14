@@ -110,7 +110,7 @@ Each `watch` run makes one pass over one pull request under a lock kept in the s
 - prints a `pull_request_superseded` warning on every pass over a pull request that a later draft replaced, naming the new pull request;
 - answers each human review and comment once with the stored evidence for the families it names, else for the families in the file it comments on, else for every family in the pull request;
 - marks families for re-proof when a reviewer requests changes, or when the base branch changes a swapped file, and says so in a comment; the re-proof itself happens on the next pipeline run;
-- on a failing check run or commit status, comments once, and if a check with the same name fails again under a new run on the same head commit, closes the pull request.
+- on a failing check run or commit status, comments once, and if a check with the same name fails again under a new run on the same head commit, closes the pull request. A cancelled check run is ignored, like a neutral or skipped one.
 
 Exit codes:
 
