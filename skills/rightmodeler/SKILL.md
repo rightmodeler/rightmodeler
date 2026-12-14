@@ -188,8 +188,9 @@ Previewing is read-only and needs neither traces nor provider credentials:
 
 Require exit 0. Parse stdout as one JSON object. Its `stages` array names each stage
 and marks it `pending`, `stale`, or `complete`; `executedStages` must be empty.
-Present the stage plan before starting the run. A parse failure is a runtime failure,
-not an empty plan.
+This first look shows the store as it is, for the options it was given. A parse failure is
+a runtime failure, not an empty plan. Before the run, section 5 previews the plan of the
+exact command it will run; present that plan, not this one.
 
 ## 5. Run through the agreed stage
 
@@ -283,7 +284,27 @@ CAP_ARGS=()
 if [ -n "$MAX_COST_USD" ]; then
   CAP_ARGS=(--max-cost-usd "$MAX_COST_USD")
 fi
+```
 
+Preview the plan of the exact run with the same arguments. Route, candidate and API options
+change which stages are stale, so a preview without them can show complete stages that the
+run will replay and pay for:
+
+```bash
+"${RIGHTMODELER[@]}" init --plan \
+  --through "$THROUGH" \
+  --traces "$TRACES" \
+  "${ROUTE_ARGS[@]}" \
+  "${CANDIDATE_ARGS[@]}" \
+  "${API_ARGS[@]}" \
+  "${CAP_ARGS[@]}" \
+  --output json \
+  --repo "$REPO"
+```
+
+Read it as in section 4 and present its stage plan, then run:
+
+```bash
 if "${RIGHTMODELER[@]}" init \
   --yes \
   --through "$THROUGH" \
