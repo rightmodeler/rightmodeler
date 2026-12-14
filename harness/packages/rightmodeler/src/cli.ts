@@ -107,6 +107,7 @@ interface PipelineCommandOptions {
   evaluatorGateThreshold?: string;
   maxCostUsd?: string;
   maxConcurrency?: string;
+  judgeConcurrency?: string;
   pricingFile?: string;
   header?: string[];
   catalogReference?: string;
@@ -833,7 +834,14 @@ function addPipelineOptions(
         "--max-cost-usd <amount>",
         "optional hard spend cap in USD; omit to run uncapped so every case and judge cell completes",
       )
-      .option("--max-concurrency <n>", "maximum concurrent provider requests")
+      .option(
+        "--max-concurrency <n>",
+        "maximum concurrent provider requests on the candidates' route, and on the judge's when it is an API route",
+      )
+      .option(
+        "--judge-concurrency <n>",
+        "maximum concurrent calls of a judge on a login (default 2: each call starts a CLI process)",
+      )
       .option(
         "--pricing-file <path>",
         "JSON map from model id to per-token input and output USD, for catalogs without pricing",
@@ -1029,6 +1037,16 @@ function pipelineOptions(
   ) {
     throw invalidOption("--max-concurrency must be a positive integer");
   }
+  const judgeConcurrency =
+    local.judgeConcurrency === undefined
+      ? undefined
+      : Number(local.judgeConcurrency);
+  if (
+    judgeConcurrency !== undefined &&
+    (!Number.isSafeInteger(judgeConcurrency) || judgeConcurrency < 1)
+  ) {
+    throw invalidOption("--judge-concurrency must be a positive integer");
+  }
   const evaluatorGateThreshold =
     local.evaluatorGateThreshold === undefined
       ? undefined
@@ -1151,6 +1169,7 @@ function pipelineOptions(
     ...(local.judgeModel === undefined ? {} : { judgeModel: local.judgeModel }),
     maxCostUsd,
     maxConcurrency,
+    ...(judgeConcurrency === undefined ? {} : { judgeConcurrency }),
     pricingFilePath: local.pricingFile,
     ...(requestHeaders.size === 0
       ? {}
@@ -1595,6 +1614,7 @@ const PIPELINE_ARG_OPTIONS = [
   { flag: "--judge-model", key: "judgeModel", kind: "value" },
   { flag: "--max-cost-usd", key: "maxCostUsd", kind: "value" },
   { flag: "--max-concurrency", key: "maxConcurrency", kind: "value" },
+  { flag: "--judge-concurrency", key: "judgeConcurrency", kind: "value" },
   { flag: "--pricing-file", key: "pricingFile", kind: "path" },
   { flag: "--header", key: "header", kind: "repeated" },
   { flag: "--catalog-reference", key: "catalogReference", kind: "reference" },

@@ -2063,7 +2063,7 @@ describe("built CLI through plan routes", () => {
 
   // A failed judge call is named when it happens, once for each judge and
   // cause, and a judge on a login runs two calls at a time unless
-  // --max-concurrency says otherwise.
+  // --judge-concurrency says otherwise; --max-concurrency does not raise it.
   it("names failed judge calls as they happen, grouped, and runs a login judge two calls at a time", async () => {
     const run = await codexRouteRun(
       "judge-failures-visible",
@@ -2071,7 +2071,7 @@ describe("built CLI through plan routes", () => {
       "codex-login",
     );
 
-    const result = await runCli(run.args("init"), {
+    const result = await runCli(run.args("init", ["--max-concurrency", "6"]), {
       env: await codexEnv(run.root, "judge-failures", {
         PLAN_STUB_CODEX_FAULT: "crash",
       }),
@@ -2095,7 +2095,14 @@ describe("built CLI through plan routes", () => {
       codes.indexOf("judge_unusable"),
     );
     expect(warningMessages(result.stderr, "login_judge_concurrency")).toEqual([
-      "The codex-login judge runs at most 2 calls at a time, as each call starts a codex process; pass --max-concurrency <n> to raise it (it sets the limit for the candidates' route too).",
+      "The codex-login judge runs at most 2 calls at a time, as each call starts a codex process; pass --judge-concurrency <n> to raise it. --max-concurrency 6 sets the limit for the candidates' route only and does not apply to this judge.",
+    ]);
+    const plain = await runCli(run.args("estimate"), {
+      env: await codexEnv(run.root, "judge-failures-plain"),
+    });
+    expect(plain.code, plain.stderr).toBe(0);
+    expect(warningMessages(plain.stderr, "login_judge_concurrency")).toEqual([
+      "The codex-login judge runs at most 2 calls at a time, as each call starts a codex process; pass --judge-concurrency <n> to raise it.",
     ]);
     let active = new Set<number>();
     let most = 0;
@@ -2115,7 +2122,7 @@ describe("built CLI through plan routes", () => {
     expect(most).toBeLessThanOrEqual(2);
 
     const explicit = await runCli(
-      run.args("estimate", ["--max-concurrency", "3"]),
+      run.args("estimate", ["--judge-concurrency", "3"]),
       { env: await codexEnv(run.root, "judge-failures-explicit") },
     );
     expect(explicit.code, explicit.stderr).toBe(0);

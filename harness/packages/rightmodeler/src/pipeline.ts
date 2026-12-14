@@ -751,6 +751,8 @@ interface PipelineContext {
   apiKeyEnv: string;
   maxCostUsd?: number;
   maxConcurrency?: number;
+  // --judge-concurrency: the limit of a judge on a login.
+  judgeConcurrency?: number;
   includeFreeModels: boolean;
   includeNewer: boolean;
   releasedSince?: string;
@@ -798,6 +800,8 @@ export interface PipelineOptions {
   judgeModel?: string;
   maxCostUsd?: number;
   maxConcurrency?: number;
+  // --judge-concurrency: the limit of a judge on a login.
+  judgeConcurrency?: number;
   includeFreeModels?: boolean;
   includeNewer?: boolean;
   releasedSince?: string;
@@ -2359,6 +2363,7 @@ function createContext(options: PipelineOptions): PipelineContext {
     apiKeyEnv: options.apiKeyEnv ?? API_KEY_ENV_DEFAULT,
     maxCostUsd: options.maxCostUsd,
     maxConcurrency: options.maxConcurrency,
+    judgeConcurrency: options.judgeConcurrency,
     includeFreeModels: options.includeFreeModels ?? false,
     includeNewer: options.includeNewer ?? false,
     releasedSince: options.releasedSince,
@@ -2985,7 +2990,11 @@ async function routeCatalog(
   }
 }
 
-function routeHandle(context: PipelineContext, kind: RouteKind): RouteHandle {
+function routeHandle(
+  context: PipelineContext,
+  kind: RouteKind,
+  role: "candidates" | "judge" = "candidates",
+): RouteHandle {
   switch (kind) {
     case "api":
       if (context.baseUrl === undefined) throw missingProviderConfiguration();
@@ -3003,7 +3012,11 @@ function routeHandle(context: PipelineContext, kind: RouteKind): RouteHandle {
       return planRoute(kind, {
         priceList: context.catalogReference ?? DEFAULT_PLAN_PRICE_LIST,
         pricingOverrides: context.pricingOverrides,
-        maxConcurrency: context.maxConcurrency,
+        // A judge on a login has its own limit: each call starts a CLI process.
+        maxConcurrency:
+          role === "judge"
+            ? (context.judgeConcurrency ?? PLAN_ROUTE_CONCURRENCY)
+            : context.maxConcurrency,
         warning: (code, message) => context.reporter.warning(code, message),
         withhold: [context.apiKeyEnv, ...apiKeyVariables],
       });
@@ -3040,10 +3053,12 @@ function replayRoutes(context: PipelineContext): {
   const candidates = routeHandle(context, context.routes!.candidates);
   return {
     candidates,
+    // A judge on a login gets its own handle, so its limit is its own even
+    // when the candidates use the same login.
     judge:
-      context.routes!.judge === context.routes!.candidates
+      context.routes!.judge === "api" && context.routes!.candidates === "api"
         ? candidates
-        : routeHandle(context, context.routes!.judge),
+        : routeHandle(context, context.routes!.judge, "judge"),
   };
 }
 
@@ -4544,11 +4559,12 @@ function dropJudgeVendorCandidates(
 }
 
 // A judge on a login starts a CLI process for each call, so it runs a few at
-// a time unless --max-concurrency is given. One line says so.
+// a time unless --judge-concurrency is given. One line says so, and that
+// --max-concurrency does not raise it.
 function warnLoginJudgeConcurrency(context: PipelineContext): void {
   const judge = context.routes?.judge;
   if (
-    context.maxConcurrency !== undefined ||
+    context.judgeConcurrency !== undefined ||
     judge === undefined ||
     !isPlanRouteKind(judge)
   ) {
@@ -4556,7 +4572,7 @@ function warnLoginJudgeConcurrency(context: PipelineContext): void {
   }
   context.reporter.warning(
     "login_judge_concurrency",
-    `The ${judge} judge runs at most ${PLAN_ROUTE_CONCURRENCY} calls at a time, as each call starts a ${judge === "codex-login" ? "codex" : "claude"} process; pass --max-concurrency <n> to raise it (it sets the limit for the candidates' route too).`,
+    `The ${judge} judge runs at most ${PLAN_ROUTE_CONCURRENCY} calls at a time, as each call starts a ${judge === "codex-login" ? "codex" : "claude"} process; pass --judge-concurrency <n> to raise it.${context.maxConcurrency !== undefined && context.maxConcurrency > PLAN_ROUTE_CONCURRENCY ? ` --max-concurrency ${context.maxConcurrency} sets the limit for the candidates' route only and does not apply to this judge.` : ""}`,
   );
 }
 

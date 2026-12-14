@@ -210,7 +210,9 @@ publishes none; `--catalog-reference <url-or-path>` for an upstream model list t
 a catalog lacks, which on a plan route is the price list (by default Vercel AI Gateway's
 public list); `--header 'name: value'`, repeatable, for a gateway that routes on request
 headers, never for a secret; `--max-concurrency <n>` for the maximum concurrent provider
-requests, or on a plan route the maximum CLI processes at once, not a limit on calls;
+requests on the candidates' route (and an API judge's), or on a plan route the maximum CLI
+processes at once, not a limit on calls; `--judge-concurrency <n>` for a judge on a login,
+which runs 2 calls at a time by default whatever `--max-concurrency` says;
 `--matchers <path>` for a declarative matcher definitions JSON file; `--candidate <id>`,
 repeatable, to replay exactly the models the user names, in each family where each one fits
 every call site, at any price and whatever its release date (an installed CLI without
