@@ -483,6 +483,33 @@ describe("lookup-table app with tool and JSON reference cases", () => {
     expect(pricier.ledger.preferences).toEqual([]);
   });
 
+  it("reports a pricier named candidate on a tool loop as report only, with its confirmation blocker kept in the Confirm table", async () => {
+    const pricier = await run({
+      label: "lookup-tools-pricier-loop",
+      families: ["chat-agent"],
+      nextMoves: { "acme/max-1": "same" },
+      supportedParameters: capable("acme/max-1"),
+      args: ["--candidate", "acme/max-1"],
+    });
+
+    expect(pricier.result.code, pricier.result.stderr).toBe(0);
+    expect(JSON.parse(pricier.result.stdout)).toMatchObject({
+      recommendationExists: false,
+      reportOnlyExists: true,
+    });
+    expect(pricier.outcome("chat-agent")).toMatchObject({
+      decisionDisplay: "recommend (report only)",
+      confirmation: { status: "blocked", blocker: confirmationBlocker },
+    });
+    expect(pricier.report).toContain(
+      "\n| chat-agent | recommend (report only) | judge: ",
+    );
+    expect(pricier.report).toContain("\n## Blocked families\n\nNone.\n");
+    expect(pricier.report).toMatch(
+      /^\| chat-agent \| blocked \| 0 \| .* \| Missing --modeb-config for cascade confirmation\. \|$/mu,
+    );
+  });
+
   // triage.ts sets toolChoice, so its call site needs a recorded tool choice. Cases whose
   // lines lose tool_choice are left out by name; estimate plans the run without spending.
   for (const [label, dropped] of [

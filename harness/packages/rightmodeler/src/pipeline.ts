@@ -5725,8 +5725,9 @@ function buildFamilyOutcomes(
   return families;
 }
 
-// Display precedence: abstain, then "recommend (unconfirmed)" (set by the
-// confirm stage), then "recommend (gated)", then "recommend (report only)".
+// Display precedence: abstain, then "recommend (gated)", then "recommend
+// (report only)", then "recommend (unconfirmed)" (set by the confirm stage on
+// a family that would otherwise be recommended).
 export function familyDecision(
   verdict: FamilyVerdict,
   selection: WinnerSelection,
@@ -6386,17 +6387,7 @@ async function executeConfirm(
           confirmation,
         };
       }
-      const blocked = confirmation.status === "blocked";
-      return {
-        ...family,
-        confirmation,
-        effectiveRecommendation: blocked
-          ? false
-          : family.effectiveRecommendation,
-        decisionDisplay: blocked
-          ? ("recommend (unconfirmed)" as const)
-          : family.decisionDisplay,
-      };
+      return withConfirmation(family, confirmation);
     }
     return {
       ...family,
@@ -6416,6 +6407,25 @@ async function executeConfirm(
     confirmedFamilies,
   });
   return key;
+}
+
+// A blocked confirmation holds back a recommendation that would open a pull
+// request. A report-only family opens none, so it stays report only and its
+// blocker shows in the Confirm table alone.
+export function withConfirmation(
+  family: FamilyOutcome,
+  confirmation: NonNullable<FamilyOutcome["confirmation"]>,
+): FamilyOutcome {
+  const blocked =
+    confirmation.status === "blocked" && family.effectiveRecommendation;
+  return {
+    ...family,
+    confirmation,
+    effectiveRecommendation: blocked ? false : family.effectiveRecommendation,
+    decisionDisplay: blocked
+      ? "recommend (unconfirmed)"
+      : family.decisionDisplay,
+  };
 }
 
 export function familyNeedsConfirmation(
