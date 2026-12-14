@@ -755,6 +755,7 @@ interface PipelineContext {
   releasedUntil?: string;
   namedCandidates: readonly string[];
   excludedModels: readonly string[];
+  progressIntervalMs?: number;
   now?: Date;
   evaluator?: ResolvedEvaluatorConfig;
   modeBConfig?: ModeBConfig;
@@ -795,6 +796,8 @@ export interface PipelineOptions {
   releasedUntil?: string;
   namedCandidates?: readonly string[];
   excludedModels?: readonly string[];
+  // How often replay reports progress; 30 seconds unless a test sets it.
+  progressIntervalMs?: number;
   now?: Date;
   evaluator?: EvaluatorConfig;
   modeBConfigPath?: string;
@@ -2390,6 +2393,7 @@ function createContext(options: PipelineOptions): PipelineContext {
     excludedModels: [...new Set(options.excludedModels ?? [])].sort(
       compareText,
     ),
+    progressIntervalMs: options.progressIntervalMs,
     now: options.now,
     release: releasePolicy(
       policyFilePath === undefined ? undefined : readPolicyFile(policyFilePath),
@@ -5450,6 +5454,24 @@ async function executeReplay(
   });
   let completed = 0;
   let skipped = 0;
+  // Running counts for the progress events; nothing here is stored.
+  const progress = {
+    cells: { done: 0, total: 0 },
+    judgeCalls: { done: 0, total: 0 },
+    judgeFailures: 0,
+  };
+  const countedChat =
+    (chat: ReturnType<typeof judgeChat>): ReturnType<typeof judgeChat> =>
+    async (request) => {
+      try {
+        return await chat(request);
+      } catch (error) {
+        progress.judgeFailures += 1;
+        throw error;
+      } finally {
+        progress.judgeCalls.done += 1;
+      }
+    };
   const substituted: SubstitutedResponse[] = [];
   const blockedCellsByFamily = new Map<string, Set<string>>();
   const runCells = async (
@@ -5471,6 +5493,15 @@ async function executeReplay(
         const group = groupOf(stepId, candidate);
         groups.set(JSON.stringify(group), group);
       }
+      const cells =
+        candidates.length *
+        plan.cases.filter(
+          (replayCase) =>
+            replayCase.stepId === stepId && replayCase.corpusSplit === split,
+        ).length;
+      progress.cells.total += cells;
+      if (externalEvaluator === undefined)
+        progress.judgeCalls.total += 2 * cells;
     }
     for (const [key, group] of groups) {
       const familyAssignments = assignments.map((assignment) => ({
@@ -5485,10 +5516,14 @@ async function executeReplay(
           .filter(({ candidates }) => candidates.length > 0)
           .map(({ stepId }) => stepId),
       );
-      const judge =
+      const grouped =
         group.referenceFamily === undefined
           ? undefined
           : groupJudge(group as Parameters<typeof pickJudges>[1]);
+      const judge =
+        grouped === undefined
+          ? undefined
+          : { ...grouped, chat: countedChat(grouped.chat) };
       const result = await replayModeA({
         steps: replaySteps(split),
         cases: plan.cases,
@@ -5499,6 +5534,9 @@ async function executeReplay(
         store: context.store,
         budget,
         concurrency: context.maxConcurrency ?? 4,
+        onCell: () => {
+          progress.cells.done += 1;
+        },
       });
       substituted.push(...result.substituted);
       const budgetBlock = result.blocked.find(({ kind }) => kind === "budget");
@@ -5617,6 +5655,24 @@ async function executeReplay(
     }
   };
 
+  // A count read after the stage ends is dropped, so no event follows stage_completed.
+  let progressStopped = false;
+  const progressTimer = setInterval(() => {
+    void budget.state().then(
+      ({ spentUsd }) =>
+        progressStopped ||
+        context.reporter.progress({
+          event: "progress",
+          stage: "replay",
+          cells: { ...progress.cells },
+          judgeCalls: { ...progress.judgeCalls },
+          spentUsd,
+          judgeFailures: progress.judgeFailures,
+        }),
+      () => undefined,
+    );
+  }, context.progressIntervalMs ?? 30_000);
+  progressTimer.unref();
   try {
     await runCells("shortlist", candidates);
     const ledger = await readPipelineLedger(context);
@@ -5672,6 +5728,8 @@ async function executeReplay(
       await runPreferences();
     }
   } finally {
+    clearInterval(progressTimer);
+    progressStopped = true;
     warnSubstitutedResponses(context, substituted);
   }
   const key = artifactKey(context, "replay", `${inputDigestValue}-${runId}`);

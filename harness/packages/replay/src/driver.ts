@@ -104,6 +104,8 @@ export interface ReplayModeAInput {
   store: Store;
   budget: Budget;
   concurrency: number;
+  // Called once per cell when it is done, made now or already stored.
+  onCell?: () => void;
 }
 
 type SchemaCheck = Parameters<typeof validateNextMove>[0]["validate"];
@@ -1482,6 +1484,7 @@ export async function replayModeA(
       if (cell === undefined) return;
       try {
         await runCell(cell);
+        input.onCell?.();
       } catch (error) {
         failure ??= error;
         return;

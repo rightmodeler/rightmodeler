@@ -298,7 +298,10 @@ fi
 
 Parse every nonblank stdout line as one JSON object. Fail loudly with the line
 number if any line is invalid. Events are `stage_started`, `stage_completed`,
-`stage_skipped`, `warning`, and a final `result`. Preserve their order. Do not infer
+`stage_skipped`, `warning`, `progress`, and a final `result`. Preserve their order. During
+replay, `progress` arrives at most every 30 seconds with `cells` and `judgeCalls` (each `done` and
+`total`; the judge total assumes two calls per cell), `spentUsd` so far and `judgeFailures` so far;
+relay it to the user on a long run. A run shorter than 30 seconds sends none. Do not infer
 success from the presence of output; branch on `EXIT_CODE` first.
 
 This copy-pasteable parser validates the stream and prints each event:
