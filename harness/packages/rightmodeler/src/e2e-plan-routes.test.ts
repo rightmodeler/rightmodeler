@@ -574,9 +574,10 @@ describe("built CLI through plan routes", () => {
           ).length;
       const readsBefore = listReads();
       const chatsBefore = chatModels(stub.upstream).length;
-      const unchanged = await runCli([...args, "--judge", "claude-code"], {
-        env: planEnv(root, "switch-rerun"),
-      });
+      const unchanged = await runCli(
+        [...args, "--judge", "claude-code", "--no-same-vendor-judge"],
+        { env: planEnv(root, "switch-rerun") },
+      );
       expect([0, 1], unchanged.stderr).toContain(unchanged.code);
       expect(
         (JSON.parse(unchanged.stdout) as { executedStages: string[] })

@@ -92,7 +92,11 @@ async function startStub(
   return stub;
 }
 
-function initArgs(repo: string, url = `http://127.0.0.1:${port}/v1`): string[] {
+function initArgs(
+  repo: string,
+  url = `http://127.0.0.1:${port}/v1`,
+  extra: readonly string[] = [],
+): string[] {
   return [
     "init",
     "--traces",
@@ -111,6 +115,7 @@ function initArgs(repo: string, url = `http://127.0.0.1:${port}/v1`): string[] {
     "json",
     "--repo",
     repo,
+    ...extra,
   ];
 }
 
@@ -257,8 +262,9 @@ describe("a rerun with the judge on a login (signed in or out x newly listed mod
 
 describe("a candidate of the login judge's own vendor, left out by replay", () => {
   it("is never taken for a newly listed model, so a 0.8.1 store with a signed-out judge reruns nothing", async () => {
-    // A proxy lists acme/lite-1 as anthropic/lite-1, a candidate the claude-login judge's
-    // vendor rule leaves out.
+    // A proxy lists acme/lite-1 as anthropic/lite-1, a candidate the claude-login judge
+    // leaves out under --no-same-vendor-judge.
+    const strict = ["--no-same-vendor-judge"];
     const upstream = await startStub([]);
     const proxy: Server = createServer(async (request, response) => {
       const chunks: Buffer[] = [];
@@ -290,7 +296,7 @@ describe("a candidate of the login judge's own vendor, left out by replay", () =
       await cp(baseRoot, copy, { recursive: true });
       const repo = join(copy, "demo-app");
       const built = await runCli(
-        initArgs(repo, url),
+        initArgs(repo, url, strict),
         planEnv("own-vendor-base"),
       );
       expect([0, 1], built.stderr).toContain(built.code);
@@ -305,7 +311,7 @@ describe("a candidate of the login judge's own vendor, left out by replay", () =
       void selectedCandidates;
       await writeCheckpoint(store, "project", "replay", replay);
       const settle = await runCli(
-        initArgs(repo, url),
+        initArgs(repo, url, strict),
         planEnv("own-vendor-settle"),
       );
       expect(
@@ -314,7 +320,7 @@ describe("a candidate of the login judge's own vendor, left out by replay", () =
       ).toEqual(["aggregate", "confirm", "report"]);
 
       const rerun = await runCli(
-        initArgs(repo, url),
+        initArgs(repo, url, strict),
         planEnv("own-vendor-rerun", { PLAN_STUB_FAULT: "logged-out" }),
       );
       expect(rerun.code, rerun.stderr).toBe(built.code);
