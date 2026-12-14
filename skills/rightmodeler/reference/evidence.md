@@ -201,6 +201,10 @@ not replayed either and the run warns `family_holdout_below_minimum`. The report
 family under Blocked families as `not-replayed` with what to do, with no gate rows and a replay
 sample size of 0.
 
+Scrubbing replaces each email address and phone number in the traces with `[REDACTED:email]` or
+`[REDACTED:phone]`, in the accepted output too, so candidates are graded against the placeholder;
+the run warns `scrub_in_expected_output` once per family that has such cases, with their count.
+
 A candidate whose blended list price is above the recorded model's at any call site of the family
 with a known recorded price is report only (`report_only_candidate`, before any spend, once per
 candidate naming each such family). It goes

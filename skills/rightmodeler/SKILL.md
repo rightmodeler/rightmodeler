@@ -448,11 +448,15 @@ relay the report's `## Model routes` section, and say that spend on a plan route
 list-price equivalent drawn from the plan's allowance, not a bill. Report every `warning`
 event with its `code` and `message`; on a plan route these include `plan_route_key_withheld`,
 `plan_usage_warning`, `codex_global_instructions`, `judge_vendor_candidates_dropped`,
-`same_vendor_judge`, and `plan_route_cases_left_out`. Any command can add `skill_outdated` when an installed copy of
+`same_vendor_judge`, `plan_model_excluded` (the Claude models the login route leaves out), and
+`plan_route_cases_left_out`. `init` and `estimate` can add `saved_model_route` and
+`saved_model_route_not_used` (section 5). Any command can add `skill_outdated` when an installed copy of
 this skill is older than the CLI. Candidate selection can add `release_window_skipped`,
 `shortlist_no_recent_candidates`, `shortlist_no_cheaper_candidates`,
 `family_holdout_below_minimum`, `shortlist_candidate_left_out`,
-`shortlist_no_capable_candidates`, `newer_release_date_unknown`, `report_only_candidate`, and
+`shortlist_no_capable_candidates`, `newer_release_date_unknown`, `report_only_candidate`,
+`scrub_in_expected_output` (scrubbing put a placeholder in accepted outputs, so a family whose
+answer is an email address or phone number is graded against the placeholder), and
 `scanned_model_not_in_catalog` (the model written in the code is not in the catalog, so the model
 the recorded cases ran is used, and `apply` will not edit that call). Planning can add
 `family_cases_left_out` and `recorded_messages_not_replayable`, which say how many cases were left

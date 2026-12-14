@@ -1281,6 +1281,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
   );
   reportNewerAndPricierCandidates(context, plan, known, candidates);
   reportFamiliesNotReplayed(context, plan, known, candidates);
+  reportScrubbedExpectedOutputs(context, plan);
   const referenceFamilyByStepId = referenceFamiliesByStep(
     plan,
     candidates,
@@ -4769,6 +4770,34 @@ function reportNewerAndPricierCandidates(
   }
 }
 
+// Scrubbing replaces each email address and phone number in the traces with
+// one placeholder, also in the accepted output a candidate is graded against.
+// A family whose answer is such a value is then graded against the
+// placeholder; the run says so, once per family.
+function reportScrubbedExpectedOutputs(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+): void {
+  const counts = new Map<string, { scrubbed: number; cases: number }>();
+  for (const { family, referenceOutput } of plan.cases) {
+    const count = counts.get(family) ?? { scrubbed: 0, cases: 0 };
+    counts.set(family, count);
+    count.cases += 1;
+    if (/\[REDACTED:(?:email|phone)\]/u.test(JSON.stringify(referenceOutput))) {
+      count.scrubbed += 1;
+    }
+  }
+  for (const [family, { scrubbed, cases }] of [...counts].sort(
+    ([left], [right]) => compareText(left, right),
+  )) {
+    if (scrubbed === 0) continue;
+    context.reporter.warning(
+      "scrub_in_expected_output",
+      `Family ${family}: the accepted output of ${scrubbed} of ${cases} replayed cases holds a scrub placeholder ([REDACTED:email] or [REDACTED:phone]) where the traces had an email address or phone number, so candidates are graded against the placeholder, not the value. rightmodeler has no option to keep those values; a family whose answer is such a value cannot be validated on these traces.`,
+    );
+  }
+}
+
 // A family that is skipped before any replay, because its recorded model is
 // the cheapest priced one or its held-out half is too small, is named with
 // why and what to do.
@@ -5057,6 +5086,7 @@ async function executeReplay(
   );
   reportNewerAndPricierCandidates(context, plan, known, candidates);
   reportFamiliesNotReplayed(context, plan, known, candidates);
+  reportScrubbedExpectedOutputs(context, plan);
   const referenceFamilyByStepId = referenceFamiliesByStep(
     plan,
     candidates,
