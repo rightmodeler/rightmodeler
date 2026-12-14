@@ -1254,7 +1254,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
             callable ?? known,
             context.approvedRunSpecDigest,
           ),
-          emptiedByWindow: new Set<string>(),
+          emptiedByWindow: new Map<string, number>(),
         };
   const candidates = dropJudgeVendorCandidates(
     context,
@@ -4277,7 +4277,9 @@ export function replayCandidates(
   judgeVendor?: string,
 ): {
   readonly shortlists: StepShortlist[];
-  readonly emptiedByWindow: ReadonlySet<string>;
+  // The steps the release window emptied, each with how many of the models
+  // it left out have no release date.
+  readonly emptiedByWindow: ReadonlyMap<string, number>;
   // The lists before a login judge's vendor was left out, which its warning
   // names.
   readonly judgeVendorShortlists?: StepShortlist[];
@@ -4382,10 +4384,13 @@ export function replayCandidates(
       ranked.set(assignment.stepId, assignment);
     }
   }
+  // The undated count is only for the messages; the stored lists keep their
+  // shape.
+  const undatedByStepId = new Map<string, number>();
   const shortlisted = shortlist(steps, shortlistModels, options).map(
     (assignment) => {
       const familyRanked = ranked.get(assignment.stepId);
-      const counted =
+      const { droppedUndated = 0, ...counted } =
         familyRanked === undefined
           ? assignment
           : {
@@ -4393,14 +4398,16 @@ export function replayCandidates(
               candidates: familyRanked.candidates,
               droppedByTop: familyRanked.droppedByTop,
               droppedByReleaseWindow: familyRanked.droppedByReleaseWindow,
+              droppedUndated: familyRanked.droppedUndated,
             };
+      undatedByStepId.set(assignment.stepId, droppedUndated);
       return {
         ...counted,
         candidates: counted.candidates.map(({ id }) => catalogById.get(id)!),
       };
     },
   );
-  const emptiedByWindow = new Set(
+  const emptiedByWindow = new Map(
     shortlisted
       .filter(
         ({ candidates, droppedByReleaseWindow, abstention }) =>
@@ -4408,7 +4415,7 @@ export function replayCandidates(
           candidates.length === 0 &&
           droppedByReleaseWindow > 0,
       )
-      .map(({ stepId }) => stepId),
+      .map(({ stepId }) => [stepId, undatedByStepId.get(stepId)!] as const),
   );
   // A swap has to work at every call site of its family, so a step that no
   // model can serve leaves the whole family without a candidate.
@@ -4740,7 +4747,7 @@ function reportCandidateSelection(
   plan: z.infer<typeof replayPlanSchema>,
   candidates: readonly StepShortlist[],
   window: ReleaseWindow | undefined,
-  emptiedByWindow: ReadonlySet<string>,
+  emptiedByWindow: ReadonlyMap<string, number>,
 ): void {
   const familyByStepId = new Map(
     plan.steps.map(({ stepId, family }) => [stepId, family] as const),
@@ -4761,21 +4768,27 @@ function reportCandidateSelection(
     const familySteps = steps.filter(
       ({ stepId }) => familyByStepId.get(stepId) === family,
     );
-    const droppedByWindow = Math.max(
-      0,
-      ...familySteps
-        .filter(({ stepId }) => emptiedByWindow.has(stepId))
-        .map((step) => step.droppedByReleaseWindow),
-    );
+    const [emptied] = familySteps
+      .filter(({ stepId }) => emptiedByWindow.has(stepId))
+      .sort(
+        (left, right) =>
+          right.droppedByReleaseWindow - left.droppedByReleaseWindow,
+      );
+    const droppedByWindow = emptied?.droppedByReleaseWindow ?? 0;
     if (
       familySteps.every((step) => step.candidates.length === 0) &&
       droppedByWindow > 0
     ) {
+      // A model with no release date is never inside a window, so an earlier
+      // --released-since cannot bring it back.
+      const undated = emptiedByWindow.get(emptied!.stepId)!;
+      const models = `${droppedByWindow} ${plan.includeNewer ? "" : "cheaper "}${droppedByWindow === 1 ? "model" : "models"}`;
+      const missed = `Family ${family}: no model cheaper than the current model${plan.includeNewer ? ", or released after it," : ""} was released ${windowText}`;
       context.reporter.warning(
         "shortlist_no_recent_candidates",
-        plan.includeNewer
-          ? `Family ${family}: no model cheaper than the current model, or released after it, was released ${windowText} (${droppedByWindow} ${droppedByWindow === 1 ? "model" : "models"} left out); pass an earlier --released-since, or name models with --candidate.`
-          : `Family ${family}: no model cheaper than the current model was released ${windowText} (${droppedByWindow} cheaper ${droppedByWindow === 1 ? "model" : "models"} left out); pass an earlier --released-since, or name models with --candidate.`,
+        undated === droppedByWindow
+          ? `${missed}, and the catalog gives the ${models} it left out no release date; name models with --candidate, or pass --catalog-reference <url> with a model list that publishes release dates.`
+          : `${missed} (${models} left out${undated === 0 ? "" : `, ${undated} of them with no release date`}); pass an earlier --released-since, or name models with --candidate.`,
       );
     }
     const reasons = new Map<string, string>();
@@ -4795,15 +4808,19 @@ function reportCandidateSelection(
     }
   }
   if (steps.some((step) => step.candidates.length > 0)) return;
-  if (steps.some(({ stepId }) => emptiedByWindow.has(stepId))) {
+  const emptied = steps.filter(({ stepId }) => emptiedByWindow.has(stepId));
+  if (emptied.length > 0) {
+    const undated = emptied.every(
+      ({ stepId, droppedByReleaseWindow }) =>
+        emptiedByWindow.get(stepId) === droppedByReleaseWindow,
+    );
     throw new ProtocolError({
       exitCode: 2,
       code: "no_recent_candidates",
-      message: plan.includeNewer
-        ? `No model cheaper than a recorded model, or released after it, was released ${windowText}, so there is nothing to replay.`
-        : `No model cheaper than a recorded model was released ${windowText}, so there is nothing to replay.`,
-      remedy:
-        "Pass an earlier --released-since (a date such as 2026-01-01, or a number of days such as 365d), name the models to try with --candidate <id>, or, if the catalog's release dates are placeholders, pass --catalog-reference <url> with a model list that publishes real ones.",
+      message: `No model cheaper than a recorded model${plan.includeNewer ? ", or released after it," : ""} was released ${windowText}${undated ? ", and the catalog gives every model the window left out no release date" : ""}, so there is nothing to replay.`,
+      remedy: undated
+        ? "Name the models to try with --candidate <id>, or pass --catalog-reference <url> with a model list that publishes release dates."
+        : "Pass an earlier --released-since (a date such as 2026-01-01, or a number of days such as 365d), name the models to try with --candidate <id>, or, if the catalog's release dates are placeholders, pass --catalog-reference <url> with a model list that publishes real ones.",
     });
   }
   if (leftOut.size > 0) {
@@ -5097,7 +5114,7 @@ async function executeReplay(
             callable ?? known,
             context.approvedRunSpecDigest,
           ),
-          emptiedByWindow: new Set<string>(),
+          emptiedByWindow: new Map<string, number>(),
         };
   const candidates = dropJudgeVendorCandidates(
     context,

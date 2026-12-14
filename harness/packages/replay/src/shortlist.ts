@@ -47,6 +47,8 @@ export interface StepShortlist {
   droppedFreeModels: number;
   droppedByOutputCeiling: number;
   droppedByReleaseWindow: number;
+  // Of droppedByReleaseWindow, the models with no release date.
+  droppedUndated?: number;
   resolvedCurrentModelId?: string;
   currentModelSource?: "traces";
   namedCandidatesLeftOut?: readonly { modelId: string; reason: string }[];
@@ -304,6 +306,11 @@ export function shortlist(
               (window.before === undefined || releasedAt < window.before),
           );
     const inWindow = insideWindow(qualified);
+    const droppedUndated =
+      window === undefined
+        ? 0
+        : qualified.filter(({ releasedAt }) => typeof releasedAt !== "number")
+            .length;
     const newerInWindow = insideWindow(newer);
     const ranked =
       window === undefined
@@ -360,6 +367,7 @@ export function shortlist(
         qualified.length -
         inWindow.length +
         (newer.length - newerInWindow.length),
+      ...(droppedUndated === 0 ? {} : { droppedUndated }),
       ...(resolvedCurrentModelId === undefined
         ? {}
         : { resolvedCurrentModelId }),

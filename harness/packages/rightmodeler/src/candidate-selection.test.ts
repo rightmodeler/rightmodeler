@@ -499,6 +499,73 @@ describe("candidate selection", { timeout: 120_000 }, () => {
     ]);
   });
 
+  // Exhaustive over the cheaper models the window leaves out: all dated before
+  // it, all with no release date, or one of each.
+  it.each([
+    {
+      name: "all dated before the window",
+      undated: [],
+      warning:
+        "Family summarize: no model cheaper than the current model was released on or after 2026-07-17 (2 cheaper models left out); pass an earlier --released-since, or name models with --candidate.",
+      message:
+        "No model cheaper than a recorded model was released on or after 2026-07-17, so there is nothing to replay.",
+      remedy:
+        "Pass an earlier --released-since (a date such as 2026-01-01, or a number of days such as 365d), name the models to try with --candidate <id>, or, if the catalog's release dates are placeholders, pass --catalog-reference <url> with a model list that publishes real ones.",
+    },
+    {
+      name: "all with no release date",
+      undated: ["acme/lite-1", "acme/small-1"],
+      warning:
+        "Family summarize: no model cheaper than the current model was released on or after 2026-07-17, and the catalog gives the 2 cheaper models it left out no release date; name models with --candidate, or pass --catalog-reference <url> with a model list that publishes release dates.",
+      message:
+        "No model cheaper than a recorded model was released on or after 2026-07-17, and the catalog gives every model the window left out no release date, so there is nothing to replay.",
+      remedy:
+        "Name the models to try with --candidate <id>, or pass --catalog-reference <url> with a model list that publishes release dates.",
+    },
+    {
+      name: "one dated before the window, one with no release date",
+      undated: ["acme/lite-1"],
+      warning:
+        "Family summarize: no model cheaper than the current model was released on or after 2026-07-17 (2 cheaper models left out, 1 of them with no release date); pass an earlier --released-since, or name models with --candidate.",
+      message:
+        "No model cheaper than a recorded model was released on or after 2026-07-17, so there is nothing to replay.",
+      remedy:
+        "Pass an earlier --released-since (a date such as 2026-01-01, or a number of days such as 365d), name the models to try with --candidate <id>, or, if the catalog's release dates are placeholders, pass --catalog-reference <url> with a model list that publishes real ones.",
+    },
+  ])(
+    "says when the models the window left out have no release date: $name",
+    async ({ undated, warning, message, remedy }) => {
+      const datesStub = await stubModule.startStubProvider({
+        port: 0,
+        releasedDaysAgo: Object.fromEntries(
+          undated.map((id) => [id, Number.NaN]),
+        ),
+      });
+      try {
+        const { estimate, warnings } = await project({
+          port: datesStub.port,
+          released: {
+            "acme/lite-1": "2026-01-01",
+            "acme/small-1": "2026-02-01",
+            ...Object.fromEntries(undated.map((id) => [id, "no date"])),
+          },
+        });
+
+        await expect(estimate()).rejects.toMatchObject({
+          exitCode: 2,
+          code: "no_recent_candidates",
+          message,
+          remedy,
+        });
+        expect(warnings).toEqual([
+          { code: "shortlist_no_recent_candidates", message: warning },
+        ]);
+      } finally {
+        await datesStub.close();
+      }
+    },
+  );
+
   it("gives the family's slot to a model every call site can use when the cheapest is too narrow for one", async () => {
     const narrowStub = await stubModule.startStubProvider({
       port: 0,
