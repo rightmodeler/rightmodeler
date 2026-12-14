@@ -2016,7 +2016,7 @@ describe("CLI model route question", () => {
       const clis = await planClis(root, ["claude", "codex"]);
       await saveModelRoute({ repo }, otherUnset);
       const run = terminal(homeDir, [""], clis.env, tty);
-      const plan = args.includes("--plan");
+      const plan = (args as readonly string[]).includes("--plan");
 
       expect(
         await executeCli(
