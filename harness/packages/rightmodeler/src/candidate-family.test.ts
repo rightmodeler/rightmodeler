@@ -6,6 +6,7 @@ import {
   cutForHoldout,
   dropJudgeVendorCandidates,
   replayCandidates,
+  replayCandidatesForJudge,
 } from "./pipeline.js";
 import { Reporter } from "./protocol.js";
 
@@ -343,33 +344,51 @@ describe("candidates a family's held-out cases can carry (exhaustive)", () => {
 
 describe("candidates with the judge on a login, refilled (exhaustive)", () => {
   // The judge vendor's models among the three cheapest {0, 1, 2, 3} x other
-  // vendors' cheaper models after them {0, 2} x judge route.
+  // vendors' cheaper models after them {0, 2} x judge route x the rule that
+  // leaves them out: always, or under the same-vendor rule when the login
+  // offers no other judge.
   const vendors = { "codex-login": "openai", "claude-login": "anthropic" };
-  for (const judge of ["api", "codex-login", "claude-login"] as const) {
+  const cells = [
+    { judge: "api", sameVendor: false },
+    { judge: "codex-login", sameVendor: false },
+    { judge: "claude-login", sameVendor: false },
+    { judge: "codex-login", sameVendor: true },
+    { judge: "claude-login", sameVendor: true },
+  ] as const;
+  for (const { judge, sameVendor } of cells) {
     for (const count of [0, 1, 2, 3]) {
-      it(`judge ${judge}, ${count} of the three cheapest from the login's vendor`, () => {
+      it(`judge ${judge}${sameVendor ? " under the same-vendor rule with no other judge" : ""}, ${count} of the three cheapest from the login's vendor`, () => {
         for (const others of [0, 2]) {
           const vendor = judge === "api" ? "openai" : vendors[judge];
           const catalog = judgeVendorCatalog(vendor, count, others);
           const routerPlan = plan([{ family: "router", needs: "text" }]);
-          const { context, warnings } = judgeContext(judge);
-          const selection = replayCandidates(
-            routerPlan,
-            catalog,
-            undefined,
-            window,
-            judge === "api" ? undefined : vendor,
+          const { context, warnings } = judgeContext(
+            judge,
+            sameVendor ? vendor : undefined,
           );
+          // A login whose only model is the candidate's own vendor's judge,
+          // or none at all under the same-vendor rule.
+          const judgeCatalog = sameVendor
+            ? []
+            : [model(`${vendor}/judge-1`, 20)];
           let ids: string[] = [];
           let code: unknown;
           try {
+            const selection = replayCandidatesForJudge(
+              context,
+              routerPlan,
+              catalog,
+              undefined,
+              window,
+              judgeCatalog,
+            );
             ids = candidateIds(
               dropJudgeVendorCandidates(
                 context,
                 routerPlan,
                 catalog,
                 selection.shortlists,
-                [model(`${vendor}/judge-1`, 20)],
+                judgeCatalog,
                 selection.judgeVendorShortlists,
               ),
             )[0]!;
@@ -399,7 +418,7 @@ describe("candidates with the judge on a login, refilled (exhaustive)", () => {
           );
           if (judge !== "api" && count > 0) {
             expect(warnings[0]!.message, cell).toMatch(
-              `Candidates ${judgeVendorIds.join(", ")} were left out: the judge runs through ${judge} (${vendor}), and it must come from another vendor than the candidate. To keep them, `,
+              `Candidates ${judgeVendorIds.join(", ")} were left out: the judge runs through ${judge} (${vendor}), and ${sameVendor ? "a judge from the same vendor is never one of the two models compared, and the login offers no other model" : "it must come from another vendor than the candidate"}. To keep them, `,
             );
           }
         }
