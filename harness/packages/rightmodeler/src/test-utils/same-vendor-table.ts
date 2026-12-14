@@ -201,7 +201,10 @@ export function sameVendorTable(
             const value = JSON.parse(line) as { event?: string; code: string };
             if (
               value.event === "warning" &&
-              value.code !== "call_sites_collapsed"
+              value.code !== "call_sites_collapsed" &&
+              // Says how many calls a login judge runs at a time, whatever
+              // the judge-vendor rule does.
+              value.code !== "login_judge_concurrency"
             ) {
               warnings.add(value.code);
             }
