@@ -56,7 +56,7 @@ A family shown as `recommend (report only)` cleared every release gate with a ca
 - A key into a lookup table of yours that is written exactly as a catalog id, as in `model: modelFor("acme/large-1")` with a table keyed by model ids, looks the same as a helper that passes the id on, so `apply` replaces the key with the candidate's id, which the table may not hold. Check the table in the draft pull request.
 - A provider method, as in `openai.chat("...")` or `gateway.languageModel("...")`, and a template literal are not edited (`model_outside_call`).
 
-Rerunning `apply` for the same evidence returns the same open pull request with `status: "existing"` and requests reviewers again only if the first attempt left no record of them.
+Rerunning `apply` for the same swap set (the same families, recorded models and candidates) on the same traces returns the same pull request with `status: "existing"`, even after a new commit or after `main` moves, and requests reviewers again only if the first attempt left no record of them. A store written before 0.8.2 matches its earlier pull requests only on the same commit.
 
 ## Refusal codes
 
@@ -69,7 +69,8 @@ Apply:
 - `no_confirmed_recommendation`: no recommended family has confirmed or not-required cascade evidence. A family whose replayed steps follow the model's own earlier tool calls needs confirmation, so it shows `recommend (unconfirmed)` and is left out until `confirm` runs with `--modeb-config` (see [Mode B](modeb.md)).
 - `release_gate_failed`: at least one release gate is not green.
 - `inconsistent_evidence`: the selected families do not share one evidence revision, corpus and gate policy.
-- `previously_rejected`: this evidence and swap set was previously rejected and needs new evidence before it can be proposed again.
+- `previously_rejected`: an earlier pull request, named in the message and in `detail.prNumber`, proposed this swap set on the same traces and was closed without merging. Run `init` with new traces, or name another model with `--candidate`.
+- `previously_rolled_back`: an earlier pull request merged this swap set and `rollback` restored the files (`detail.prNumber` and `detail.rollbackPrNumber`). Run `init` with new traces, or name another model with `--candidate`.
 - `stale_evidence`: the evidence revision does not match the repository `HEAD`, or the remote base moved beyond it; re-prove before applying.
 - `detached_head`: the repository has no current branch to use as the pull request base.
 - `dirty_worktree`: a file the swap touches has uncommitted changes; commit or stash them before applying.

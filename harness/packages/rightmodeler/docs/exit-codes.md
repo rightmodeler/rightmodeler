@@ -13,7 +13,7 @@ rightmodeler reserves exit codes `0` through `3` for machine-readable outcomes. 
 ## Apply
 
 - `0`: changes were applied, or a dry run was clean.
-- `1`: the change was refused by a machine gate, including `candidate_costs_more` for a report-only result (see [GitHub](github.md)).
+- `1`: the change was refused by a machine gate, including `candidate_costs_more` for a report-only result, and `previously_rejected` or `previously_rolled_back` for a swap set that an earlier pull request proposed on the same traces (see [GitHub](github.md)).
 - `2`: no completed run in the store (for example `stage_not_completed`); the JSON error on standard error names the remedy.
 - `10` or greater: runtime failure.
 

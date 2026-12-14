@@ -283,6 +283,8 @@ function applyVerdict(
     readonly toModel?: string;
     readonly contentHash?: string;
     readonly candidatePrice?: number | null;
+    readonly revision?: string;
+    readonly corpusVersionId?: string;
   } = {},
 ): ApplyVerdict {
   const stepRecord: StepRecord = {
@@ -303,8 +305,8 @@ function applyVerdict(
     releaseGates: options.releaseGates ?? greenGates(),
     cascadeStatus: options.cascadeStatus ?? "confirmed",
     evidence: {
-      revision: harness.head,
-      corpusVersionId: "corpus-version-9",
+      revision: options.revision ?? harness.head,
+      corpusVersionId: options.corpusVersionId ?? "corpus-version-9",
     },
     swaps: [
       {
@@ -620,6 +622,48 @@ async function lifecycleEvents(store: FsStore): Promise<LifecycleEvent[]> {
     events.push(lifecycleEventSchema.parse(value));
   }
   return events;
+}
+
+// Writes a lifecycle fact as watch or rollback would, for a pull request of this harness.
+async function recordFact(
+  harness: TestHarness,
+  kind: LifecycleEvent["kind"],
+  prNumber: number,
+  runSpecDigest: string,
+  detail: Record<string, unknown>,
+): Promise<void> {
+  const event = lifecycleEventSchema.parse({
+    eventId: `${kind}-${prNumber}`,
+    prNumber,
+    repo: `${owner}/${repo}`,
+    familyIds: [harness.stepRecord.family],
+    kind,
+    evidence: {
+      revision: harness.head,
+      corpusVersionId: "corpus-version-9",
+      gatePolicyVersion: "gate-policy-7",
+    },
+    runSpecDigest,
+    createdAt: "9999-01-01T00:00:00.000Z",
+    detail,
+  });
+  await harness.store.putImmutable(
+    factKey("project", event.eventId),
+    Buffer.from(canonicalJson(event), "utf8"),
+  );
+}
+
+function recordMerged(
+  harness: TestHarness,
+  applied: { readonly prNumber: number; readonly runSpecDigest: string },
+): Promise<void> {
+  return recordFact(
+    harness,
+    "pr_merged",
+    applied.prNumber,
+    applied.runSpecDigest,
+    {},
+  );
 }
 
 describe("applySwaps", () => {
@@ -1607,6 +1651,161 @@ describe("applySwaps", () => {
     ]);
     expect(githubWrites(harness.stub)).toHaveLength(writesAfterFirstApply);
     expect(pullCreationHits(harness.stub)).toHaveLength(1);
+  });
+
+  // Exhaustive over the earlier pull request's outcome and what changed since: the same
+  // swap set on the same corpus is the same proposal whatever the commit.
+  const sinceChanges = [
+    "nothing",
+    "a README commit",
+    "a commit in the swapped file",
+    "new traces",
+    "another candidate",
+  ] as const;
+  it.each([
+    { outcome: "open", same: { status: "existing" } },
+    { outcome: "closed unmerged", same: { code: "previously_rejected" } },
+    { outcome: "merged", same: { status: "existing" } },
+    {
+      outcome: "merged then rolled back",
+      same: { code: "previously_rolled_back" },
+    },
+  ] as const)(
+    "exhaustive: an earlier $outcome pull request for the same swap set",
+    async ({ outcome, same }) => {
+      for (const change of sinceChanges) {
+        const harness = await createHarness();
+        const first = requireApplied(
+          await runApply(harness, [applyVerdict(harness)]),
+        );
+        const record = (
+          kind: LifecycleEvent["kind"],
+          prNumber: number,
+          runSpecDigest: string,
+          detail: Record<string, unknown>,
+        ) => recordFact(harness, kind, prNumber, runSpecDigest, detail);
+        if (outcome === "closed unmerged") {
+          await record("pr_closed_rejected", 1, first.runSpecDigest, {
+            reason: "closed_unmerged",
+          });
+        }
+        if (outcome === "merged" || outcome === "merged then rolled back") {
+          await record("pr_merged", 1, first.runSpecDigest, {});
+        }
+        if (outcome === "merged then rolled back") {
+          await record("pr_opened", 2, "f".repeat(64), {
+            operation: "rollback",
+            originalPrNumber: 1,
+            branch: "rightmodeler/rollback-1-ffffffff",
+            title: `Revert "${first.title}"`,
+          });
+        }
+
+        let options: Parameters<typeof applyVerdict>[1] = {};
+        if (
+          change === "a README commit" ||
+          change === "a commit in the swapped file"
+        ) {
+          const path = change === "a README commit" ? "README.md" : sourcePath;
+          const content = `${await readFile(join(harness.repoDir, path), "utf8")}\n// Typo fix.\n`;
+          await writeFile(join(harness.repoDir, path), content);
+          await git(harness.repoDir, [
+            "-c",
+            "user.name=Fixture Author",
+            "-c",
+            "user.email=fixture@example.com",
+            "commit",
+            "-am",
+            "docs: typo",
+          ]);
+          options = {
+            revision: await git(harness.repoDir, ["rev-parse", "HEAD"]),
+            ...(path === sourcePath
+              ? {
+                  contentHash: createHash("sha256")
+                    .update(content.replaceAll("\r\n", "\n"))
+                    .digest("hex"),
+                }
+              : {}),
+          };
+        }
+        if (change === "new traces") {
+          options = { corpusVersionId: "corpus-version-10" };
+        }
+        if (change === "another candidate") {
+          options = { toModel: "acme/tiny-1" };
+        }
+
+        const result = await runApply(
+          harness,
+          [applyVerdict(harness, options)],
+          true,
+        );
+
+        if (change === "new traces" || change === "another candidate") {
+          expect(result.status, `${outcome}, ${change}`).toBe("dry_run");
+        } else if ("status" in same) {
+          expect(result, `${outcome}, ${change}`).toMatchObject({
+            status: same.status,
+            prNumber: first.prNumber,
+            branch: first.branch,
+          });
+        } else {
+          expect(result, `${outcome}, ${change}`).toMatchObject({
+            status: "refused",
+            reasons: [
+              expect.objectContaining({
+                code: same.code,
+                message: expect.stringContaining(`#${first.prNumber}`),
+                detail: expect.objectContaining({ prNumber: first.prNumber }),
+              }),
+            ],
+          });
+        }
+        expect(pullCreationHits(harness.stub)).toHaveLength(1);
+      }
+    },
+  );
+
+  it("refuses a swap set that merged and was rolled back, after an unrelated commit", async () => {
+    const harness = await createHarness();
+    const first = requireApplied(
+      await runApply(harness, [applyVerdict(harness)]),
+    );
+    await control(harness.stub, "/__test/merge", {
+      ...repository,
+      pullNumber: first.prNumber,
+    });
+    await recordMerged(harness, first);
+    const rolledBack = requireRolledBack(
+      await runRollback(harness, first.prNumber),
+    );
+    await writeFile(join(harness.repoDir, "README.md"), "Typo fix.\n");
+    await git(harness.repoDir, [
+      "-c",
+      "user.name=Fixture Author",
+      "-c",
+      "user.email=fixture@example.com",
+      "commit",
+      "-am",
+      "docs: typo",
+    ]);
+    const revision = await git(harness.repoDir, ["rev-parse", "HEAD"]);
+
+    const refused = requireRefused(
+      await runApply(harness, [applyVerdict(harness, { revision })], true),
+    );
+
+    expect(refused.reasons).toEqual([
+      {
+        code: "previously_rolled_back",
+        message: `Pull request #${first.prNumber} merged this swap set and #${rolledBack.prNumber} rolled it back, so rightmodeler does not propose it again on the same traces. Run init with new traces, or name another model with --candidate.`,
+        detail: {
+          prNumber: first.prNumber,
+          rollbackPrNumber: rolledBack.prNumber,
+        },
+      },
+    ]);
   });
 
   it("bounds rendered case IDs and reports omitted invalid IDs", async () => {

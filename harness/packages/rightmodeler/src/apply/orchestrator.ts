@@ -195,6 +195,7 @@ export type ApplyRefusalCode =
   | "release_gate_failed"
   | "inconsistent_evidence"
   | "previously_rejected"
+  | "previously_rolled_back"
   | "stale_evidence"
   | "detached_head"
   | "dirty_worktree"
@@ -779,26 +780,87 @@ function recordedReviewers(
   };
 }
 
+interface SwapTriple {
+  readonly familyId: string;
+  readonly fromModel: string;
+  readonly toModel: string;
+}
+
+function swapTriples(verdicts: readonly ApplyVerdict[]): SwapTriple[] {
+  const triples = new Map<string, SwapTriple>();
+  for (const { verdict, swaps } of verdicts) {
+    for (const { fromModel, toModel } of swaps) {
+      const triple = { familyId: verdict.familyId, fromModel, toModel };
+      triples.set(canonicalJson(triple), triple);
+    }
+  }
+  return [...triples.values()].sort(
+    (left, right) =>
+      compareText(left.familyId, right.familyId) ||
+      compareText(left.fromModel, right.fromModel) ||
+      compareText(left.toModel, right.toModel),
+  );
+}
+
+// The same proposal whatever the commit: the swap set on the same corpus, without the
+// revision and the call-site paths that the run spec digest carries.
+function computeSwapKey(
+  repository: string,
+  corpusVersionId: string,
+  triples: readonly SwapTriple[],
+): string {
+  return computeRunSpecDigest({
+    repo: repository,
+    corpusVersionId,
+    swaps: triples.map((triple) => ({ ...triple })),
+  });
+}
+
+function isApplyOpened(event: LifecycleEvent): boolean {
+  return (
+    event.kind === "pr_opened" &&
+    event.prNumber !== null &&
+    lifecycleDetail(event).operation !== "rollback"
+  );
+}
+
+// A draft that a later run replaced is closed, not rejected by a person.
+function isRejection(event: LifecycleEvent): boolean {
+  return (
+    event.kind === "pr_closed_rejected" &&
+    lifecycleDetail(event).reason !== "superseded"
+  );
+}
+
 function existingPullRequest(
   events: readonly LifecycleEvent[],
   runSpecDigest: string,
+  swapKey: string,
 ):
   | {
       status: "existing";
+      opened: LifecycleEvent;
       prNumber: number;
       branch?: string;
       title?: string;
     }
   | { status: "rejected"; prNumber: number; detail: JsonValue }
+  | { status: "rolled_back"; prNumber: number; rollbackPrNumber: number }
   | null {
-  const matching = events.filter(
-    (event) => event.runSpecDigest === runSpecDigest,
+  // Facts written before the swap key match only by their digest.
+  const opened = events.filter(
+    (event) =>
+      isApplyOpened(event) &&
+      (event.runSpecDigest === runSpecDigest ||
+        lifecycleDetail(event).swapKey === swapKey),
   );
-  const terminal = [...matching]
+  const prNumbers = new Set(opened.map(({ prNumber }) => prNumber));
+  const terminal = [...events]
     .reverse()
     .find(
       (event) =>
-        event.kind === "pr_closed_rejected" || event.kind === "pr_merged",
+        prNumbers.has(event.prNumber) &&
+        (isRejection(event) || event.kind === "pr_merged"),
     );
   if (terminal?.prNumber !== null && terminal?.prNumber !== undefined) {
     if (terminal.kind === "pr_closed_rejected") {
@@ -808,45 +870,55 @@ function existingPullRequest(
         detail: terminal.detail,
       };
     }
-    const opened = matching.find(
+    const rollback = events.find(
       (event) =>
-        event.kind === "pr_opened" && event.prNumber === terminal.prNumber,
+        event.kind === "pr_opened" &&
+        event.prNumber !== null &&
+        lifecycleDetail(event).operation === "rollback" &&
+        lifecycleDetail(event).originalPrNumber === terminal.prNumber,
     );
-    const detail =
-      typeof opened?.detail === "object" &&
-      opened.detail !== null &&
-      !Array.isArray(opened.detail)
-        ? opened.detail
-        : undefined;
+    if (rollback?.prNumber !== null && rollback?.prNumber !== undefined) {
+      return {
+        status: "rolled_back",
+        prNumber: terminal.prNumber,
+        rollbackPrNumber: rollback.prNumber,
+      };
+    }
+    const merged = opened.find(
+      ({ prNumber }) => prNumber === terminal.prNumber,
+    );
+    const detail = merged === undefined ? undefined : lifecycleDetail(merged);
     if (
-      opened === undefined ||
+      merged === undefined ||
       typeof detail?.branch !== "string" ||
       typeof detail.title !== "string"
     ) {
       throw new Error(
-        `Merged run ${runSpecDigest} has no complete pr_opened lifecycle fact`,
+        `Merged run ${terminal.runSpecDigest} has no complete pr_opened lifecycle fact`,
       );
     }
     return {
       status: "existing",
+      opened: merged,
       prNumber: terminal.prNumber,
       branch: detail.branch,
       title: detail.title,
     };
   }
-  const opened = [...matching]
+  const closed = new Set(
+    events.flatMap(({ kind, prNumber }) =>
+      kind === "pr_closed_rejected" ? [prNumber] : [],
+    ),
+  );
+  const open = [...opened]
     .reverse()
-    .find((event) => event.kind === "pr_opened" && event.prNumber !== null);
-  if (opened === undefined || opened.prNumber === null) return null;
-  const detail =
-    typeof opened.detail === "object" &&
-    opened.detail !== null &&
-    !Array.isArray(opened.detail)
-      ? opened.detail
-      : {};
+    .find(({ prNumber }) => !closed.has(prNumber));
+  if (open === undefined || open.prNumber === null) return null;
+  const detail = lifecycleDetail(open);
   return {
     status: "existing",
-    prNumber: opened.prNumber,
+    opened: open,
+    prNumber: open.prNumber,
     ...(typeof detail.branch === "string" ? { branch: detail.branch } : {}),
     ...(typeof detail.title === "string" ? { title: detail.title } : {}),
   };
@@ -1057,6 +1129,8 @@ export async function applySwaps({
     swapSet: sortedSwapSet(selected),
     corpusVersionId: evidence.corpusVersionId,
   });
+  const triples = swapTriples(selected);
+  const swapKey = computeSwapKey(repository, evidence.corpusVersionId, triples);
   const familyIds = selected.map(({ verdict }) => verdict.familyId);
   const lifecycle = {
     repo: repository,
@@ -1075,19 +1149,35 @@ export async function applySwaps({
     store,
     projectId,
   );
-  const existing = existingPullRequest(lifecycleEvents, runSpecDigest);
+  const existing = existingPullRequest(lifecycleEvents, runSpecDigest, swapKey);
   if (existing?.status === "rejected") {
     return refusal(
       "previously_rejected",
-      "This evidence and swap set was previously rejected and requires new evidence before it can be proposed again.",
+      `Pull request #${existing.prNumber} proposed this swap set on the same traces and was closed without merging, so rightmodeler does not propose it again. Run init with new traces, or name another model with --candidate.`,
       { prNumber: existing.prNumber, rejection: existing.detail },
     );
   }
+  if (existing?.status === "rolled_back") {
+    return refusal(
+      "previously_rolled_back",
+      `Pull request #${existing.prNumber} merged this swap set and #${existing.rollbackPrNumber} rolled it back, so rightmodeler does not propose it again on the same traces. Run init with new traces, or name another model with --candidate.`,
+      {
+        prNumber: existing.prNumber,
+        rollbackPrNumber: existing.rollbackPrNumber,
+      },
+    );
+  }
   if (existing !== null) {
+    // Facts about an earlier pull request keep that pull request's own identity.
     const requestedReviewers = await ensureReviewRequested({
       githubClient,
       store,
-      lifecycle,
+      lifecycle: {
+        repo: existing.opened.repo,
+        familyIds: existing.opened.familyIds,
+        evidence: existing.opened.evidence,
+        runSpecDigest: existing.opened.runSpecDigest,
+      },
       owner,
       repo,
       events: lifecycleEvents,
@@ -1096,7 +1186,7 @@ export async function applySwaps({
     });
     return {
       status: "existing",
-      runSpecDigest,
+      runSpecDigest: existing.opened.runSpecDigest,
       prNumber: existing.prNumber,
       branch: existing.branch ?? branch,
       title: existing.title ?? title,
@@ -1323,7 +1413,14 @@ export async function applySwaps({
       ...lifecycle,
       prNumber: null,
       kind: "apply_started",
-      detail: { operation: "apply", branch, title, remediation },
+      detail: {
+        operation: "apply",
+        branch,
+        title,
+        remediation,
+        swapKey,
+        swaps: triples.map((triple) => ({ ...triple })),
+      },
     });
   }
 
@@ -1459,7 +1556,14 @@ export async function applySwaps({
     ...lifecycle,
     prNumber: pullRequest.number,
     kind: "pr_opened",
-    detail: { operation: "apply", branch, title, remediation },
+    detail: {
+      operation: "apply",
+      branch,
+      title,
+      remediation,
+      swapKey,
+      swaps: triples.map((triple) => ({ ...triple })),
+    },
   });
 
   const requestedReviewers = await ensureReviewRequested({
