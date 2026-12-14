@@ -49797,7 +49797,10 @@ var checkpointSchema = external_exports.strictObject({
   traceSource: external_exports.string().min(1).optional(),
   // The candidates replay was planned against ("<stepId> <modelId>"), so a later run
   // replays only the models the provider lists since that qualify.
-  selectedCandidates: external_exports.array(external_exports.string().min(1)).optional()
+  selectedCandidates: external_exports.array(external_exports.string().min(1)).optional(),
+  // The model ids the provider listed when replay ran, so a later run names as listed
+  // since only the models that were not.
+  listedModels: external_exports.array(external_exports.string().min(1)).optional()
 });
 var setupStateSchema = external_exports.strictObject({
   version: external_exports.literal(1),
@@ -54698,12 +54701,14 @@ async function runPipeline(options) {
       context2.reporter.event({ event: "stage_started", stage });
       const outputKey = await executeStage(stage, context2, digest3, run.runId);
       const selection = stage === "replay" ? context2.cache.replaySelection : void 0;
+      const listedModels = stage === "replay" ? context2.cache.listedModels : void 0;
       await writeCheckpoint(context2.store, context2.projectId, stage, {
         inputDigest: stage === "replay" ? context2.cache.settledReplayDigest ?? digest3 : digest3,
         outputKey,
         completedAt: (/* @__PURE__ */ new Date()).toISOString(),
         ...stage === "ingest" && context2.traces !== void 0 ? { traceSource: context2.traces } : {},
-        ...selection === void 0 ? {} : { selectedCandidates: selection }
+        ...selection === void 0 ? {} : { selectedCandidates: selection },
+        ...listedModels === void 0 ? {} : { listedModels }
       });
       executedStages.push(stage);
       context2.reporter.event({ event: "stage_completed", stage });
@@ -56071,11 +56076,13 @@ async function inputDigest(stage, context2, state) {
       }
       if (!await judgeRouteReady(context2, ids)) return settled;
       context2.cache.settledReplayDigest = settled;
-      if (context2.cache.newModelsWarned !== true) {
+      const previous2 = state.stages.replay?.listedModels;
+      const listedSince = previous2 === void 0 ? [] : ids.filter((id) => !previous2.includes(id));
+      if (listedSince.length > 0 && context2.cache.newModelsWarned !== true) {
         context2.cache.newModelsWarned = true;
         context2.reporter.warning(
           "models_listed_since_last_run",
-          `${ids.length} ${ids.length === 1 ? "model" : "models"} listed since the last replay ${ids.length === 1 ? "qualifies" : "qualify"} as ${ids.length === 1 ? "a candidate" : "candidates"}: ${ids.join(", ")}. Replay runs ${ids.length === 1 ? "it" : "them"} and reuses every earlier result; --max-cost-usd caps what it spends, and estimate shows that spend first.`
+          `${listedSince.length} ${listedSince.length === 1 ? "model" : "models"} listed since the last replay ${listedSince.length === 1 ? "qualifies" : "qualify"} as ${listedSince.length === 1 ? "a candidate" : "candidates"}: ${listedSince.join(", ")}. Replay runs ${listedSince.length === 1 ? "it" : "them"} and reuses every earlier result; --max-cost-usd caps what it spends, and estimate shows that spend first.`
         );
       }
       extra.newCandidates = added;
@@ -56150,6 +56157,9 @@ async function newlySelectedCandidates(context2, state, known) {
     )
   );
   context2.cache.replaySelection = selected;
+  context2.cache.listedModels = [...new Set(known.map(({ id }) => id))].sort(
+    compareText
+  );
   const checkpoint = state.stages.replay;
   if (checkpoint === void 0) return [];
   let baseline = checkpoint.selectedCandidates;

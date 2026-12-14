@@ -18,6 +18,9 @@ const checkpointSchema = z.strictObject({
   // The candidates replay was planned against ("<stepId> <modelId>"), so a later run
   // replays only the models the provider lists since that qualify.
   selectedCandidates: z.array(z.string().min(1)).optional(),
+  // The model ids the provider listed when replay ran, so a later run names as listed
+  // since only the models that were not.
+  listedModels: z.array(z.string().min(1)).optional(),
 });
 
 const setupStateSchema = z.strictObject({

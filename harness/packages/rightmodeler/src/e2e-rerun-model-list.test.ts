@@ -236,6 +236,31 @@ describe("init on the same store, with the same commit, traces and options", () 
     expect(again.candidateCalls.length + again.judgeCalls.length).toBe(0);
   });
 
+  it("replays a model the last replay's list held but did not select, without naming it as listed since", async () => {
+    // As when a changed selection rule picks a model that was already listed.
+    const repo = await copyBase("listed-before");
+    const store = new FsStore(join(repo, ".rightmodeler"));
+    const replay = (await readSetupState(store, "project")).stages.replay!;
+    expect(replay.listedModels).not.toContain("acme/lite-1");
+    await writeCheckpoint(store, "project", "replay", {
+      ...replay,
+      listedModels: [...replay.listedModels!, "acme/lite-1"].sort(),
+    });
+    const run = await rerun(repo, ["yotta/judge-2"]);
+    expect(run.executedStages).toEqual([
+      "replay",
+      "aggregate",
+      "confirm",
+      "report",
+    ]);
+    expect(
+      new Set(run.candidateCalls.map(({ model }) => model as string)),
+    ).toEqual(new Set(["acme/lite-1"]));
+    expect(
+      warningMessages(run.result.stderr, "models_listed_since_last_run"),
+    ).toEqual([]);
+  });
+
   it("reads the list once and runs no stage when nothing changed", async () => {
     const repo = await copyBase("unchanged");
     const run = await rerun(repo, baseOmitted);
@@ -399,9 +424,11 @@ describe("a store whose replay was stored without its selection, as by 0.8.1", (
   async function storeOf081(label: string): Promise<string> {
     const repo = await copyBase(label);
     const store = new FsStore(join(repo, ".rightmodeler"));
-    const { selectedCandidates, ...replay } = (
-      await readSetupState(store, "project")
-    ).stages.replay!;
+    const {
+      selectedCandidates,
+      listedModels: _listed,
+      ...replay
+    } = (await readSetupState(store, "project")).stages.replay!;
     expect(selectedCandidates).toEqual(expect.any(Array));
     await writeCheckpoint(store, "project", "replay", replay);
     // The stored aggregate digest still follows the selection; one run with nothing
@@ -444,6 +471,11 @@ describe("a store whose replay was stored without its selection, as by 0.8.1", (
     expect(
       new Set(first.candidateCalls.map(({ model }) => model as string)),
     ).toEqual(new Set(["acme/lite-1"]));
+    // The store does not say which models were listed then, so none is named as
+    // listed since.
+    expect(
+      warningMessages(first.result.stderr, "models_listed_since_last_run"),
+    ).toEqual([]);
     const second = await rerun(repo, ["yotta/judge-2"]);
     expect(second.executedStages).toEqual([]);
     expect(second.candidateCalls.length + second.judgeCalls.length).toBe(0);

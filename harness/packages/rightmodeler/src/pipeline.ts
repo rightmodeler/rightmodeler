@@ -760,6 +760,7 @@ interface PipelineCache {
   // The candidate selection replay is planned against, and the replay digest without the
   // models new to it, which is what the next run computes once they are replayed.
   replaySelection?: string[];
+  listedModels?: string[];
   settledReplayDigest?: string;
   judgeReady?: Promise<boolean>;
 }
@@ -1242,6 +1243,8 @@ export async function runPipeline(
       const outputKey = await executeStage(stage, context, digest, run.runId);
       const selection =
         stage === "replay" ? context.cache.replaySelection : undefined;
+      const listedModels =
+        stage === "replay" ? context.cache.listedModels : undefined;
       await writeCheckpoint(context.store, context.projectId, stage, {
         inputDigest:
           stage === "replay"
@@ -1253,6 +1256,7 @@ export async function runPipeline(
           ? { traceSource: context.traces }
           : {}),
         ...(selection === undefined ? {} : { selectedCandidates: selection }),
+        ...(listedModels === undefined ? {} : { listedModels }),
       });
       executedStages.push(stage);
       context.reporter.event({ event: "stage_completed", stage });
@@ -3143,11 +3147,19 @@ async function inputDigest(
       }
       if (!(await judgeRouteReady(context, ids))) return settled;
       context.cache.settledReplayDigest = settled;
-      if (context.cache.newModelsWarned !== true) {
+      // Named only for models the last replay's list did not hold. One that was listed
+      // and is selected now by a changed rule has that rule's own warning, and a replay
+      // stored without its list (0.8.1) cannot tell which models are new.
+      const previous = state.stages.replay?.listedModels;
+      const listedSince =
+        previous === undefined
+          ? []
+          : ids.filter((id) => !previous.includes(id));
+      if (listedSince.length > 0 && context.cache.newModelsWarned !== true) {
         context.cache.newModelsWarned = true;
         context.reporter.warning(
           "models_listed_since_last_run",
-          `${ids.length} ${ids.length === 1 ? "model" : "models"} listed since the last replay ${ids.length === 1 ? "qualifies" : "qualify"} as ${ids.length === 1 ? "a candidate" : "candidates"}: ${ids.join(", ")}. Replay runs ${ids.length === 1 ? "it" : "them"} and reuses every earlier result; --max-cost-usd caps what it spends, and estimate shows that spend first.`,
+          `${listedSince.length} ${listedSince.length === 1 ? "model" : "models"} listed since the last replay ${listedSince.length === 1 ? "qualifies" : "qualify"} as ${listedSince.length === 1 ? "a candidate" : "candidates"}: ${listedSince.join(", ")}. Replay runs ${listedSince.length === 1 ? "it" : "them"} and reuses every earlier result; --max-cost-usd caps what it spends, and estimate shows that spend first.`,
         );
       }
       extra.newCandidates = added;
@@ -3262,6 +3274,9 @@ async function newlySelectedCandidates(
     ),
   );
   context.cache.replaySelection = selected;
+  context.cache.listedModels = [...new Set(known.map(({ id }) => id))].sort(
+    compareText,
+  );
   const checkpoint = state.stages.replay;
   if (checkpoint === undefined) return [];
   let baseline = checkpoint.selectedCandidates;
