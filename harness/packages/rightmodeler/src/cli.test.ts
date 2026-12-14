@@ -34,6 +34,7 @@ import type { CliIo } from "./protocol.js";
 import { codexRollout } from "./test-utils/codex-rollout.js";
 import { hermeticPath, linkFakeCli } from "./test-utils/fake-cli.js";
 import { makeGitFixture } from "./test-utils/git-fixture.js";
+import { startStub, startUnpricedCatalogStub } from "./test-utils/e2e.js";
 import { promptAnswers } from "./test-utils/prompt-answers.js";
 
 const temporaryDirectories: string[] = [];
@@ -2033,6 +2034,96 @@ describe("CLI model route question", () => {
     },
     120_000,
   );
+
+  it("saves a price list for another endpoint that lists no prices, and the next run uses it", async () => {
+    const { root, repo, homeDir } = await routeRepo(demoAppPath);
+    const { env } = await planClis(root, []);
+    const priced = await startStub();
+    const unpriced = await startUnpricedCatalogStub();
+    try {
+      const key = "RM_FN21_ENDPOINT_KEY";
+      vi.stubEnv(key, "fn21-secret");
+      const keyEnv = { ...env, [key]: "fn21-secret" };
+      const prices = join(root, "prices.json");
+      await writeFile(
+        prices,
+        await (
+          await fetch(`http://127.0.0.1:${priced.port}/v1/models`, {
+            headers: { authorization: "Bearer fn21-secret" },
+          })
+        ).text(),
+      );
+      const url = `http://127.0.0.1:${unpriced.port}/v1`;
+      const asked = terminal(homeDir, ["2", "5", url, key, prices], keyEnv);
+
+      expect(
+        await executeCli(
+          ["estimate", "--traces", validTracePath, "--repo", repo],
+          asked.io,
+          asked.runtime,
+        ),
+        asked.stderr(),
+      ).toBe(0);
+      expect(asked.stdout()).toContain(
+        "This endpoint publishes no prices. Price list URL or file [https://ai-gateway.vercel.sh/v1/models]: ",
+      );
+      expect(JSON.parse((await savedRoute(repo))!)).toEqual({
+        version: 1,
+        route: "api",
+        judgeRoute: "api",
+        api: {
+          preset: "other",
+          baseUrl: url,
+          apiKeyEnv: key,
+          catalogReference: prices,
+        },
+      });
+
+      const again = terminal(homeDir, [], keyEnv);
+      expect(
+        await executeCli(
+          ["estimate", "--yes", "--traces", validTracePath, "--repo", repo],
+          again.io,
+          again.runtime,
+        ),
+        again.stderr(),
+      ).toBe(0);
+      expect(again.stdout()).toContain(
+        `Using the saved model route: --base-url ${url} --api-key-env ${key} --catalog-reference ${prices}\n`,
+      );
+
+      // A flag passed with the saved route is used, not shown as saved.
+      await saveModelRoute(
+        { repo },
+        {
+          route: "api",
+          judgeRoute: "api",
+          api: { preset: "other", baseUrl: url, apiKeyEnv: key },
+        },
+      );
+      const flagged = terminal(homeDir, [], keyEnv);
+      await executeCli(
+        [
+          "estimate",
+          "--yes",
+          "--catalog-reference",
+          prices,
+          "--traces",
+          validTracePath,
+          "--repo",
+          repo,
+        ],
+        flagged.io,
+        flagged.runtime,
+      );
+      expect(flagged.stdout()).toContain(
+        `Using the saved model route: --base-url ${url} --api-key-env ${key}\n`,
+      );
+    } finally {
+      await unpriced.close();
+      await priced.close();
+    }
+  }, 120_000);
 
   it("names the saved route when a command that does not read it needs a provider", async () => {
     const { root, repo, homeDir } = await routeRepo(demoAppPath);

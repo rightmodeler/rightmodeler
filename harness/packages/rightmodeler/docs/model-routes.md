@@ -37,9 +37,9 @@ The answer is saved in the store as `project/setup/model-route.json`: route name
 | Vercel AI Gateway | `https://ai-gateway.vercel.sh/v1` | `AI_GATEWAY_API_KEY`     | nothing                                                                                             |
 | OpenAI            | `https://api.openai.com/v1`       | `OPENAI_API_KEY`         | `--route api --judge-route claude-login --catalog-reference https://ai-gateway.vercel.sh/v1/models` |
 | Anthropic         | `https://api.anthropic.com/v1`    | `ANTHROPIC_API_KEY`      | `--route api --judge-route codex-login --catalog-reference https://ai-gateway.vercel.sh/v1/models`  |
-| Another endpoint  | the URL you type                  | `RIGHTMODELER_API_KEY`   | nothing                                                                                             |
+| Another endpoint  | the URL you type                  | `RIGHTMODELER_API_KEY`   | a price list, when the endpoint publishes no prices                                                 |
 
-OpenAI's and Anthropic's APIs serve only their own models and list no prices, so the judge runs through the other vendor's CLI signed in on this machine and prices come from the public list; without that CLI, choose a gateway. A variable that is not set yet is still saved: set it in your own shell before replay.
+OpenAI's and Anthropic's APIs serve only their own models and list no prices, so the judge runs through the other vendor's CLI signed in on this machine and prices come from the public list; without that CLI, choose a gateway. When the key variable is set and another endpoint's model list publishes no prices, the question asks for a price list (by default the public list the plan routes use) and saves it as `--catalog-reference`. A variable that is not set yet is still saved: set it in your own shell before replay.
 
 ## Use your Claude plan
 

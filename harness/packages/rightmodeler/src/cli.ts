@@ -74,7 +74,7 @@ import {
   type RollbackResult,
   type RollbackSwapsOptions,
 } from "./rollback.js";
-import { DEFAULT_PLAN_PRICE_LIST, type RouteKind } from "./routes.js";
+import { apiRoute, DEFAULT_PLAN_PRICE_LIST, type RouteKind } from "./routes.js";
 import { version } from "./version.js";
 import { docNames, readDoc } from "./cli-docs.js";
 import { warnStaleSkills } from "./skill-check.js";
@@ -1271,10 +1271,10 @@ async function guidedPipelineOptions(
     if (keepsReplay) {
       reporter.warning(
         "saved_model_route_not_used",
-        `The model route saved for this repository was not used, because this store already holds a replay, which is resumed as it is. To replay on the saved route, pass its flags: ${routeFlags(routeOptions(found, local))}`,
+        `The model route saved for this repository was not used, because this store already holds a replay, which is resumed as it is. To replay on the saved route, pass its flags: ${routeFlags(routeOptions(found, {}))}`,
       );
     } else if (!asks && saved !== undefined) {
-      const flags = routeFlags(routeOptions(saved, local));
+      const flags = routeFlags(routeOptions(saved, {}));
       if (interactive) {
         reporter.io.stdout(`Using the saved model route: ${flags}\n`);
       } else {
@@ -1302,10 +1302,24 @@ async function guidedPipelineOptions(
                 : undefined,
             saved: saved && {
               route: saved,
-              flags: routeFlags(routeOptions(saved, local)),
+              flags: routeFlags(routeOptions(saved, {})),
             },
             hasEnv: (name) => (runtime.env[name] ?? "") !== "",
             priceList: DEFAULT_PLAN_PRICE_LIST,
+            publishesPrices: async ({ baseUrl, apiKeyEnv }) => {
+              if ((runtime.env[apiKeyEnv] ?? "") === "") return undefined;
+              try {
+                const models = await apiRoute({
+                  baseUrl,
+                  apiKeyEnv,
+                }).provider.listModels();
+                return models.length === 0
+                  ? undefined
+                  : models.some(({ pricing }) => pricing !== null);
+              } catch {
+                return undefined;
+              }
+            },
           });
     if (route !== undefined) {
       const chosen = routeOptions(route, local);
