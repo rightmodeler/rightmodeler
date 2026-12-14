@@ -5,13 +5,15 @@ import {
   type JudgeChatRequest,
 } from "@rightmodeler/kernel";
 import {
+  DEFAULT_REASONING_OUTPUT_TOKENS,
   estimateInputTokens,
+  replayCorrelationKey,
   type ModelCatalogEntry,
   type StepShortlist,
 } from "@rightmodeler/replay";
 import { describe, expect, it } from "vitest";
 
-import { estimateReplayCost } from "./estimate.js";
+import { costSplit, estimateReplayCost, REUSED_BASIS } from "./estimate.js";
 
 const first = model("provider/first", 0.001, 0.002);
 const second = model("provider/second", 0.002, 0.003);
@@ -307,6 +309,25 @@ describe("estimateReplayCost", () => {
       );
     });
 
+    it("prices a candidate the list marks as reasoning at the larger limit replay sends it", () => {
+      const reasoning = { ...first, reasons: true };
+      const priced = (reasoningOutputTokens?: number) =>
+        estimateReplayCost({
+          steps,
+          cases: [replayCase("shortlist", "step-1", 100, 256)],
+          candidates: [{ ...candidates[0]!, candidates: [reasoning] }],
+          judge: undefined,
+          pricier: new Map(),
+          ...(reasoningOutputTokens === undefined
+            ? {}
+            : { reasoningOutputTokens }),
+        }).shortlistCostUsd;
+      expect(priced()).toBeCloseTo(
+        100 * 0.001 + (256 + DEFAULT_REASONING_OUTPUT_TOKENS) * 0.002,
+      );
+      expect(priced(4_000)).toBeCloseTo(100 * 0.001 + (256 + 4_000) * 0.002);
+    });
+
     it("prices a tool case's judge calls for the definitions in the judge task, at least what the driver reserves", async () => {
       // The recorded input tokens include the definitions the request sent.
       const contextTokens = estimateInputTokens(tools) + 40;
@@ -359,6 +380,164 @@ describe("estimateReplayCost", () => {
       // Without the definitions in the task, the figure would fall short.
       expect(judgeInput(false)).toBeLessThan(reserved);
     });
+  });
+});
+
+describe("costSplit: what of an estimate is billed (table: candidate route x judge route)", () => {
+  const parts = {
+    projectedCostUsd: 19.5,
+    shortlistCostUsd: 2,
+    holdoutCostUsd: 1.04,
+    judgeCostUsd: 12,
+    preferenceCostUsd: 4.46,
+  };
+  it.each([
+    [
+      "api",
+      "api",
+      19.5,
+      0,
+      "All $19.50 is billed in dollars through the API route.",
+    ],
+    [
+      "api",
+      "codex-login",
+      3.04,
+      16.46,
+      "$3.04 of the $19.50 is billed in dollars through the API route; $16.46 is plan usage priced at list price, charged to your plan's usage allowance and not billed.",
+    ],
+    [
+      "claude-login",
+      "api",
+      16.46,
+      3.04,
+      "$16.46 of the $19.50 is billed in dollars through the API route; $3.04 is plan usage priced at list price, charged to your plan's usage allowance and not billed.",
+    ],
+    [
+      "claude-login",
+      "codex-login",
+      0,
+      19.5,
+      "None of the $19.50 is billed: it is plan usage priced at list price, charged to your plan's usage allowance.",
+    ],
+  ] as const)(
+    "candidates %s, judge %s",
+    (candidatesRoute, judgeRoute, cashCostUsd, planEquivalentUsd, billing) => {
+      const split = costSplit(parts, {
+        candidates: candidatesRoute,
+        judge: judgeRoute,
+      });
+      expect(split.cashCostUsd).toBeCloseTo(cashCostUsd);
+      expect(split.planEquivalentUsd).toBeCloseTo(planEquivalentUsd);
+      expect(split.billing).toBe(billing);
+    },
+  );
+});
+
+it("costSplit: both roles on logins with uneven figures bill nothing", () => {
+  const shortlistCostUsd = 1.9869970229999958;
+  const holdoutCostUsd = 1.0496249999999998;
+  const judgeCostUsd = 16.467088000000025;
+  const preferenceCostUsd = 4.2372;
+  const split = costSplit(
+    {
+      projectedCostUsd:
+        shortlistCostUsd + holdoutCostUsd + judgeCostUsd + preferenceCostUsd,
+      shortlistCostUsd,
+      holdoutCostUsd,
+      judgeCostUsd,
+      preferenceCostUsd,
+    },
+    { candidates: "claude-login", judge: "codex-login" },
+  );
+  expect(split.cashCostUsd).toBe(0);
+  expect(split.billing).toMatch(/^None of the \$23\.74 is billed/u);
+});
+
+describe("estimateReplayCost with stored replay work (table: nothing stored, everything stored, one candidate missing)", () => {
+  const steps = [
+    { family: "family", stepId: "step-1", evidenceQuestionId: "eq-1" },
+    { family: "family", stepId: "step-2", evidenceQuestionId: "eq-1" },
+  ];
+  const cases = [
+    { ...replayCase("shortlist", "step-1", 100, 10), caseId: "a" },
+    { ...replayCase("shortlist", "step-2", 50, 5), caseId: "b" },
+    { ...replayCase("holdout", "step-1", 200, 20), caseId: "c" },
+    { ...replayCase("holdout", "step-2", 100, 10), caseId: "d" },
+  ];
+  const keys = (ids: readonly string[]) =>
+    new Set(
+      cases.flatMap(({ caseId }) =>
+        ids.map((id) => replayCorrelationKey("eq-1", caseId, id)),
+      ),
+    );
+  const estimate = (
+    stored?: Parameters<typeof estimateReplayCost>[0]["stored"],
+  ) =>
+    estimateReplayCost({
+      steps,
+      cases,
+      candidates,
+      judge: () => judge,
+      pricier: new Map([["family", new Set([second.id])]]),
+      ...(stored === undefined ? {} : { stored }),
+    });
+  const none = new Set<string>();
+
+  it("nothing stored: the same figures as without stored work", () => {
+    expect(
+      estimate({ executed: none, ungraded: none, preferenceAsked: none }),
+    ).toEqual(estimate());
+  });
+
+  it("every answer, grade and preference stored: nothing left to spend", () => {
+    const all = keys([first.id, second.id]);
+    const result = estimate({
+      executed: all,
+      ungraded: none,
+      preferenceAsked: all,
+    });
+    expect(result).toMatchObject({
+      projectedCostUsd: 0,
+      candidateExecutions: 0,
+      judgeCalls: 0,
+    });
+    expect(result.preferenceCalls).toBeUndefined();
+    expect(result.basis.endsWith(REUSED_BASIS)).toBe(true);
+  });
+
+  it("one candidate's cells missing: only that candidate's calls", () => {
+    const stored = keys([first.id]);
+    const netted = estimate({
+      executed: stored,
+      ungraded: none,
+      preferenceAsked: stored,
+    });
+    const alone = estimateReplayCost({
+      steps,
+      cases,
+      candidates: candidates.map((assignment) => ({
+        ...assignment,
+        candidates: [second],
+      })),
+      judge: () => judge,
+      pricier: new Map([["family", new Set([second.id])]]),
+    });
+    expect(netted.candidateExecutions).toBe(alone.candidateExecutions);
+    expect(netted.judgeCalls).toBe(alone.judgeCalls);
+    expect(netted.preferenceCalls).toBe(alone.preferenceCalls);
+    expect(netted.projectedCostUsd).toBeCloseTo(alone.projectedCostUsd);
+  });
+
+  it("an answer stored but not graded: its judge calls stay, its replay does not", () => {
+    const all = keys([first.id, second.id]);
+    const result = estimate({
+      executed: all,
+      ungraded: all,
+      preferenceAsked: all,
+    });
+    expect(result.candidateExecutions).toBe(0);
+    expect(result.judgeCalls).toBe(estimate().judgeCalls);
   });
 });
 

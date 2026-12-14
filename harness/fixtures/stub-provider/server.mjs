@@ -66,6 +66,17 @@ const releasedDaysAgo = {
   "yotta/judge-2": 7,
 };
 
+function reasoningMarker(model, marker) {
+  if (marker === undefined) return {};
+  if (marker === "tags") return { tags: ["reasoning"] };
+  if (marker === "reasoning_options") {
+    return { reasoning_options: { effort: ["low", "medium", "high"] } };
+  }
+  return {
+    supported_parameters: [...model.supported_parameters, "reasoning"],
+  };
+}
+
 function isPreferenceRequest(messages) {
   return (
     messages[0]?.role === "system" &&
@@ -280,6 +291,11 @@ export async function startStubProvider({
   // history in the messages. Without it every request is answered as before.
   nextMoves,
   supportedParameters = {},
+  // Opt in to models that reason before they answer: each id listed spends that many
+  // output tokens on reasoning first, and its list entry carries the marker named
+  // ("tags", "reasoning_options" or "supported_parameters"). A request whose output
+  // limit the reasoning uses up ends at the limit with no answer.
+  reasoningModels = {},
 }) {
   for (const behaviour of Object.values(nextMoves ?? {})) {
     if (!NEXT_MOVES.has(behaviour)) {
@@ -305,6 +321,7 @@ export async function startStubProvider({
       ...(supportedParameters[model.id] === undefined
         ? {}
         : { supported_parameters: supportedParameters[model.id] }),
+      ...reasoningMarker(model, reasoningModels[model.id]?.marker),
     }))
     .map((model) =>
       bareModelIds && model.id.startsWith("acme/")
@@ -579,8 +596,21 @@ export async function startStubProvider({
       }
       const answeredModel = servedModels[body.model] ?? body.model;
       const promptTokens = Math.max(8, Math.ceil(messageText.length / 4));
-      const empty = request.headers["x-stub-empty"] !== undefined;
-      const completionTokens = empty ? 0 : 12;
+      const reasoningTokens = judgeModel
+        ? 0
+        : (reasoningModels[body.model]?.tokens ?? 0);
+      const outputLimit = body.max_tokens ?? body.max_completion_tokens;
+      const reasonedOut =
+        reasoningTokens > 0 &&
+        typeof outputLimit === "number" &&
+        outputLimit <= reasoningTokens;
+      const empty =
+        request.headers["x-stub-empty"] !== undefined || reasonedOut;
+      const completionTokens = reasonedOut
+        ? outputLimit
+        : empty
+          ? 0
+          : 12 + reasoningTokens;
       // STUB_JUDGE_DIVERGENT makes every gate judgement of a case divergent,
       // for tests that need an exact count of differing cases.
       const judgeVerdict =
@@ -719,7 +749,9 @@ export async function startStubProvider({
                   },
             finish_reason:
               move === undefined
-                ? "stop"
+                ? reasonedOut
+                  ? "length"
+                  : "stop"
                 : (move.finishReason ??
                   (move.toolCalls === undefined ? "stop" : "tool_calls")),
           },

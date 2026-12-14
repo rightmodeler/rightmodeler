@@ -31610,8 +31610,8 @@ var BudgetRefusalError = class extends Error {
   requiredCapUsd;
   authorizedTotalUsd;
   causedByReservations;
-  constructor(requiredCapUsd, authorizedTotalUsd, causedByReservations = false) {
-    super(causedByReservations ? "Budget capacity is reserved by another in-flight execution" : `Budget cap is $${formatUsd(authorizedTotalUsd)}; raise it to at least $${formatUsd(requiredCapUsd)} to start this execution`);
+  constructor(requiredCapUsd, authorizedTotalUsd, causedByReservations = false, priorSpentUsd = 0) {
+    super(causedByReservations ? "Budget capacity is reserved by another in-flight execution" : `Budget cap is $${formatUsd(authorizedTotalUsd)}; ${priorSpentUsd > 0 ? `$${formatUsd(priorSpentUsd)} of it was already spent on these inputs by an earlier run that did not finish; ` : ""}raise it to at least $${formatUsd(requiredCapUsd)} to start this execution`);
     this.name = "BudgetRefusalError";
     this.requiredCapUsd = requiredCapUsd;
     this.authorizedTotalUsd = authorizedTotalUsd;
@@ -31684,6 +31684,8 @@ function decode3(body) {
   }
   return {
     ...record2.authorizedTotalUsd === void 0 ? {} : { authorizedTotalUsd: record2.authorizedTotalUsd },
+    ...typeof record2.scope === "string" ? { scope: record2.scope } : {},
+    ...record2.stoppedAtCap === true ? { stoppedAtCap: true } : {},
     spentUsd: record2.spentUsd,
     reservations
   };
@@ -31700,6 +31702,35 @@ function createBudget(options) {
     throw new Error("reservationStalenessWindowMs must be a non-negative safe integer");
   }
   const key = budgetKey(options.projectId, options.runId);
+  let prior;
+  function priorSpent() {
+    prior ??= (async () => {
+      if (options.scope === void 0)
+        return 0;
+      const prefix = budgetPrefix(options.projectId);
+      const earlier = [];
+      for (const otherKey of await options.store.list(prefix)) {
+        if (otherKey === key)
+          continue;
+        const entry = await options.store.get(otherKey);
+        if (entry === null)
+          continue;
+        const ledger = decode3(entry.body);
+        if (ledger.scope !== options.scope)
+          continue;
+        const owner = await options.store.get(runKey(options.projectId, otherKey.slice(prefix.length).replace(/\.json$/u, "")));
+        const meta3 = owner === null ? void 0 : runMetaSchema.parse(JSON.parse(Buffer.from(owner.body).toString("utf8")));
+        earlier.push({
+          spentUsd: ledger.spentUsd,
+          startedAt: meta3?.startedAt ?? "",
+          finished: meta3?.status === "completed" || ledger.stoppedAtCap === true
+        });
+      }
+      const lastFinished = earlier.filter((run) => run.finished).reduce((latest, run) => run.startedAt > latest ? run.startedAt : latest, "");
+      return earlier.filter((run) => !run.finished && run.startedAt > lastFinished).reduce((total, run) => roundUsd(total + run.spentUsd), 0);
+    })();
+    return prior;
+  }
   async function load(prune) {
     for (; ; ) {
       const entry = await options.store.get(key);
@@ -31707,6 +31738,7 @@ function createBudget(options) {
         return {
           ledger: {
             authorizedTotalUsd: options.authorizedTotalUsd,
+            ...options.scope === void 0 ? {} : { scope: options.scope },
             spentUsd: 0,
             reservations: {}
           },
@@ -31766,10 +31798,17 @@ function createBudget(options) {
     for (; ; ) {
       const current = await load(true);
       input2.signal?.throwIfAborted();
-      const requiredCapUsd = roundUsd(current.ledger.spentUsd + worstCaseUsd);
+      const prior2 = await priorSpent();
+      const requiredCapUsd = roundUsd(prior2 + current.ledger.spentUsd + worstCaseUsd);
       const capacityRequiredUsd = roundUsd(requiredCapUsd + reservedTotal(current.ledger));
       if (current.ledger.authorizedTotalUsd !== void 0 && capacityRequiredUsd > roundUsd(current.ledger.authorizedTotalUsd)) {
-        throw new BudgetRefusalError(requiredCapUsd, current.ledger.authorizedTotalUsd, requiredCapUsd <= roundUsd(current.ledger.authorizedTotalUsd));
+        const causedByReservations = requiredCapUsd <= roundUsd(current.ledger.authorizedTotalUsd);
+        if (!causedByReservations && current.ledger.stoppedAtCap !== true) {
+          const marked = await options.store.compareAndSwap(key, current.version, encode3({ ...current.ledger, stoppedAtCap: true }), current.fenceToken);
+          if (!marked)
+            continue;
+        }
+        throw new BudgetRefusalError(requiredCapUsd, current.ledger.authorizedTotalUsd, causedByReservations, prior2);
       }
       const next = {
         ...current.ledger,
@@ -32229,7 +32268,10 @@ function normalizeModel(value, index, vendor) {
     releasedAt: model.released === void 0 && model.created === void 0 ? isoReleaseDate(model.created_at) : releaseDate(model.released ?? model.created),
     maxOutputTokens,
     outputModalities,
-    requiresReasoning: reasoning.mandatory === true
+    requiresReasoning: reasoning.mandatory === true,
+    // Any reasoning marker the list carries: a reasoning field, a "reasoning" tag,
+    // reasoning options, or a "reasoning" parameter.
+    ...model.reasoning !== void 0 && model.reasoning !== null || Array.isArray(model.tags) && model.tags.includes("reasoning") || model.reasoning_options !== void 0 && model.reasoning_options !== null || supported.includes("reasoning") ? { reasons: true } : {}
   };
   return {
     entry,
@@ -32327,6 +32369,7 @@ function joinCatalogReference(models, reference) {
       },
       outputModalities: entry.outputModalities?.length === 0 ? match.outputModalities : entry.outputModalities,
       requiresReasoning: declaresReasoning ? entry.requiresReasoning : match.requiresReasoning,
+      ...entry.reasons === true || match.reasons === true ? { reasons: true } : {},
       releasedAt: match.releasedAt ?? entry.releasedAt
     });
   }
@@ -36493,6 +36536,12 @@ var NoUsableJudgeError = class extends Error {
     this.retired = retired;
   }
 };
+var DEFAULT_REASONING_OUTPUT_TOKENS = 2048;
+function replayOutputLimit(caseLimit, candidate, reasoningOutputTokens = DEFAULT_REASONING_OUTPUT_TOKENS) {
+  if (candidate.reasons !== true)
+    return caseLimit;
+  return Math.max(caseLimit, Math.min(caseLimit + reasoningOutputTokens, candidate.maxOutputTokens ?? Number.POSITIVE_INFINITY));
+}
 function replayCorrelationKey(evidenceQuestionId2, caseId, candidateId3) {
   return JSON.stringify([evidenceQuestionId2, caseId, candidateId3]);
 }
@@ -36526,6 +36575,19 @@ async function replayFactState(store, projectId3, runId) {
     }
   }
   return { completed, unusableJudges, unassessed };
+}
+async function storedReplayWork(store, projectId3) {
+  const state = await replayFactState(store, projectId3);
+  const ledger = await readLedger(store, projectId3);
+  const asked = askedPreferences(ledger);
+  return {
+    executed: state.completed,
+    ungraded: new Set(state.unassessed.keys()),
+    preferenceAsked: new Set(ledger.executions.filter(({ executionId }) => asked.has(executionId)).map((execution) => replayCorrelationKey(execution.evidenceQuestionId, execution.caseId, execution.candidateId)))
+  };
+}
+function askedPreferences(ledger) {
+  return new Set(ledger.preferences.filter(({ rubricVersion }) => rubricVersion === PREFERENCE_RUBRIC_VERSION).map(({ executionId }) => executionId));
 }
 async function terminalReplayCells(store, projectId3) {
   return (await replayFactState(store, projectId3)).completed;
@@ -36874,11 +36936,13 @@ async function replayModeA(input2) {
   const replayState = await replayFactState(input2.store, input2.budget.projectId, input2.budget.runId);
   const existing = replayState.completed;
   const cells = cellsFor(input2);
+  const outputLimit = (cell) => replayOutputLimit(cell.recordedCase.maxOutputTokens, cell.candidate, input2.reasoningOutputTokens);
   const result2 = {
     completed: 0,
     skipped: 0,
     blocked: [],
-    substituted: []
+    substituted: [],
+    outputLimitUsedUp: []
   };
   const activeRefunds = /* @__PURE__ */ new Set();
   let nextCell = 0;
@@ -36975,7 +37039,7 @@ async function replayModeA(input2) {
       return;
     }
     const shown = judgedAnswers(job.cell.recordedCase, job.candidateOutput);
-    if (shown.reference === shown.candidate) {
+    if (shown.candidate.trim() !== "" && shown.reference === shown.candidate) {
       await completeAsIdentical(job);
       return;
     }
@@ -37277,7 +37341,7 @@ async function replayModeA(input2) {
     try {
       reservation = await reserveWhenFree(input2.budget, {
         contextTokens: cell.recordedCase.contextTokens,
-        maxOutputTokens: cell.recordedCase.maxOutputTokens,
+        maxOutputTokens: outputLimit(cell),
         pricing: cell.candidate.pricing
       }, activeRefunds);
     } catch (error62) {
@@ -37315,7 +37379,7 @@ async function replayModeA(input2) {
           model: cell.candidate.id,
           messages: (extras ? toToolWireMessages : toWireMessages)(cell.recordedCase.messages, cell.recordedCase.system),
           temperature: cell.recordedCase.temperature,
-          maxOutputTokens: cell.recordedCase.maxOutputTokens,
+          maxOutputTokens: outputLimit(cell),
           estimatedInputTokens: cell.recordedCase.contextTokens,
           tools: cell.recordedCase.tools,
           toolChoice: cell.recordedCase.toolChoice,
@@ -37383,7 +37447,15 @@ async function replayModeA(input2) {
         result2.completed += 1;
         return;
       }
-      const silentFailure = extras && response.finishReason === "length" || response.content.trim().length === 0 && response.toolCalls === void 0 && response.usage.outputTokens === 0;
+      const usedUp = response.finishReason === "length" && response.content.trim().length === 0 && response.toolCalls === void 0;
+      if (usedUp) {
+        result2.outputLimitUsedUp.push({
+          stepId: cell.step.stepId,
+          caseId: cell.recordedCase.caseId,
+          candidateId: cell.candidate.id
+        });
+      }
+      const silentFailure = usedUp || extras && response.finishReason === "length" || response.content.trim().length === 0 && response.toolCalls === void 0 && response.usage.outputTokens === 0;
       const finalOutput = extras ? storedAnswer(response) : response.content;
       const execution = executionSchema.parse({
         executionId,
@@ -37466,7 +37538,7 @@ async function replayPreferences(input2) {
     JSON.stringify([recordedCase.stepId, recordedCase.caseId]),
     recordedCase
   ]));
-  const asked = new Set(ledger.preferences.filter(({ rubricVersion }) => rubricVersion === PREFERENCE_RUBRIC_VERSION).map(({ executionId }) => executionId));
+  const asked = askedPreferences(ledger);
   const gateByExecution = new Map(ledger.assessments.filter(({ metricName, evaluatorIdentity }) => metricName === "replacement-quality" && evaluatorIdentity === void 0).map((assessment) => [assessment.executionId, assessment]));
   const targets = ledger.executions.flatMap((execution) => {
     const gate = gateByExecution.get(execution.executionId);
@@ -49408,6 +49480,22 @@ async function applySwaps({
 
 // src/estimate.ts
 var PREFERENCE_BASIS = " Judge preference calls for candidates that cost more than the recorded model are priced at two calls per replayed case, as if every answer differed.";
+var REUSED_BASIS = " Answers, grades and preferences already stored for this evidence are reused by the replay and left out.";
+function costSplit(estimate, routes) {
+  const candidateUsd = estimate.shortlistCostUsd + estimate.holdoutCostUsd;
+  const judgeUsd = estimate.judgeCostUsd + (estimate.preferenceCostUsd ?? 0);
+  const planEquivalentUsd = (isPlanRouteKind(routes.candidates) ? candidateUsd : 0) + (isPlanRouteKind(routes.judge) ? judgeUsd : 0);
+  const cashCostUsd = (isPlanRouteKind(routes.candidates) ? 0 : candidateUsd) + (isPlanRouteKind(routes.judge) ? 0 : judgeUsd);
+  const total = usd(estimate.projectedCostUsd);
+  return {
+    cashCostUsd,
+    planEquivalentUsd,
+    billing: planEquivalentUsd === 0 ? `All ${total} is billed in dollars through the API route.` : cashCostUsd === 0 ? `None of the ${total} is billed: it is plan usage priced at list price, charged to your plan's usage allowance.` : `${usd(cashCostUsd)} of the ${total} is billed in dollars through the API route; ${usd(planEquivalentUsd)} is plan usage priced at list price, charged to your plan's usage allowance and not billed.`
+  };
+}
+function usd(value) {
+  return `$${value.toFixed(value === 0 || value >= 0.01 ? 2 : 6)}`;
+}
 function estimateReplayCost(input2) {
   const stepsById = new Map(input2.steps.map((step) => [step.stepId, step]));
   const candidatesByStep = new Map(
@@ -49423,21 +49511,53 @@ function estimateReplayCost(input2) {
   let preferenceCalls = 0;
   const costsMore = (stepId, candidateId3) => input2.pricier.get(stepsById.get(stepId)?.family ?? "")?.has(candidateId3) ?? false;
   const asksPreference = (stepId, candidateId3) => input2.judge !== void 0 && costsMore(stepId, candidateId3);
+  let reused = 0;
+  const pending = (replayCase, candidateId3) => {
+    const evidenceQuestionId2 = stepsById.get(
+      replayCase.stepId
+    )?.evidenceQuestionId;
+    const key = input2.stored === void 0 || evidenceQuestionId2 === void 0 || replayCase.caseId === void 0 ? void 0 : replayCorrelationKey(
+      evidenceQuestionId2,
+      replayCase.caseId,
+      candidateId3
+    );
+    const executed = key !== void 0 && input2.stored.executed.has(key);
+    const cell = {
+      replay: !executed,
+      grade: !executed || input2.stored.ungraded.has(key),
+      prefer: key === void 0 || !input2.stored.preferenceAsked.has(key)
+    };
+    if (!cell.replay || !cell.grade || !cell.prefer) reused += 1;
+    return cell;
+  };
+  let judgeCalls = 0;
   for (const replayCase of input2.cases) {
     requireStep(stepsById, replayCase.stepId);
     if (replayCase.corpusSplit !== "shortlist") continue;
     for (const candidate of candidatesByStep.get(replayCase.stepId) ?? []) {
-      shortlistCostUsd += reservationCost(replayCase, candidate);
-      shortlistExecutions += 1;
-      if (input2.judge !== void 0) {
+      const cell = pending(replayCase, candidate.id);
+      if (cell.replay) {
+        shortlistCostUsd += reservationCost(
+          replayCase,
+          candidate,
+          input2.reasoningOutputTokens
+        );
+        shortlistExecutions += 1;
+      }
+      if (input2.judge !== void 0 && cell.grade) {
         judgeCostUsd += 2 * judgeCallCost(
-          judgeInputTokens(replayCase),
+          judgeInputTokens(replayCase, candidate, input2.reasoningOutputTokens),
           input2.judge(replayCase.stepId, candidate)
         );
+        judgeCalls += 2;
       }
-      if (asksPreference(replayCase.stepId, candidate.id)) {
+      if (cell.prefer && asksPreference(replayCase.stepId, candidate.id)) {
         preferenceCostUsd += 2 * judgeCallCost(
-          preferenceInputTokens(replayCase),
+          preferenceInputTokens(
+            replayCase,
+            candidate,
+            input2.reasoningOutputTokens
+          ),
           input2.judge(replayCase.stepId, candidate)
         );
         preferenceCalls += 2;
@@ -49464,6 +49584,7 @@ function estimateReplayCost(input2) {
       let candidateCost = 0;
       let candidateExecutions = 0;
       let candidateJudgeCost = 0;
+      let candidateJudgeCalls = 0;
       let candidatePreferenceCost = 0;
       let candidatePreferenceCalls = 0;
       for (const replayCase of input2.cases) {
@@ -49474,17 +49595,29 @@ function estimateReplayCost(input2) {
           ({ id }) => id === candidateId3
         );
         if (candidate === void 0) continue;
-        candidateCost += reservationCost(replayCase, candidate);
-        candidateExecutions += 1;
-        if (input2.judge !== void 0) {
+        const cell = pending(replayCase, candidateId3);
+        if (cell.replay) {
+          candidateCost += reservationCost(
+            replayCase,
+            candidate,
+            input2.reasoningOutputTokens
+          );
+          candidateExecutions += 1;
+        }
+        if (input2.judge !== void 0 && cell.grade) {
           candidateJudgeCost += 2 * judgeCallCost(
-            judgeInputTokens(replayCase),
+            judgeInputTokens(replayCase, candidate, input2.reasoningOutputTokens),
             input2.judge(replayCase.stepId, candidate)
           );
+          candidateJudgeCalls += 2;
         }
-        if (asksPreference(replayCase.stepId, candidateId3)) {
+        if (cell.prefer && asksPreference(replayCase.stepId, candidateId3)) {
           candidatePreferenceCost += 2 * judgeCallCost(
-            preferenceInputTokens(replayCase),
+            preferenceInputTokens(
+              replayCase,
+              candidate,
+              input2.reasoningOutputTokens
+            ),
             input2.judge(replayCase.stepId, candidate)
           );
           candidatePreferenceCalls += 2;
@@ -49500,17 +49633,18 @@ function estimateReplayCost(input2) {
         maximumFamily = {
           cost: candidateCost,
           executions: candidateExecutions,
-          judgeCost: candidateJudgeCost
+          judgeCost: candidateJudgeCost,
+          judgeCalls: candidateJudgeCalls
         };
       }
     }
     holdoutCostUsd += maximumFamily?.cost ?? 0;
     holdoutExecutions += maximumFamily?.executions ?? 0;
     judgeCostUsd += maximumFamily?.judgeCost ?? 0;
+    judgeCalls += maximumFamily?.judgeCalls ?? 0;
     preferenceCostUsd += maximumPreference?.cost ?? 0;
     preferenceCalls += maximumPreference?.calls ?? 0;
   }
-  const judgeCalls = input2.judge === void 0 ? 0 : 2 * (shortlistExecutions + holdoutExecutions);
   return {
     projectedCostUsd: shortlistCostUsd + holdoutCostUsd + judgeCostUsd + preferenceCostUsd,
     shortlistCostUsd,
@@ -49528,7 +49662,7 @@ function estimateReplayCost(input2) {
     holdoutCases: input2.cases.filter(
       ({ corpusSplit }) => corpusSplit === "holdout"
     ).length,
-    basis: `Worst-case candidate reservation from corpus token bounds and current provider catalog pricing; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell, the most there can be: an answer identical to the accepted one is not sent to the judge.${preferenceCalls === 0 ? "" : PREFERENCE_BASIS}`,
+    basis: `Worst-case candidate reservation from corpus token bounds and current provider catalog pricing; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell, the most there can be: an answer identical to the accepted one is not sent to the judge.${preferenceCalls === 0 ? "" : PREFERENCE_BASIS}${reused === 0 ? "" : REUSED_BASIS}`,
     exclusions: [
       "External evaluator charges, which are not present in the provider catalog."
     ],
@@ -49556,7 +49690,7 @@ function estimateReplayCost(input2) {
 function judgeCallCost(inputTokens, judge) {
   return inputTokens * judge.pricing.input + judge.maxOutputTokens * judge.pricing.output;
 }
-function judgeInputTokens(replayCase) {
+function judgeInputTokens(replayCase, candidate, reasoningOutputTokens) {
   const reference = replayCase.referenceOutput;
   return estimateInputTokens(
     judgeMessages(
@@ -49570,17 +49704,28 @@ function judgeInputTokens(replayCase) {
       ["REFERENCE", "CANDIDATE"],
       false
     )
-  ) + Math.min(replayCase.maxOutputTokens, CANDIDATE_ANSWER_TOKEN_CAP);
+  ) + Math.min(
+    replayOutputLimit(
+      replayCase.maxOutputTokens,
+      candidate,
+      reasoningOutputTokens
+    ),
+    CANDIDATE_ANSWER_TOKEN_CAP
+  );
 }
 var CANDIDATE_ANSWER_TOKEN_CAP = 6100;
-function preferenceInputTokens(replayCase) {
-  return replayCase.contextTokens + judgeInputTokens(replayCase);
+function preferenceInputTokens(replayCase, candidate, reasoningOutputTokens) {
+  return replayCase.contextTokens + judgeInputTokens(replayCase, candidate, reasoningOutputTokens);
 }
-function reservationCost(replayCase, candidate) {
+function reservationCost(replayCase, candidate, reasoningOutputTokens) {
   if (candidate.pricing === null) {
     throw new Error(`Shortlisted candidate has no pricing: ${candidate.id}`);
   }
-  return replayCase.contextTokens * candidate.pricing.input + replayCase.maxOutputTokens * candidate.pricing.output;
+  return replayCase.contextTokens * candidate.pricing.input + replayOutputLimit(
+    replayCase.maxOutputTokens,
+    candidate,
+    reasoningOutputTokens
+  ) * candidate.pricing.output;
 }
 function requireStep(stepsById, stepId) {
   const step = stepsById.get(stepId);
@@ -49600,7 +49745,10 @@ var checkpointSchema = external_exports.strictObject({
   inputDigest: external_exports.string().min(1),
   outputKey: external_exports.string().min(1),
   completedAt: external_exports.string().min(1),
-  traceSource: external_exports.string().min(1).optional()
+  traceSource: external_exports.string().min(1).optional(),
+  // The candidates replay was planned against ("<stepId> <modelId>"), so a later run
+  // replays only the models the provider lists since that qualify.
+  selectedCandidates: external_exports.array(external_exports.string().min(1)).optional()
 });
 var setupStateSchema = external_exports.strictObject({
   version: external_exports.literal(1),
@@ -54034,7 +54182,8 @@ var modelCatalogSchema = external_exports.strictObject({
   releasedAt: external_exports.number().nonnegative().nullable().optional(),
   maxOutputTokens: external_exports.number().int().positive().nullable().optional(),
   outputModalities: external_exports.array(external_exports.string()).optional(),
-  requiresReasoning: external_exports.boolean().optional()
+  requiresReasoning: external_exports.boolean().optional(),
+  reasons: external_exports.boolean().optional()
 });
 var detachedReplayCatalogSchema = external_exports.strictObject({
   runId: external_exports.string().min(1),
@@ -54322,10 +54471,11 @@ var releasePolicyFileSchema = external_exports.strictObject({
   qualityFloor: external_exports.number().gt(0.8).lt(1).optional(),
   shortlistTop: external_exports.number().int().positive().optional(),
   allowModels: external_exports.array(external_exports.string().min(1)).optional(),
-  denyModels: external_exports.array(external_exports.string().min(1)).optional()
+  denyModels: external_exports.array(external_exports.string().min(1)).optional(),
+  reasoningOutputTokens: external_exports.number().int().positive().optional()
 });
 async function planPipeline(options) {
-  const context2 = createContext(options);
+  const context2 = createContext({ ...options, plan: true });
   return planStages(context2, options);
 }
 async function planStages(context2, options) {
@@ -54463,17 +54613,25 @@ async function runPipeline(options) {
       const digest3 = await requiredInputDigest(stage, context2, state2);
       const checkpoint = state2.stages[stage];
       if (checkpoint?.inputDigest === digest3 && await checkpointOutputExists(context2, stage, checkpoint)) {
+        if (stage === "replay" && replayOutdatedByShortlist(state2)) {
+          await writeCheckpoint(context2.store, context2.projectId, stage, {
+            ...checkpoint,
+            completedAt: (/* @__PURE__ */ new Date()).toISOString()
+          });
+        }
         context2.reporter.event({ event: "stage_skipped", stage });
         await markDetachedRunProgress(context2, options.existingRunId, stage);
         continue;
       }
       context2.reporter.event({ event: "stage_started", stage });
       const outputKey = await executeStage(stage, context2, digest3, run.runId);
+      const selection = stage === "replay" ? context2.cache.replaySelection : void 0;
       await writeCheckpoint(context2.store, context2.projectId, stage, {
-        inputDigest: digest3,
+        inputDigest: stage === "replay" ? context2.cache.settledReplayDigest ?? digest3 : digest3,
         outputKey,
         completedAt: (/* @__PURE__ */ new Date()).toISOString(),
-        ...stage === "ingest" && context2.traces !== void 0 ? { traceSource: context2.traces } : {}
+        ...stage === "ingest" && context2.traces !== void 0 ? { traceSource: context2.traces } : {},
+        ...selection === void 0 ? {} : { selectedCandidates: selection }
       });
       executedStages.push(stage);
       context2.reporter.event({ event: "stage_completed", stage });
@@ -54596,6 +54754,8 @@ async function estimateReplay(options) {
     cases: plan.cases,
     candidates,
     judge,
+    stored: await storedReplayWork(context2.store, context2.projectId),
+    ...context2.release.reasoningOutputTokens === void 0 ? {} : { reasoningOutputTokens: context2.release.reasoningOutputTokens },
     pricier: withoutSameVendorPreference(
       context2,
       plan,
@@ -54625,12 +54785,16 @@ async function estimateReplay(options) {
         outputUsdPerMillion: perMillion(pricing.output)
       }))
     },
+    ...costSplit(estimate, {
+      candidates: context2.routes?.candidates ?? "api",
+      judge: context2.routes?.judge ?? "api"
+    }),
     shortlist: estimate.shortlist.map(({ stepId, ...entry }) => {
       const family = derivedFamilies.get(stepId);
       return family === void 0 ? { stepId, ...entry } : { stepId, family, binding: "caller_key", ...entry };
     }),
     ...usesPlanRoute(context2) ? {
-      basis: `List-price equivalents from the price list ${context2.catalogReference ?? DEFAULT_PLAN_PRICE_LIST} for calls made through a plan you are signed in to (charged to that plan's usage allowance, not billed in dollars), and current provider catalog pricing for any API route. Worst-case candidate reservation from corpus token bounds; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell, the most there can be: an answer identical to the accepted one is not sent to the judge. A plan route sets no output cap, so actual use can exceed this figure.${estimate.preferenceCalls === void 0 ? "" : PREFERENCE_BASIS}`
+      basis: `List-price equivalents from the price list ${context2.catalogReference ?? DEFAULT_PLAN_PRICE_LIST} for calls made through a plan you are signed in to (charged to that plan's usage allowance, not billed in dollars), and current provider catalog pricing for any API route. Worst-case candidate reservation from corpus token bounds; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell, the most there can be: an answer identical to the accepted one is not sent to the judge. A plan route sets no output cap, so actual use can exceed this figure.${estimate.preferenceCalls === void 0 ? "" : PREFERENCE_BASIS}${estimate.basis.endsWith(REUSED_BASIS) ? REUSED_BASIS : ""}`
     } : {},
     policy: context2.release.effective,
     releaseWindow: window ?? null,
@@ -55408,6 +55572,7 @@ function createContext(options) {
     ...options.existingRunId === void 0 ? {} : { existingRunId: options.existingRunId },
     ...options.approvedRunSpecDigest === void 0 ? {} : { approvedRunSpecDigest: options.approvedRunSpecDigest },
     ...options.codeGraphPath === void 0 ? {} : { codeGraphPath: resolve10(options.codeGraphPath) },
+    planOnly: options.plan === true,
     reporter: options.reporter,
     cache: { setupArtifacts: /* @__PURE__ */ new Map() }
   };
@@ -55507,7 +55672,8 @@ function releasePolicy(file2) {
       qualityFloor: effective.qualityFloor,
       availabilityFloor: AVAILABILITY_FLOOR
     }),
-    minimumHoldoutCases: minimumTrialsForFloor(effective.qualityFloor, 1)
+    minimumHoldoutCases: minimumTrialsForFloor(effective.qualityFloor, 1),
+    ...file2?.reasoningOutputTokens === void 0 ? {} : { reasoningOutputTokens: file2.reasoningOutputTokens }
   };
 }
 function evidenceQuestionIdentity(input2) {
@@ -55648,7 +55814,9 @@ async function inputDigest(stage, context2, state) {
     if (!routesReady(context2) && reproofRequests.some(({ requested }) => requested)) {
       return void 0;
     }
-    if (!routesReady(context2)) return state.stages.replay?.inputDigest;
+    if (!routesReady(context2)) {
+      return replayOutdatedByShortlist(state) ? void 0 : state.stages.replay?.inputDigest;
+    }
     if (reproofRequests.length > 0) {
       extra.reproofRequests = jsonValue2(
         reproofRequests.map(({ familyId, requestIds }) => ({
@@ -55679,6 +55847,9 @@ async function inputDigest(stage, context2, state) {
     }
     extra.approvedRunSpecDigest = context2.approvedRunSpecDigest ?? null;
     if (context2.noSameVendorJudge === true) extra.noSameVendorJudge = true;
+    if (context2.release.reasoningOutputTokens !== void 0) {
+      extra.reasoningOutputTokens = context2.release.reasoningOutputTokens;
+    }
     if (context2.existingRunId !== void 0) {
       extra.catalog = digest2(
         jsonValue2(
@@ -55686,8 +55857,51 @@ async function inputDigest(stage, context2, state) {
         )
       );
     }
+    if (routes.candidates === "api" && context2.existingRunId === void 0 && context2.approvedRunSpecDigest === void 0) {
+      const settled = digest2({
+        stage,
+        upstream: upstream.inputDigest,
+        ...extra
+      });
+      const listed = await readCandidateList(context2);
+      if (listed.known === void 0) {
+        if (settled === state.stages.replay?.inputDigest && context2.cache.modelListWarned !== true) {
+          context2.cache.modelListWarned = true;
+          context2.reporter.warning(
+            "model_list_unavailable",
+            `The model list at ${context2.baseUrl} could not be read (${listed.unread}), so the stored replay result is kept and a model listed since the last run is not tried.`
+          );
+        }
+        return settled;
+      }
+      const added = await newlySelectedCandidates(context2, state, listed.known);
+      if (added.length === 0 || settled !== state.stages.replay?.inputDigest) {
+        return settled;
+      }
+      const ids = [...new Set(added.map((pair) => pair.split(" ")[1]))];
+      if (context2.planOnly) {
+        return digest2({
+          stage,
+          upstream: upstream.inputDigest,
+          ...extra,
+          newCandidates: added
+        });
+      }
+      if (!await judgeRouteReady(context2, ids)) return settled;
+      context2.cache.settledReplayDigest = settled;
+      if (context2.cache.newModelsWarned !== true) {
+        context2.cache.newModelsWarned = true;
+        context2.reporter.warning(
+          "models_listed_since_last_run",
+          `${ids.length} ${ids.length === 1 ? "model" : "models"} listed since the last replay ${ids.length === 1 ? "qualifies" : "qualify"} as ${ids.length === 1 ? "a candidate" : "candidates"}: ${ids.join(", ")}. Replay runs ${ids.length === 1 ? "it" : "them"} and reuses every earlier result; --max-cost-usd caps what it spends, and estimate shows that spend first.`
+        );
+      }
+      extra.newCandidates = added;
+    }
   }
   if (stage === "aggregate") {
+    const selection = state.stages.replay?.selectedCandidates;
+    if (selection !== void 0) extra.replaySelection = digest2(selection);
     extra.gatePolicyVersion = context2.release.gate.gatePolicyVersion;
     extra.qualityFloor = context2.release.gate.qualityFloor;
     extra.availabilityFloor = context2.release.gate.availabilityFloor;
@@ -55718,6 +55932,88 @@ async function inputDigest(stage, context2, state) {
   }
   return digest2({ stage, upstream: upstream.inputDigest, ...extra });
 }
+function readCandidateList(context2) {
+  context2.cache.modelList ??= replayRoutes(context2).candidates.known().then(
+    (known) => ({ known }),
+    (error62) => ({
+      unread: error62 instanceof Error ? error62.message : String(error62)
+    })
+  );
+  return context2.cache.modelList;
+}
+async function newlySelectedCandidates(context2, state, known) {
+  const plan = await loadReplayPlan(context2);
+  const judgeKind = context2.routes?.judge;
+  const judgeVendor = context2.noSameVendorJudge === true && context2.evaluator === void 0 && judgeKind !== void 0 && isPlanRouteKind(judgeKind) ? planRouteVendors[judgeKind] : void 0;
+  const window = candidateReleaseWindow(context2, plan, known);
+  const references = referenceFamiliesByStep(
+    plan,
+    replayCandidates(plan, known, void 0, window).shortlists,
+    known
+  );
+  const selected = selectionPairs(
+    cutForHoldout(
+      context2,
+      plan,
+      replayCandidates(
+        plan,
+        known,
+        void 0,
+        window,
+        judgeVendor === void 0 ? void 0 : (stepId, candidate) => candidate.family === judgeVendor && references.get(stepId) !== judgeVendor
+      ).shortlists,
+      false
+    ).map(
+      (assignment) => judgeVendor !== void 0 && references.get(assignment.stepId) === judgeVendor ? { ...assignment, candidates: [] } : assignment
+    )
+  );
+  context2.cache.replaySelection = selected;
+  const checkpoint = state.stages.replay;
+  if (checkpoint === void 0) return [];
+  let baseline = checkpoint.selectedCandidates;
+  if (baseline === void 0) {
+    try {
+      baseline = selectionPairs(
+        replayOutputSchema.parse(
+          await readJson(context2.store, checkpoint.outputKey)
+        ).candidates
+      );
+    } catch {
+      return [];
+    }
+  }
+  const before = new Set(baseline);
+  return selected.filter((pair) => !before.has(pair));
+}
+function selectionPairs(shortlists) {
+  return [
+    ...new Set(
+      shortlists.flatMap(
+        ({ stepId, candidates }) => candidates.map(({ id }) => `${stepId} ${id}`)
+      )
+    )
+  ].sort(compareText);
+}
+function judgeRouteReady(context2, ids) {
+  context2.cache.judgeReady ??= bringUpJudgeRoute(context2, ids);
+  return context2.cache.judgeReady;
+}
+async function bringUpJudgeRoute(context2, ids) {
+  if (context2.routes?.judge === "api" || context2.evaluator !== void 0) {
+    return true;
+  }
+  try {
+    await routeCatalog(() => replayRoutes(context2).judge.callable());
+    return true;
+  } catch (error62) {
+    if (!(error62 instanceof ProtocolError)) throw error62;
+    context2.reporter.warning(
+      "new_candidates_not_tried",
+      `${ids.join(", ")} ${ids.length === 1 ? "is" : "are"} listed and ${ids.length === 1 ? "qualifies" : "qualify"} as ${ids.length === 1 ? "a candidate" : "candidates"}, but the judge on ${context2.routes?.judge} cannot run (${error62.message}), so ${ids.length === 1 ? "it was" : "they were"} not tried and the stored result is kept. ${error62.remedy} Or judge on another route with --judge or --judge-route.`
+    );
+    return false;
+  }
+}
 async function requiredInputDigest(stage, context2, state) {
   const value = await inputDigest(stage, context2, state);
   if (value !== void 0) return value;
@@ -55725,6 +56021,14 @@ async function requiredInputDigest(stage, context2, state) {
     throw missingTracesPath();
   }
   if (stage === "replay") {
+    if (!routesReady(context2) && replayOutdatedByShortlist(state)) {
+      throw new ProtocolError({
+        exitCode: 2,
+        code: "missing_provider_configuration",
+        message: "The shortlist was planned again after the last replay, and replaying it needs provider configuration.",
+        remedy: "Run init with --base-url <url> and, if needed, --api-key-env <environment-variable-name> to replay the new shortlist."
+      });
+    }
     throw missingProviderConfiguration();
   }
   if (stage === "confirm") {
@@ -55736,6 +56040,10 @@ async function requiredInputDigest(stage, context2, state) {
     });
   }
   throw new Error(`Cannot run ${stage} before its upstream stage is complete`);
+}
+function replayOutdatedByShortlist(state) {
+  const { shortlist: shortlist2, replay } = state.stages;
+  return shortlist2 !== void 0 && replay !== void 0 && replay.completedAt < shortlist2.completedAt;
 }
 function missingProviderConfiguration() {
   return new ProtocolError({
@@ -55884,20 +56192,23 @@ function planCandidateRoute(context2) {
 }
 function replayRoutes(context2) {
   if (!routesReady(context2)) throw missingProviderConfiguration();
+  if (context2.cache.replayRoutes !== void 0)
+    return context2.cache.replayRoutes;
   const candidates = routeHandle(context2, context2.routes.candidates);
-  return {
+  context2.cache.replayRoutes = {
     candidates,
     // A judge on a login gets its own handle, so its limit is its own even
     // when the candidates use the same login.
     judge: context2.routes.judge === "api" && context2.routes.candidates === "api" ? candidates : routeHandle(context2, context2.routes.judge, "judge")
   };
+  return context2.cache.replayRoutes;
 }
 function invalidPolicyFile(message2) {
   return new ProtocolError({
     exitCode: 2,
     code: "invalid_policy_file",
     message: message2,
-    remedy: "Use a JSON object with optional qualityFloor (greater than 0.8, less than 1), shortlistTop (positive integer), allowModels and denyModels (arrays of model ids)."
+    remedy: "Use a JSON object with optional qualityFloor (greater than 0.8, less than 1), shortlistTop (positive integer), allowModels and denyModels (arrays of model ids), and reasoningOutputTokens (positive integer)."
   });
 }
 function invalidMatchersFile(message2) {
@@ -57119,7 +57430,7 @@ async function warnUnusedSameVendorGrades(context2, plan, candidates) {
     `Grades from a judge from the same vendor exist in this store for ${unused.join(", ")}; --no-same-vendor-judge leaves them out, so no verdict rests on them. Leave out --no-same-vendor-judge to use them.`
   );
 }
-function cutForHoldout(context2, plan, candidates) {
+function cutForHoldout(context2, plan, candidates, warn = true) {
   if (context2.approvedRunSpecDigest !== void 0) return candidates;
   const floor = context2.release.effective.qualityFloor;
   const keptByStepId = /* @__PURE__ */ new Map();
@@ -57138,10 +57449,11 @@ function cutForHoldout(context2, plan, candidates) {
     }
     if (most === ids.length) continue;
     const leftOut = ids.slice(most);
-    context2.reporter.warning(
-      "shortlist_cut_for_holdout",
-      `Family ${familyId}: its ${holdoutCases} held-out cases can clear the ${floor} quality floor for at most ${most} ${most === 1 ? "candidate" : "candidates"}, so ${leftOut.join(", ")} ${leftOut.length === 1 ? "is" : "are"} left out. Add cases, or name at most ${most} ${most === 1 ? "model" : "models"} with --candidate.`
-    );
+    if (warn)
+      context2.reporter.warning(
+        "shortlist_cut_for_holdout",
+        `Family ${familyId}: its ${holdoutCases} held-out cases can clear the ${floor} quality floor for at most ${most} ${most === 1 ? "candidate" : "candidates"}, so ${leftOut.join(", ")} ${leftOut.length === 1 ? "is" : "are"} left out. Add cases, or name at most ${most} ${most === 1 ? "model" : "models"} with --candidate.`
+      );
     for (const stepId of stepIds) {
       keptByStepId.set(stepId, new Set(ids.slice(0, most)));
     }
@@ -57589,7 +57901,16 @@ async function executeReplay(context2, inputDigestValue, runId) {
     store: context2.store,
     projectId: context2.projectId,
     runId,
-    authorizedTotalUsd: context2.maxCostUsd
+    authorizedTotalUsd: context2.maxCostUsd,
+    // A run that resumes an interrupted replay of the same inputs counts its spend; the
+    // cap is left out, so raising it still resumes.
+    scope: digest2({
+      shortlist: (await readSetupState(context2.store, context2.projectId)).stages.shortlist?.inputDigest ?? null,
+      evaluator: evaluatorPlan(context2),
+      candidates: selectionPairs(candidates),
+      routes: context2.routes ?? null,
+      baseUrl: context2.baseUrl ?? null
+    })
   });
   const judgeFailures = /* @__PURE__ */ new Map();
   const judgeWarning = (code, message2) => {
@@ -57624,6 +57945,7 @@ async function executeReplay(context2, inputDigestValue, runId) {
   let completed = 0;
   let skipped = 0;
   const substituted = [];
+  const outputLimitUsedUp = [];
   const blockedCellsByFamily = /* @__PURE__ */ new Map();
   const runCells = async (split, assignments) => {
     const groupOf = (stepId, candidate) => externalEvaluator === void 0 ? comparison(stepId, candidate) : { candidateFamily: candidate.family };
@@ -57654,9 +57976,11 @@ async function executeReplay(context2, inputDigestValue, runId) {
         validate: schemaCheck,
         store: context2.store,
         budget,
-        concurrency: context2.maxConcurrency ?? 4
+        concurrency: context2.maxConcurrency ?? 4,
+        ...context2.release.reasoningOutputTokens === void 0 ? {} : { reasoningOutputTokens: context2.release.reasoningOutputTokens }
       });
       substituted.push(...result2.substituted);
+      outputLimitUsedUp.push(...result2.outputLimitUsedUp);
       const budgetBlock = result2.blocked.find(({ kind }) => kind === "budget");
       if (budgetBlock !== void 0) {
         const requiredCap = requiredCapFromMessage(budgetBlock.message);
@@ -57814,6 +58138,7 @@ async function executeReplay(context2, inputDigestValue, runId) {
         )
       );
     }
+    warnOutputLimitUsedUp(context2, candidates, outputLimitUsedUp);
   }
   const key = artifactKey(context2, "replay", `${inputDigestValue}-${runId}`);
   await putImmutableJson(context2.store, key, {
@@ -59609,6 +59934,24 @@ function judgeMetadata(assessment) {
 function requiredCapFromMessage(message2) {
   return /raise it to at least \$([0-9.]+)/.exec(message2)?.[1];
 }
+function warnOutputLimitUsedUp(context2, candidates, usedUp) {
+  if (usedUp.length === 0) return;
+  const counts = /* @__PURE__ */ new Map();
+  for (const { candidateId: candidateId3 } of usedUp) {
+    counts.set(candidateId3, (counts.get(candidateId3) ?? 0) + 1);
+  }
+  const marked = new Set(
+    candidates.flatMap(
+      ({ candidates: entries }) => entries.filter(({ reasons }) => reasons === true).map(({ id }) => id)
+    )
+  );
+  const ids = [...counts.keys()].sort(compareText);
+  const unmarked = ids.filter((id) => !marked.has(id));
+  context2.reporter.warning(
+    "output_limit_used_by_reasoning",
+    `${usedUp.length} ${usedUp.length === 1 ? "answer is" : "answers are"} no answer: the output limit was used up by reasoning (${ids.map((id) => `${id} ${counts.get(id)}`).join(", ")}). A candidate the model list marks as reasoning gets ${context2.release.reasoningOutputTokens ?? DEFAULT_REASONING_OUTPUT_TOKENS} output tokens above each case's limit; set reasoningOutputTokens in the --policy file to give it more, then rerun with a fresh store (--store <directory>), because completed replay cells are reused.${unmarked.length === 0 ? "" : ` The model list does not mark ${unmarked.join(", ")} as reasoning, so ${unmarked.length === 1 ? "it gets" : "they get"} no such room.`}`
+  );
+}
 function warnSubstitutedResponses(context2, responses) {
   if (responses.length === 0) return;
   const count2 = (kind) => responses.filter(({ substitution: substitution2 }) => substitution2.kind === kind).length;
@@ -59765,6 +60108,8 @@ function spendSummary(spendEvents) {
       (total, spend) => roundUsd(total + spend.costUsd),
       0
     ),
+    cashCostUsd: spendEvents.filter(({ provider }) => !isPlanRouteKind(provider)).reduce((total, spend) => roundUsd(total + spend.costUsd), 0),
+    planEquivalentUsd: spendEvents.filter(({ provider }) => isPlanRouteKind(provider)).reduce((total, spend) => roundUsd(total + spend.costUsd), 0),
     byActor,
     ...spendEvents.some(({ provider }) => isPlanRouteKind(provider)) ? {
       routes: [...routes.values()].sort(
@@ -60240,7 +60585,7 @@ function renderReport(report) {
     ...report.candidates === void 0 ? [] : candidateSections(report.families, report.candidates),
     "## Spend",
     "",
-    `Total: $${report.spend.totalCostUsd.toFixed(8)} across ${report.spend.events} events.`,
+    `Total: $${report.spend.totalCostUsd.toFixed(8)} across ${report.spend.events} events.${report.spend.planEquivalentUsd > 0 ? ` Billed in dollars: $${report.spend.cashCostUsd.toFixed(8)}; plan usage priced at list price, not billed: $${report.spend.planEquivalentUsd.toFixed(8)}.` : ""}`,
     "",
     ...report.spend.routes === void 0 ? [] : modelRoutesSection(report.spend.routes, report.leftOutByRoute),
     "## Stratum weights (corpus_only)",
@@ -62135,7 +62480,7 @@ function addPipelineOptions(command, provider, pathArg) {
       "choose the judge model: an id the judge's route lists (vendor/model, or the model alone); it alone judges, and the run stops when a judge rule excludes it. Without it, a judge on your Codex or Claude Code login is the model you have set up as that CLI's default, and an API judge is the top of rightmodeler's ranking"
     ).option(
       "--max-cost-usd <amount>",
-      "optional hard spend cap in USD; omit to run uncapped so every case and judge cell completes"
+      "optional hard spend cap in USD; omit to run uncapped so every case and judge cell completes. It counts dollars billed through the API route and plan usage priced at list price together"
     ).option(
       "--max-concurrency <n>",
       "maximum concurrent provider requests on the candidates' route, and on the judge's when it is an API route"

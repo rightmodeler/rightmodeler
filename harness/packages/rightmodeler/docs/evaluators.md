@@ -90,7 +90,7 @@ promptfoo also loads a `promptfooconfig.*` and a `.env` file from the directory 
 
 Braintrust, Langfuse and LangSmith receive, for each replayed answer, the case's input (`task`, `system` when there is one, and `messages`, the conversation up to the step with its earlier tool calls and tool results), the recorded output as `expected`, and the candidate's answer as `output`. For a step that offers tools or asks for a response format, the input also holds `tools`, `toolChoice` and `responseFormat`, as the trace recorded them in the OpenAI chat completions shapes. A text answer is a string. An answer with tool calls is `{ "text": <text or null>, "toolCalls": [{ "name": "...", "arguments": ... }] }`, where `arguments` is the parsed JSON, or the text as the model wrote it when it does not parse. promptfoo receives the answer only, as that JSON text when it holds tool calls.
 
-Under an external evaluator the built-in check does not run: the evaluator grades every answer, including one that calls a tool the step did not offer or breaks a schema. An answer cut off at the output limit on a tool or JSON step is still recorded as no answer and is not sent to the evaluator.
+Under an external evaluator the built-in check does not run: the evaluator grades every answer, including one that calls a tool the step did not offer or breaks a schema. An answer cut off at the output limit on a tool or JSON step, or an answer on any step that ends at the limit with nothing in it, is still recorded as no answer and is not sent to the evaluator.
 
 ## Changing an evaluator
 

@@ -125,6 +125,9 @@ export interface ReplayModeAInput {
   store: Store;
   budget: Budget;
   concurrency: number;
+  // Reasoning room above each case's output limit; DEFAULT_REASONING_OUTPUT_TOKENS when
+  // left out.
+  reasoningOutputTokens?: number;
 }
 
 type SchemaCheck = Parameters<typeof validateNextMove>[0]["validate"];
@@ -145,6 +148,34 @@ export interface ReplayModeAResult {
   skipped: number;
   blocked: BlockedCell[];
   substituted: SubstitutedResponse[];
+  // Answers that ended at the output limit with nothing in them: the limit was used up
+  // by reasoning. Each is recorded as no answer.
+  outputLimitUsedUp: {
+    stepId: string;
+    caseId: string;
+    candidateId: string;
+  }[];
+}
+
+// Output tokens a candidate the list marks as reasoning gets on top of each case's
+// limit, so its reasoning does not use up the room for the answer.
+export const DEFAULT_REASONING_OUTPUT_TOKENS = 2_048;
+
+// The output limit a candidate is sent and reserved for: the case's limit, plus the
+// reasoning room for a reasoning candidate, within the candidate's own output ceiling.
+export function replayOutputLimit(
+  caseLimit: number,
+  candidate: Pick<ModelCatalogEntry, "reasons" | "maxOutputTokens">,
+  reasoningOutputTokens = DEFAULT_REASONING_OUTPUT_TOKENS,
+): number {
+  if (candidate.reasons !== true) return caseLimit;
+  return Math.max(
+    caseLimit,
+    Math.min(
+      caseLimit + reasoningOutputTokens,
+      candidate.maxOutputTokens ?? Number.POSITIVE_INFINITY,
+    ),
+  );
 }
 
 interface ReplayCell {
@@ -256,6 +287,51 @@ async function replayFactState(
     }
   }
   return { completed, unusableJudges, unassessed };
+}
+
+// What a replay of the stored evidence would reuse, keyed by replayCorrelationKey: the
+// cells the driver skips, those of them still to be graded, and those whose preference
+// was already asked. An estimate leaves these calls out.
+export interface StoredReplayWork {
+  readonly executed: ReadonlySet<string>;
+  readonly ungraded: ReadonlySet<string>;
+  readonly preferenceAsked: ReadonlySet<string>;
+}
+
+export async function storedReplayWork(
+  store: Store,
+  projectId: string,
+): Promise<StoredReplayWork> {
+  const state = await replayFactState(store, projectId);
+  const ledger = await readLedger(store, projectId);
+  const asked = askedPreferences(ledger);
+  return {
+    executed: state.completed,
+    ungraded: new Set(state.unassessed.keys()),
+    preferenceAsked: new Set(
+      ledger.executions
+        .filter(({ executionId }) => asked.has(executionId))
+        .map((execution) =>
+          replayCorrelationKey(
+            execution.evidenceQuestionId,
+            execution.caseId,
+            execution.candidateId,
+          ),
+        ),
+    ),
+  };
+}
+
+function askedPreferences(
+  ledger: Awaited<ReturnType<typeof readLedger>>,
+): Set<string> {
+  return new Set(
+    ledger.preferences
+      .filter(
+        ({ rubricVersion }) => rubricVersion === PREFERENCE_RUBRIC_VERSION,
+      )
+      .map(({ executionId }) => executionId),
+  );
 }
 
 export async function terminalReplayCells(
@@ -821,11 +897,18 @@ export async function replayModeA(
   );
   const existing = replayState.completed;
   const cells = cellsFor(input);
+  const outputLimit = (cell: ReplayCell) =>
+    replayOutputLimit(
+      cell.recordedCase.maxOutputTokens,
+      cell.candidate,
+      input.reasoningOutputTokens,
+    );
   const result: ReplayModeAResult = {
     completed: 0,
     skipped: 0,
     blocked: [],
     substituted: [],
+    outputLimitUsedUp: [],
   };
   const activeRefunds = new Set<Promise<void>>();
   let nextCell = 0;
@@ -987,8 +1070,9 @@ export async function replayModeA(
     }
     // An answer the judge would be shown exactly as the accepted one counts
     // as equivalent without a judge call; its grade says it was not judged.
+    // Two empty answers are not taken as the same answer: the judge sees them.
     const shown = judgedAnswers(job.cell.recordedCase, job.candidateOutput);
-    if (shown.reference === shown.candidate) {
+    if (shown.candidate.trim() !== "" && shown.reference === shown.candidate) {
       await completeAsIdentical(job);
       return;
     }
@@ -1435,7 +1519,7 @@ export async function replayModeA(
         input.budget,
         {
           contextTokens: cell.recordedCase.contextTokens,
-          maxOutputTokens: cell.recordedCase.maxOutputTokens,
+          maxOutputTokens: outputLimit(cell),
           pricing: cell.candidate.pricing,
         },
         activeRefunds,
@@ -1482,7 +1566,7 @@ export async function replayModeA(
             cell.recordedCase.system,
           ),
           temperature: cell.recordedCase.temperature,
-          maxOutputTokens: cell.recordedCase.maxOutputTokens,
+          maxOutputTokens: outputLimit(cell),
           estimatedInputTokens: cell.recordedCase.contextTokens,
           tools: cell.recordedCase.tools,
           toolChoice: cell.recordedCase.toolChoice,
@@ -1559,9 +1643,23 @@ export async function replayModeA(
         result.completed += 1;
         return;
       }
+      // An answer that ended at the output limit with nothing in it is no answer: the
+      // limit was used up by reasoning. It is not judged or sent to an evaluator.
+      const usedUp =
+        response.finishReason === "length" &&
+        response.content.trim().length === 0 &&
+        response.toolCalls === undefined;
+      if (usedUp) {
+        result.outputLimitUsedUp.push({
+          stepId: cell.step.stepId,
+          caseId: cell.recordedCase.caseId,
+          candidateId: cell.candidate.id,
+        });
+      }
       // A tool or JSON answer cut off at the output limit is no answer: its
       // arguments or object are incomplete, so it is not judged.
       const silentFailure =
+        usedUp ||
         (extras && response.finishReason === "length") ||
         (response.content.trim().length === 0 &&
           response.toolCalls === undefined &&
@@ -1696,13 +1794,7 @@ export async function replayPreferences(
       recordedCase,
     ]),
   );
-  const asked = new Set(
-    ledger.preferences
-      .filter(
-        ({ rubricVersion }) => rubricVersion === PREFERENCE_RUBRIC_VERSION,
-      )
-      .map(({ executionId }) => executionId),
-  );
+  const asked = askedPreferences(ledger);
   const gateByExecution = new Map(
     ledger.assessments
       .filter(

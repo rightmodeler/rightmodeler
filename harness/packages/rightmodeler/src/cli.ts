@@ -838,7 +838,7 @@ function addPipelineOptions(
       )
       .option(
         "--max-cost-usd <amount>",
-        "optional hard spend cap in USD; omit to run uncapped so every case and judge cell completes",
+        "optional hard spend cap in USD; omit to run uncapped so every case and judge cell completes. It counts dollars billed through the API route and plan usage priced at list price together",
       )
       .option(
         "--max-concurrency <n>",

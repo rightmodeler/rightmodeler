@@ -679,6 +679,8 @@ describe("status spend", () => {
     expect(spends[0]).toEqual({
       events: 3,
       totalCostUsd: 0.6,
+      cashCostUsd: 0.6,
+      planEquivalentUsd: 0,
       byActor: { candidate: { events: 3, costUsd: 0.6 } },
     });
     expect(spends[1]).toEqual(spends[0]);
@@ -716,6 +718,9 @@ describe("status spend", () => {
     }
 
     expect(spends[0]).toMatchObject({
+      totalCostUsd: 0.6,
+      cashCostUsd: 0,
+      planEquivalentUsd: 0.6,
       routes: [
         {
           actor: "replay-driver",

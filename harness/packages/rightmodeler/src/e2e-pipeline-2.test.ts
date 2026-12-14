@@ -86,8 +86,15 @@ describe("built CLI pipeline", () => {
         corpusCases: expect.any(Number),
         candidateExecutions: expect.any(Number),
         projectedCostUsd: expect.any(Number),
+        planEquivalentUsd: 0,
+        billing: expect.stringMatching(
+          /^All \$[0-9.]+ is billed in dollars through the API route\.$/u,
+        ),
         shortlist: expect.any(Array),
       });
+      expect(jsonOutput(estimate).cashCostUsd).toBeCloseTo(
+        jsonOutput(estimate).projectedCostUsd as number,
+      );
       expect(jsonOutput(estimate).candidateExecutions).not.toBe(0);
       expect(
         (

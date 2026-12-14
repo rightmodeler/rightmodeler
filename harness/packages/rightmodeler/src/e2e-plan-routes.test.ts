@@ -564,6 +564,28 @@ describe("built CLI through plan routes", () => {
         "acme/small-1",
         "unavailable",
       ]);
+
+      // Unchanged, the rerun reads the API candidates' model list and starts no CLI.
+      const listReads = () =>
+        stub.upstream
+          .getRequestHeaders()
+          .filter(
+            ({ method, path }) => method === "GET" && path === "/v1/models",
+          ).length;
+      const readsBefore = listReads();
+      const chatsBefore = chatModels(stub.upstream).length;
+      const unchanged = await runCli([...args, "--judge", "claude-code"], {
+        env: planEnv(root, "switch-rerun"),
+      });
+      expect([0, 1], unchanged.stderr).toContain(unchanged.code);
+      expect(
+        (JSON.parse(unchanged.stdout) as { executedStages: string[] })
+          .executedStages,
+      ).toEqual([]);
+      expect(listReads() - readsBefore).toBe(1);
+      expect(chatModels(stub.upstream)).toHaveLength(chatsBefore);
+      expect(await stubRecords(root, "switch-rerun")).toEqual([]);
+
       const ledger = await readLedger(
         new FsStore(join(repo, ".rightmodeler")),
         "project",

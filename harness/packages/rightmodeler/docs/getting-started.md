@@ -105,6 +105,7 @@ The candidate's next move (text, tool calls or a JSON object) is compared with t
 1. An answer that calls a tool the step did not offer, whose tool call arguments do not parse or break the tool's schema, or whose JSON breaks the response schema, fails without a judge call. The check is skipped when the recorded answer fails it too.
 2. An answer the judge would be shown exactly as the accepted one (the same text, or the same tool call lines or JSON) counts as equivalent with no judge call, and the report's judge line says how many there were. Every other answer goes to the judge, in both orders, with the same judge prompt as a text answer. Each tool call is shown as one line, `tool call: <name> <arguments as JSON>`, sorted so that the order of parallel calls does not matter, with any text after it; call ids are never compared. A JSON answer is shown as canonical JSON. An answer identical to the recorded one is judged too.
 3. An answer cut off at the output limit on a tool or JSON step (finish reason `length`) counts as no answer: it counts against availability and is not judged. The output limit of such a step is twice the recorded output tokens plus 64, and at least 256.
+4. An answer on any step that ends at the output limit with nothing in it counts as no answer too, and is not judged or sent to an evaluator: the limit was used up by reasoning, and the run warns `output_limit_used_by_reasoning`. A candidate the model list marks as reasoning (a `reasoning` tag, field, option or parameter) gets 2048 output tokens above each step's limit, which `estimate` and `--max-cost-usd` count; the release policy's `reasoningOutputTokens` changes that room.
 
 The report adds a `Tool and JSON steps (held-out half)` table for a family with such steps: per candidate, how many answers were judged equivalent, judged not equivalent, invalid output, and no answer within the limit.
 
@@ -135,8 +136,13 @@ A judge call is priced on the two answers and the task it is sent, not on the re
 conversation; a preference call, which is also sent the recorded request, adds it.
 `judges` names each judge model the estimate priced, its route and its list price in USD per
 million input and output tokens.
-`--max-cost-usd` caps candidate replays and judge calls together: each call reserves
+`estimate` splits the total into `cashCostUsd`, billed in dollars through the API route, and
+`planEquivalentUsd`, plan usage priced at list price and not billed, and says which is which in
+`billing`. `--max-cost-usd` counts both. It caps candidate replays and judge calls together: each call reserves
 its worst case before it is sent, and a call the cap cannot cover is not sent.
+A run counts toward the cap what earlier runs of the same inputs spent when they ended
+without reporting (killed, crashed, machine lost), and any other run starts its own cap: one on
+new inputs, or one after a run that completed or stopped at its cap with `budget_cap_refusal`.
 
 ## Static code context (Graphify)
 
@@ -156,18 +162,19 @@ Graph edges are never replay trials, runtime evidence, or quality evidence, and 
 
 ## Release policy
 
-`--policy <path>` is accepted by `init`, `estimate`, `replay`, and `confirm`. The JSON object can set the quality floor, shortlist size, and model allow and deny lists:
+`--policy <path>` is accepted by `init`, `estimate`, `replay`, and `confirm`. The JSON object can set the quality floor, shortlist size, model allow and deny lists, and the output room a reasoning candidate gets:
 
 ```json
 {
   "qualityFloor": 0.9,
   "shortlistTop": 5,
   "allowModels": ["acme/small-1"],
-  "denyModels": ["acme/large-1"]
+  "denyModels": ["acme/large-1"],
+  "reasoningOutputTokens": 4096
 }
 ```
 
-`qualityFloor` must be greater than 0.8 and less than 1, and `shortlistTop` must be a positive integer. Changing the policy changes the stamped gate policy version, so shortlist and replay run again instead of pooling evidence gathered under the old policy.
+`qualityFloor` must be greater than 0.8 and less than 1, and `shortlistTop` and `reasoningOutputTokens` must be positive integers. `reasoningOutputTokens` (2048 when left out) is added to each step's output limit for a candidate the model list marks as reasoning, within the model's own output ceiling; setting it runs replay again, but answers already stored, no-answers included, are reused, so give it more room on a fresh store (`--store <directory>`). Changing the policy changes the stamped gate policy version, so shortlist and replay run again instead of pooling evidence gathered under the old policy.
 
 ## Which models are tried
 
@@ -175,7 +182,7 @@ By default, for each call site, the shortlist takes the catalog models that have
 
 `--include-newer` adds a second list after the cheaper one: models that pass the same checks, cost the same as the current model or more, are not zero-priced, were released strictly after the current model, and fall inside the same release window. It is ranked the same way and cut to `shortlistTop` on its own, so a call site can get up to twice `shortlistTop` candidates. The cheaper list is exactly the one a run without the option gets. When the catalog gives the current model no release date, the option adds nothing at that call site, and the run warns `newer_release_date_unknown` before any spend.
 
-The window is fixed when the shortlist for a set of inputs is first planned, and it is stored with that plan, so later commands on the same inputs use the same window: `estimate` and then `replay`, a rerun after a budget cap or a plan's usage limit, and a detached replay, whose worker counts from the day the replay was claimed if it has to plan the shortlist. Turning an option such as `--include-free` on and then off again returns to the first plan and its window. When the inputs change, for example with new traces or another `--policy`, the shortlist is planned again and its window counts back from that day. Rerunning `init` with the same commit, traces and options skips every stage and does not read the model list again, so a model the provider has listed since is not tried; a new commit, even one that changes no call site, plans the shortlist again from the model list the provider returns at that time. A candidate the family already has results for stays a candidate when that new plan's window has moved past it, its results are reused with no new call, and the run names it with `shortlist_kept_with_results`; new candidates are still limited to the window. While a watch re-proof is pending and no release-date option is passed, a new shortlist keeps the window of the one it replaces, so the open pull request's model is tested again under the window it was chosen in.
+The window is fixed when the shortlist for a set of inputs is first planned, and it is stored with that plan, so later commands on the same inputs use the same window: `estimate` and then `replay`, a rerun after a budget cap or a plan's usage limit, and a detached replay, whose worker counts from the day the replay was claimed if it has to plan the shortlist. Turning an option such as `--include-free` on and then off again returns to the first plan and its window. When the inputs change, for example with new traces or another `--policy`, the shortlist is planned again and its window counts back from that day. Running `init` again makes no model call unless the provider has listed a model that qualifies since the last run; the list is read on every run. With the same commit, traces and options, a model listed since the last replay that qualifies as a candidate is named in a `models_listed_since_last_run` warning, and only that model is replayed and judged: every earlier result is reused, and the shortlist plan and its window stay as they were. A listed model that does not qualify changes nothing, and no stage runs. When the judge runs on a Claude or Codex login that cannot be used (signed out, or the CLI missing), the new model is not tried, the stored result is kept, and the run warns `new_candidates_not_tried` with the fix; an unchanged rerun never starts the judge's CLI; when the list cannot be read, the run keeps the stored result and warns `model_list_unavailable`. With candidates on a Claude or Codex login, such a rerun still skips every stage without reading the list. A new commit, even one that changes no call site, plans the shortlist again from the model list the provider returns at that time. A candidate the family already has results for stays a candidate when that new plan's window has moved past it, its results are reused with no new call, and the run names it with `shortlist_kept_with_results`; new candidates are still limited to the window. While a watch re-proof is pending and no release-date option is passed, a new shortlist keeps the window of the one it replaces, so the open pull request's model is tested again under the window it was chosen in.
 
 - `--released-since <date-or-days>` starts the window on a UTC date (`2026-01-01`) or a number of days before the day the shortlist is planned (`365d`), counted like the default when that plan is first built.
 - `--released-until <date>` ends the window on a UTC date, that day included; alone, it ends a 90-day window.
@@ -292,7 +299,7 @@ A judge whose response names another model is retired at that first response: ri
 
 Some gateways choose the upstream, the cache policy, or a trace tag from request headers. Pass each one with `--header 'name: value'`; repeat the option for more. rightmodeler sends them with every request it makes to the provider base URL: the model catalog, candidate replays, judge calls, and the calls Mode B makes from your application, where a configured header replaces one your application sends. `authorization` comes only from `--api-key-env`, and `content-type`, `content-length` and `host` are set by rightmodeler, so none of them can be passed as a header. Completed replay cells are reused when the headers change, so after changing the route rerun with a fresh store (`--store <directory>`). A detached replay run is keyed to the header values by their SHA-256 digests; the values themselves are passed to the detached worker on its command line and are not written to the store. Do not put secrets in headers.
 
-The default store is `.rightmodeler/` inside the analyzed repository. Completed stages resume when their inputs and outputs are still current. A complete run writes `.rightmodeler/project/reports/report.md`. The JSON report is kept inside the versioned store and is never written as a plain file, so read the final `result` event from `--output json` or `--output jsonl` for the machine-readable outcome.
+The default store is `.rightmodeler/` inside the analyzed repository. Completed stages resume when their inputs and outputs are still current. A replay whose shortlist was planned again needs the provider flags; without them the run stops with `missing_provider_configuration`. A complete run writes `.rightmodeler/project/reports/report.md`. The JSON report is kept inside the versioned store and is never written as a plain file, so read the final `result` event from `--output json` or `--output jsonl` for the machine-readable outcome.
 
 Read the generated [command reference](commands.md), the [evaluator guide](evaluators.md), [Mode B configuration](modeb.md), the [gateway guide](gateways.md), and the [exit-code convention](exit-codes.md) before automating a full run.
 

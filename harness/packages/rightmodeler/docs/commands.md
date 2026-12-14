@@ -115,7 +115,9 @@ Options:
                                       rightmodeler's ranking
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
-                                      completes
+                                      completes. It counts dollars billed
+                                      through the API route and plan usage
+                                      priced at list price together
   --max-concurrency <n>               maximum concurrent provider requests on
                                       the candidates' route, and on the judge's
                                       when it is an API route
@@ -234,7 +236,9 @@ Options:
                                       rightmodeler's ranking
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
-                                      completes
+                                      completes. It counts dollars billed
+                                      through the API route and plan usage
+                                      priced at list price together
   --max-concurrency <n>               maximum concurrent provider requests on
                                       the candidates' route, and on the judge's
                                       when it is an API route
@@ -513,7 +517,9 @@ Options:
                                       rightmodeler's ranking
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
-                                      completes
+                                      completes. It counts dollars billed
+                                      through the API route and plan usage
+                                      priced at list price together
   --max-concurrency <n>               maximum concurrent provider requests on
                                       the candidates' route, and on the judge's
                                       when it is an API route
@@ -659,7 +665,9 @@ Options:
                                       rightmodeler's ranking
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
-                                      completes
+                                      completes. It counts dollars billed
+                                      through the API route and plan usage
+                                      priced at list price together
   --max-concurrency <n>               maximum concurrent provider requests on
                                       the candidates' route, and on the judge's
                                       when it is an API route
