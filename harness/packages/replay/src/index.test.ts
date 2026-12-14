@@ -2525,7 +2525,7 @@ describe("budget reservation", () => {
     });
   });
 
-  it("counts what an unfinished run on the same inputs spent, until a run on them finishes", async () => {
+  it("carries only what a run on the same inputs spent without reporting, until a run on them completes or stops at its cap", async () => {
     const spend = async (
       id: string,
       scope: string,
@@ -2554,7 +2554,14 @@ describe("budget reservation", () => {
       await reservation.refund(usd);
       if (finish === "completed") await completeRun(store, projectId, id);
     };
-    const refusal = async (id: string, scope: string) => {
+    const refusal = async (id: string, scope: string, startedAt: string) => {
+      await createRun(store, {
+        projectId,
+        runId: id,
+        type: "init",
+        phase: "replay",
+        now: new Date(startedAt),
+      });
       try {
         await createBudget({
           store,
@@ -2576,14 +2583,23 @@ describe("budget reservation", () => {
 
     await spend("killed", "same", 0.07, "2026-01-01T00:00:00Z");
     await spend("other-inputs", "other", 0.09, "2026-01-01T00:01:00Z");
-    const resumed = await refusal("resumed", "same");
+    const resumed = await refusal("resumed", "same", "2026-01-01T00:02:00Z");
     expect(resumed?.message).toBe(
       "Budget cap is $0.1; $0.07 of it was already spent on these inputs by an earlier run that did not finish; raise it to at least $0.12 to start this execution",
     );
-    expect(await refusal("fresh", "new")).toBeUndefined();
+    expect(
+      await refusal("fresh", "new", "2026-01-01T00:03:00Z"),
+    ).toBeUndefined();
+    // The resumed run stopped at its cap and said so: the next run starts its own cap.
+    expect(
+      await refusal("after-cap", "same", "2026-01-01T00:04:00Z"),
+    ).toBeUndefined();
 
-    await spend("finished", "same", 0.01, "2026-01-01T00:02:00Z", "completed");
-    expect(await refusal("next", "same")).toBeUndefined();
+    await spend("killed-again", "same", 0.07, "2026-01-01T00:05:00Z");
+    await spend("finished", "same", 0.01, "2026-01-01T00:06:00Z", "completed");
+    expect(
+      await refusal("next", "same", "2026-01-01T00:07:00Z"),
+    ).toBeUndefined();
   });
 
   it("adopts a raised cap when a stored ledger resumes", async () => {

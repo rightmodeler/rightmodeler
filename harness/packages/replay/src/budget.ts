@@ -15,6 +15,9 @@ interface BudgetLedger {
   // What the spend was for (the replay's inputs, the cap left out), so a run that resumes
   // an interrupted one counts its spend.
   scope?: string;
+  // The run stopped at the cap and reported it: its cap period is over, so a later run
+  // does not carry its spend.
+  stoppedAtCap?: true;
   spentUsd: number;
   reservations: Record<string, ReservationLedgerEntry>;
 }
@@ -196,6 +199,7 @@ function decode(body: Uint8Array): BudgetLedger {
       ? {}
       : { authorizedTotalUsd: record.authorizedTotalUsd }),
     ...(typeof record.scope === "string" ? { scope: record.scope } : {}),
+    ...(record.stoppedAtCap === true ? { stoppedAtCap: true as const } : {}),
     spentUsd: record.spentUsd,
     reservations,
   };
@@ -225,9 +229,10 @@ export function createBudget(options: CreateBudgetOptions): Budget {
   }
   const key = budgetKey(options.projectId, options.runId);
 
-  // The spend of earlier runs on the same inputs that did not finish, since the last one
-  // that did: a resumed run counts it toward its cap. Once a run on these inputs finishes,
-  // the next run starts its own cap.
+  // The spend of earlier runs on the same inputs that ended without reporting (killed,
+  // crashed, machine lost), since the last one that finished: a resumed run counts it
+  // toward its cap. A run that completed, or stopped at its cap and reported it, has
+  // finished its cap period, so the next run starts its own cap.
   let prior: Promise<number> | undefined;
   function priorSpent(): Promise<number> {
     prior ??= (async () => {
@@ -259,7 +264,8 @@ export function createBudget(options: CreateBudgetOptions): Budget {
         earlier.push({
           spentUsd: ledger.spentUsd,
           startedAt: meta?.startedAt ?? "",
-          finished: meta?.status === "completed",
+          finished:
+            meta?.status === "completed" || ledger.stoppedAtCap === true,
         });
       }
       const lastFinished = earlier
@@ -377,10 +383,21 @@ export function createBudget(options: CreateBudgetOptions): Budget {
         current.ledger.authorizedTotalUsd !== undefined &&
         capacityRequiredUsd > roundUsd(current.ledger.authorizedTotalUsd)
       ) {
+        const causedByReservations =
+          requiredCapUsd <= roundUsd(current.ledger.authorizedTotalUsd);
+        if (!causedByReservations && current.ledger.stoppedAtCap !== true) {
+          const marked = await options.store.compareAndSwap(
+            key,
+            current.version,
+            encode({ ...current.ledger, stoppedAtCap: true }),
+            current.fenceToken,
+          );
+          if (!marked) continue;
+        }
         throw new BudgetRefusalError(
           requiredCapUsd,
           current.ledger.authorizedTotalUsd,
-          requiredCapUsd <= roundUsd(current.ledger.authorizedTotalUsd),
+          causedByReservations,
           prior,
         );
       }

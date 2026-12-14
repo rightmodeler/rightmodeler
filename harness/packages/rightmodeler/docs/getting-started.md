@@ -136,9 +136,9 @@ limit, and each judge call of a tool step includes the tool definitions the judg
 `planEquivalentUsd`, plan usage priced at list price and not billed, and says which is which in
 `billing`. `--max-cost-usd` counts both. It caps candidate replays and judge calls together: each call reserves
 its worst case before it is sent, and a call the cap cannot cover is not sent.
-A run counts toward the cap what earlier runs of the same inputs spent without finishing
-(cut off, or stopped by the cap), and a run on new inputs, or after a run of these inputs
-finished, starts its own cap.
+A run counts toward the cap what earlier runs of the same inputs spent when they ended
+without reporting (killed, crashed, machine lost), and any other run starts its own cap: one on
+new inputs, or one after a run that completed or stopped at its cap with `budget_cap_refusal`.
 
 ## Static code context (Graphify)
 
