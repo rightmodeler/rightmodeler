@@ -20,6 +20,11 @@ import { makeGitFixture } from "./test-utils/git-fixture.js";
 // pipeline is replaced, so nothing is called.
 
 const calls: PipelineOptions[] = [];
+// The route the store's replay was made on, as baseUrl|judge; none when the
+// store holds no replay.
+let storedReplay: string | undefined;
+const replayIdentity = (options: PipelineOptions) =>
+  `${options.baseUrl ?? ""}|${options.judgeRoute ?? "api"}`;
 vi.mock("./pipeline.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./pipeline.js")>();
   const result = {
@@ -39,6 +44,10 @@ vi.mock("./pipeline.js", async (importOriginal) => {
       calls.push(options);
       return result;
     }),
+    replayWouldRestart: vi.fn(
+      async (options: PipelineOptions) =>
+        storedReplay !== undefined && storedReplay !== replayIdentity(options),
+    ),
   };
 });
 
@@ -204,6 +213,56 @@ describe("saved model route: used, or named with the reason it was not (exhausti
       }
     });
   }
+
+  // Without a terminal, on the saved api route: stored replay {none, made on
+  // the saved route, made on it with the codex judge, made on another
+  // endpoint} x {no flag, --judge codex}. A replay made with other options is
+  // kept; otherwise the saved route is used, with the judge flag applied.
+  it("exhaustive: keeps only a replay made with other options", async () => {
+    const saved = `${api.baseUrl}|api`;
+    const savedCodex = `${api.baseUrl}|codex-login`;
+    const stores = {
+      none: undefined,
+      saved,
+      "saved with codex judge": savedCodex,
+      other: "http://127.0.0.1:7/v1|api",
+    };
+    for (const [store, replay] of Object.entries(stores)) {
+      for (const judge of [false, true]) {
+        const cell = `${store} x ${judge ? "--judge codex" : "no flag"}`;
+        storedReplay = replay;
+        try {
+          const result = await run("api", false, [
+            "init",
+            ...(judge ? ["--judge", "codex"] : []),
+          ]);
+          const kept =
+            store === "other" || (store === "saved with codex judge" && !judge);
+          if (!kept) {
+            expect(result.code, cell).toBe(0);
+            expect(result.used, cell).toBe(true);
+            expect(replayIdentity(calls[0]!), cell).toBe(
+              judge ? savedCodex : saved,
+            );
+            expect(result.stderr, cell).not.toContain("was not used");
+          } else if (judge) {
+            expect(result.code, cell).toBe(2);
+            expect(result.stderr, cell).toContain(
+              "The saved model route is not read by init without a terminal when the replay this store holds was made with other options",
+            );
+          } else {
+            expect(result.code, cell).toBe(0);
+            expect(result.used, cell).toBe(false);
+            expect(result.stderr, cell).toContain(
+              "WARNING: The model route saved for this repository was not used: the replay this store holds was made with other options",
+            );
+          }
+        } finally {
+          storedReplay = undefined;
+        }
+      }
+    }
+  });
 
   it("replay names the saved route it does not read", async () => {
     const result = await run("api", false, [

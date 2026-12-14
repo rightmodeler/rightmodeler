@@ -1102,18 +1102,6 @@ export async function replayWouldRestart(
   return (await inputDigest("replay", context, state)) !== stored.inputDigest;
 }
 
-// Whether the store already holds a replay.
-export async function hasStoredReplay(options: {
-  readonly repo: string;
-  readonly store?: string;
-}): Promise<boolean> {
-  const context = createHeadlessContext(options);
-  return (
-    (await readSetupState(context.store, context.projectId)).stages.replay !==
-    undefined
-  );
-}
-
 export async function saveModelRoute(
   options: { readonly repo: string; readonly store?: string },
   route: ModelRoute,

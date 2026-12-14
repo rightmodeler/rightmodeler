@@ -21,7 +21,6 @@ import {
   beginDetachedReplayWorker,
   claimDetachedReplay,
   estimateReplay,
-  hasStoredReplay,
   listApprovedSwapSets,
   listWatchablePullRequests,
   planPipeline,
@@ -284,7 +283,7 @@ export function createProgram(
         code = await action(reporter, global);
       } catch (error) {
         code = reporter.error(
-          await namingSavedRoute(error, command, global, runtime),
+          await namingSavedRoute(error, command, global, runtime, reporter),
         );
       }
     });
@@ -1264,15 +1263,15 @@ async function guidedPipelineOptions(
     // Without a terminal, init on a store whose replay was made with other
     // options keeps that replay, as before the saved route was read here:
     // the saved route would start a new paid replay nobody was shown. A
-    // replay made on the saved route resumes on it. estimate spends nothing,
-    // so it projects the saved route.
+    // replay made on the saved route resumes on it, and a judge flag alone
+    // then changes the judge as asked. estimate spends nothing, so it
+    // projects the saved route.
     const keepsReplay =
       command === "init" &&
       !interactive &&
+      usable !== undefined &&
       found !== undefined &&
-      (await replayWouldRestart(
-        pipelineOptions(global, routeOptions(found, local), reporter),
-      ));
+      (await keepsStoredReplay(global, usable, local, reporter));
     const saved = keepsReplay ? undefined : found;
     if (keepsReplay) {
       reporter.warning(
@@ -1386,11 +1385,36 @@ async function guidedPipelineOptions(
 // while a role still uses the API route.
 // A refusal for a missing route names the route saved for this repository,
 // when there is one, and why this run did not read it.
+// Whether init without a terminal keeps the stored replay instead of using
+// the saved route: the replay was made with other options, so the saved
+// route, with a judge flag alone or without it, would start a new paid replay.
+async function keepsStoredReplay(
+  global: GlobalOptions,
+  saved: ModelRoute,
+  local: PipelineCommandOptions,
+  reporter: Reporter,
+): Promise<boolean> {
+  const restartsOn = (route: ModelRoute, options: PipelineCommandOptions) =>
+    replayWouldRestart(
+      pipelineOptions(global, routeOptions(route, options), reporter),
+    );
+  if (local.judgeRoute === undefined) return restartsOn(saved, local);
+  return (
+    (await restartsOn(savedWithJudge(saved, local.judgeRoute), local)) &&
+    (await restartsOn(saved, {
+      ...local,
+      judgeRoute: undefined,
+      allowSameVendorJudge: undefined,
+    }))
+  );
+}
+
 async function namingSavedRoute(
   error: unknown,
   command: Command,
   global: GlobalOptions,
   runtime: CliRuntime,
+  reporter: Reporter,
 ): Promise<unknown> {
   if (!(error instanceof ProtocolError)) return error;
   const judgeAlone = /^(--judge(?:-route)?) needs --route or --base-url/u.exec(
@@ -1425,7 +1449,12 @@ async function namingSavedRoute(
             ? "with --modeb-config, which confirms only through an API key"
             : name === "init" &&
                 !interactive &&
-                (await hasStoredReplay(options))
+                (await keepsStoredReplay(
+                  global,
+                  saved,
+                  withJudgeRoute(local),
+                  reporter,
+                ))
               ? "by init without a terminal when the replay this store holds was made with other options"
               : "in this run";
   const flags = routeFlags(routeOptions(saved, {}));
