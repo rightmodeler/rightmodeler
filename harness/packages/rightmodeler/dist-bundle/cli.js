@@ -58902,11 +58902,11 @@ function familyReceipts(ledger, plan, replay, corpus, verdicts) {
   });
 }
 function familyWinnerExecutions(ledger, plan, verdict) {
-  const familyStepIds = new Set(
-    plan.steps.filter(({ family }) => family === verdict.familyId).map(({ stepId }) => stepId)
+  const evidenceQuestionByStep = new Map(
+    plan.steps.filter(({ family }) => family === verdict.familyId).map(({ stepId, evidenceQuestionId: evidenceQuestionId2 }) => [stepId, evidenceQuestionId2])
   );
   return ledger.executions.filter(
-    (execution) => familyStepIds.has(execution.stepId) && execution.candidateId === verdict.candidateId && execution.terminalOutcome === "success" && execution.attribution === "ok" && (execution.selectionStage === "shortlist" || execution.selectionStage === "holdout")
+    (execution) => evidenceQuestionByStep.get(execution.stepId) === execution.evidenceQuestionId && execution.candidateId === verdict.candidateId && execution.terminalOutcome === "success" && execution.attribution === "ok" && (execution.selectionStage === "shortlist" || execution.selectionStage === "holdout")
   ).sort((left, right) => compareText(left.executionId, right.executionId));
 }
 function planRouteOfWinner(ledger, plan, verdict) {
@@ -58969,12 +58969,22 @@ function candidateErrorReport(ledger, plan, replay) {
 async function buildReport(context2, ledger) {
   const decisionOutput = await loadDecisionOutput(context2);
   const verdicts = decisionOutput.families.map(({ verdict }) => verdict);
+  const corpus = await loadCorpusSummary(context2);
+  const plan = await loadReplayPlan(context2);
+  const evidenceQuestionIds = new Set(
+    plan.steps.map(({ evidenceQuestionId: evidenceQuestionId2 }) => evidenceQuestionId2)
+  );
+  const executionsById = new Map(
+    ledger.executions.map((execution) => [execution.executionId, execution])
+  );
   const consistency = ledger.assessments.flatMap((assessment) => {
+    const execution = executionsById.get(assessment.executionId);
+    if (execution !== void 0 && (execution.selectionStage === "shortlist" || execution.selectionStage === "holdout") && !evidenceQuestionIds.has(execution.evidenceQuestionId)) {
+      return [];
+    }
     const metadata = judgeMetadata(assessment);
     return metadata === void 0 ? [] : [metadata.orderConsistent];
   });
-  const corpus = await loadCorpusSummary(context2);
-  const plan = await loadReplayPlan(context2);
   const replay = await loadReplayOutput(context2);
   const replayedCorpus = await resolveCheckpointedPipelineCorpus(context2);
   const aggregationFacts = await materializeAggregationFacts(
