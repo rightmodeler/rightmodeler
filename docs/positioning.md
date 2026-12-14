@@ -55,7 +55,7 @@ Text that states the mechanism stays exact.
   recorded, replays the recorded steps on candidate models from your provider's live catalog
   (cheaper ones by default, up to three released in the last 90 days; newer ones at any price
   with `--include-newer`; or models you name with `--candidate`), and has a judge, or your own
-  evaluator, grade every answer against the output you accepted. By default the judge comes from
+  evaluator, grade every answer against the output you accepted (an answer identical to the accepted one counts as equivalent with no judge call). By default the judge comes from
   a different vendor; a judge on your login, or one you name, may share a vendor with a model it
   grades, is never one of the two compared, and those results are labelled.
   Replay sends each recorded step on its own: the conversation up to that step, with the tool

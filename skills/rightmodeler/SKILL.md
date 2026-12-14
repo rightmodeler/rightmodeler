@@ -446,8 +446,9 @@ Replay sends each recorded step on its own: the conversation up to that step, wi
 definitions and the response schema the trace recorded. The candidate's next move (text, tool calls
 or a JSON object) is graded against the one the user accepted, and no tool is run. For a family
 with such steps, relay the report's `Tool and JSON steps (held-out half)` table: per candidate, the
-answers judged equivalent, judged not equivalent, invalid output (failed without a judge call), and
-no answer within the limit. Never say that replay ran the user's tools or validated the whole
+answers judged equivalent (including answers identical to the accepted one, which pass with no
+judge call; the report's judge line counts them), judged not equivalent, invalid output (failed
+without a judge call), and no answer within the limit. Never say that replay ran the user's tools or validated the whole
 agent; only sandbox confirmation runs the app. A family whose steps follow the model's own earlier
 tool calls shows `recommend (unconfirmed)` until `confirm` runs with `--modeb-config`. When such a
 family is replayed on a call site that takes its functionId from the caller, sandbox confirmation

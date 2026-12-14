@@ -1,6 +1,7 @@
 import "./test-utils/hermetic-home.js";
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -887,7 +888,7 @@ describe("built CLI through plan routes", () => {
         candidateExecutions: number;
       };
       expect(estimate.basis).toBe(
-        `List-price equivalents from the price list ${run.prices} for calls made through a plan you are signed in to (charged to that plan's usage allowance, not billed in dollars), and current provider catalog pricing for any API route. Worst-case candidate reservation from corpus token bounds; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell. A plan route sets no output cap, so actual use can exceed this figure.`,
+        `List-price equivalents from the price list ${run.prices} for calls made through a plan you are signed in to (charged to that plan's usage allowance, not billed in dollars), and current provider catalog pricing for any API route. Worst-case candidate reservation from corpus token bounds; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell, the most there can be: an answer identical to the accepted one is not sent to the judge. A plan route sets no output cap, so actual use can exceed this figure.`,
       );
       expect(estimate.candidateExecutions).toBeGreaterThan(0);
       const records = await stubRecords(run.root, "estimate");
@@ -2063,7 +2064,7 @@ describe("built CLI through plan routes", () => {
       candidateExecutions: number;
     };
     expect(estimate.basis).toBe(
-      `List-price equivalents from the price list ${run.prices} for calls made through a plan you are signed in to (charged to that plan's usage allowance, not billed in dollars), and current provider catalog pricing for any API route. Worst-case candidate reservation from corpus token bounds; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell. A plan route sets no output cap, so actual use can exceed this figure.`,
+      `List-price equivalents from the price list ${run.prices} for calls made through a plan you are signed in to (charged to that plan's usage allowance, not billed in dollars), and current provider catalog pricing for any API route. Worst-case candidate reservation from corpus token bounds; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell, the most there can be: an answer identical to the accepted one is not sent to the judge. A plan route sets no output cap, so actual use can exceed this figure.`,
     );
     expect(estimate.candidateExecutions).toBeGreaterThan(0);
     const records = (await stubRecords(
@@ -2517,6 +2518,87 @@ describe("built CLI through plan routes", () => {
       ) as { stages: Record<string, unknown> };
       expect(state.stages.shortlist).toBeDefined();
       expect(state.stages.replay).toBeUndefined();
+    } finally {
+      await stub.close();
+    }
+  }, 180_000);
+
+  // The stub answers a request with "Deterministic reply" and a digest of its
+  // messages, whatever the model; a recorded answer set to that text is
+  // repeated word for word by every candidate.
+  it("counts an answer identical to the accepted one as equivalent with no judge call, and says how many in the report", async () => {
+    const { root, repo } = await lookupTableFixtureCopy("identical-answers");
+    const dir = await lookupTableCases(root, ["router"]);
+    const casesPath = join(dir, "lookup-table-app.jsonl");
+    let identical = 0;
+    await writeFile(
+      casesPath,
+      (await readFile(casesPath, "utf8"))
+        .split("\n")
+        .map((line) => {
+          if (line === "" || identical >= 10) return line;
+          const recorded = JSON.parse(line) as {
+            messages: unknown[];
+            response: {
+              choices: Array<{ message: { content: string } }>;
+            };
+          };
+          identical += 1;
+          recorded.response.choices[0]!.message.content = `Deterministic reply ${createHash(
+            "sha256",
+          )
+            .update(JSON.stringify(recorded.messages))
+            .digest("hex")
+            .slice(0, 16)}`;
+          return JSON.stringify(recorded);
+        })
+        .join("\n"),
+    );
+    const stub = await startStub();
+    try {
+      const result = await runCli(
+        [
+          "init",
+          "--traces",
+          dir,
+          "--base-url",
+          `http://127.0.0.1:${stub.port}/v1`,
+          "--api-key-env",
+          apiKeyEnv,
+          "--policy",
+          await writePolicy(root, 1),
+          "--output",
+          "json",
+          "--repo",
+          repo,
+        ],
+        { env: planEnv(root, "identical-answers") },
+      );
+      expect([0, 1], result.stderr).toContain(result.code);
+      const ledger = await readLedger(
+        new FsStore(join(repo, ".rightmodeler")),
+        "project",
+      );
+      const notJudged = ledger.assessments.filter(
+        ({ artifactRef }) =>
+          (artifactRef as Record<string, unknown>).identicalAnswer === true,
+      );
+      expect(notJudged.length).toBeGreaterThan(0);
+      const graded = ledger.assessments.length - notJudged.length;
+      // Two judge calls for each answer that differs, none for the others.
+      expect(
+        chatModels(stub).filter((model) => judgeModels.has(model)),
+      ).toHaveLength(2 * graded);
+      const report = await storeText(
+        new FsStore(join(repo, ".rightmodeler")),
+        reportKey("project", "report.md"),
+      );
+      const line = report
+        .split("\n## Judge disagreement\n\n")[1]!
+        .split("\n")[0];
+      expect(line).toBe(
+        `0/${graded} (0.0%); ${notJudged.length} answers were identical to the accepted one and not sent to the judge`,
+      );
     } finally {
       await stub.close();
     }

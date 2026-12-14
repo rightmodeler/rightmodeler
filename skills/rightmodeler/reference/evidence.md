@@ -252,7 +252,11 @@ it stops the run with `no_neutral_judge`. Without it, a judge on a login is the 
 has set up as that CLI's default, ahead of the ranking, except where a rule excludes it
 (`judge_default_model_unused`).
 
-The judge runs two calls with reference and candidate positions swapped, at temperature zero
+An answer the judge would be shown exactly as the accepted one (the same text, or the same
+rendered tool calls or JSON, which drop call ids and the order of parallel calls) is stored as an
+equivalent grade with `identicalAnswer: true` in its `artifactRef` and no judge call; it is not a
+judged pair in the disagreement count, and the report's judge line says how many there were.
+Every other answer: the judge runs two calls with reference and candidate positions swapped, at temperature zero
 except on a plan route, whose CLI cannot set temperature. It must return exactly `verdict`,
 `score`, and `justification` as strict JSON. Send a strict `response_format` JSON schema when the
 selected catalog entry advertises structured output; otherwise append an explicit

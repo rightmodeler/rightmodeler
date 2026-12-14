@@ -226,7 +226,7 @@ export function estimateReplayCost(input: {
     holdoutCases: input.cases.filter(
       ({ corpusSplit }) => corpusSplit === "holdout",
     ).length,
-    basis: `Worst-case candidate reservation from corpus token bounds and current provider catalog pricing; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell.${preferenceCalls === 0 ? "" : PREFERENCE_BASIS}`,
+    basis: `Worst-case candidate reservation from corpus token bounds and current provider catalog pricing; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell, the most there can be: an answer identical to the accepted one is not sent to the judge.${preferenceCalls === 0 ? "" : PREFERENCE_BASIS}`,
     exclusions: [
       "External evaluator charges, which are not present in the provider catalog.",
     ],

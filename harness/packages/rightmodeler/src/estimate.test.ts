@@ -177,7 +177,7 @@ describe("estimateReplayCost", () => {
       replayCase("holdout", "step-2", 100, 10),
     ];
     const basis =
-      "Worst-case candidate reservation from corpus token bounds and current provider catalog pricing; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell.";
+      "Worst-case candidate reservation from corpus token bounds and current provider catalog pricing; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell, the most there can be: an answer identical to the accepted one is not sent to the judge.";
     const without = estimateReplayCost({
       steps,
       cases,

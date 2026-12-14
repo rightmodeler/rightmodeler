@@ -1368,7 +1368,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     }),
     ...(usesPlanRoute(context)
       ? {
-          basis: `List-price equivalents from the price list ${context.catalogReference ?? DEFAULT_PLAN_PRICE_LIST} for calls made through a plan you are signed in to (charged to that plan's usage allowance, not billed in dollars), and current provider catalog pricing for any API route. Worst-case candidate reservation from corpus token bounds; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell. A plan route sets no output cap, so actual use can exceed this figure.${estimate.preferenceCalls === undefined ? "" : PREFERENCE_BASIS}`,
+          basis: `List-price equivalents from the price list ${context.catalogReference ?? DEFAULT_PLAN_PRICE_LIST} for calls made through a plan you are signed in to (charged to that plan's usage allowance, not billed in dollars), and current provider catalog pricing for any API route. Worst-case candidate reservation from corpus token bounds; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell, the most there can be: an answer identical to the accepted one is not sent to the judge. A plan route sets no output cap, so actual use can exceed this figure.${estimate.preferenceCalls === undefined ? "" : PREFERENCE_BASIS}`,
         }
       : {}),
     policy: context.release.effective,
@@ -7078,12 +7078,13 @@ export async function materializeAggregationFacts(
     if (selected === undefined) {
       return [];
     }
-    // Invalid output fails without a judge call: it is complete evidence of a
-    // failed case, with no judge model and no order to disagree with.
+    // Invalid output fails, and an identical answer passes, without a judge
+    // call: complete evidence with no judge model and no order to disagree
+    // with.
     const judge =
       assessment === undefined || evaluation.evaluatorKind !== "judge"
         ? undefined
-        : isDeterministic(assessment)
+        : isDeterministic(assessment) || isIdenticalAnswer(assessment)
           ? { orderConsistent: true }
           : judgeMetadata(assessment);
     if (
@@ -7921,6 +7922,15 @@ function chatMessages(
   });
 }
 
+// An answer identical to the accepted one, counted equivalent with no judge
+// call.
+function isIdenticalAnswer(assessment: Assessment): boolean {
+  return (
+    isRecord(assessment.artifactRef) &&
+    assessment.artifactRef.identicalAnswer === true
+  );
+}
+
 function isDeterministic(assessment: Assessment): boolean {
   const artifact = assessment.artifactRef;
   return (
@@ -8063,6 +8073,7 @@ interface ReportData {
     disagreements: number;
     assessments: number;
     rate: number;
+    identicalAnswers?: number;
   };
   spend: {
     events: number;
@@ -8571,6 +8582,7 @@ async function buildReport(
       candidates.map(({ id }) => `${stepId} ${id}`),
     ),
   );
+  let identicalAnswers = 0;
   const consistency = ledger.assessments.flatMap((assessment) => {
     const execution = executionsById.get(assessment.executionId);
     if (
@@ -8582,6 +8594,7 @@ async function buildReport(
     ) {
       return [];
     }
+    if (isIdenticalAnswer(assessment)) identicalAnswers += 1;
     const metadata = judgeMetadata(assessment);
     return metadata === undefined ? [] : [metadata.orderConsistent];
   });
@@ -8649,6 +8662,9 @@ async function buildReport(
         consistency.length === 0
           ? 0
           : consistency.filter((value) => !value).length / consistency.length,
+      // Written only when an answer was identical, so other reports keep
+      // their shape.
+      ...(identicalAnswers === 0 ? {} : { identicalAnswers }),
     },
     spend: spendSummary(ledger.spendEvents),
     stratumWeights: { basis: "corpus_only", weights: corpus.strata },
@@ -8917,7 +8933,7 @@ function renderReport(report: ReportData): string {
     "",
     "## Judge disagreement",
     "",
-    `${report.judgeDisagreement.disagreements}/${report.judgeDisagreement.assessments} (${formatRate(report.judgeDisagreement.rate)})`,
+    `${report.judgeDisagreement.disagreements}/${report.judgeDisagreement.assessments} (${formatRate(report.judgeDisagreement.rate)})${report.judgeDisagreement.identicalAnswers === undefined ? "" : `; ${report.judgeDisagreement.identicalAnswers} ${report.judgeDisagreement.identicalAnswers === 1 ? "answer was" : "answers were"} identical to the accepted one and not sent to the judge`}`,
     "",
     "## Cost and latency receipts",
     "",

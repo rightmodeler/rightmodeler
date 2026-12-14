@@ -8,7 +8,7 @@ steps on candidate models from your provider's live catalog (by default up to th
 ones released in the last 90 days; models you name with `--candidate` at any price, or newer
 models at any price with `--include-newer`; a candidate that costs more than the current
 model is report only), and has a judge, or your own evaluator, grade every answer against the
-output you accepted. By default the judge comes from a different vendor; a judge on your login,
+output you accepted (an answer identical to the accepted one counts as equivalent with no judge call). By default the judge comes from a different vendor; a judge on your login,
 or one you name, may share a vendor with a model it grades, is never one of the two compared,
 and those results are labelled. Replay sends each recorded step on its own: the
 conversation up to that step, with the tool definitions and the response schema the trace

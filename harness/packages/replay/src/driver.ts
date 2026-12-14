@@ -926,6 +926,26 @@ export async function replayModeA(
     );
   }
 
+  // No judge call, so no judge spend and no order to disagree with.
+  async function completeAsIdentical(job: JudgeCell): Promise<void> {
+    const assessmentId = mintAssessmentId();
+    await writeReplayFact(
+      input.store,
+      input.budget.projectId,
+      assessmentId,
+      assessmentSchema.parse({
+        assessmentId,
+        executionId: job.executionId,
+        evaluatorId: "identical-answer",
+        metricName: "replacement-quality",
+        score: 1,
+        passed: true,
+        rubricVersion: "identical-answer-v1",
+        artifactRef: { identicalAnswer: true, verdict: "equivalent" },
+      }),
+    );
+  }
+
   // The validity check comes first; everything it does not fail goes to the
   // judge. It runs here rather than in the judge queue so that it never
   // depends on a usable judge.
@@ -937,6 +957,13 @@ export async function replayModeA(
     );
     if (invalid !== undefined) {
       await completeAsInvalid(job, invalid);
+      return;
+    }
+    // An answer the judge would be shown exactly as the accepted one counts
+    // as equivalent without a judge call; its grade says it was not judged.
+    const shown = judgedAnswers(job.cell.recordedCase, job.candidateOutput);
+    if (shown.reference === shown.candidate) {
+      await completeAsIdentical(job);
       return;
     }
     judgeQueue.push(job);

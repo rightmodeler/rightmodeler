@@ -5527,6 +5527,54 @@ describe("Mode A replay", () => {
     ).toHaveLength(10);
   });
 
+  it("counts an answer identical to the accepted one as equivalent with no judge call, and judges the rest", async () => {
+    const delegate = provider;
+    // The candidate repeats the accepted answer on case-1 only.
+    provider = {
+      providerId: delegate.providerId,
+      listModels: () => delegate.listModels(),
+      chat: async (request) => {
+        const response = await delegate.chat(request);
+        const user = JSON.stringify(request.messages);
+        return user.includes("identical please")
+          ? { ...response, content: "Accepted summary" }
+          : response;
+      },
+    };
+    const counter = { calls: 0 };
+    const cases = [
+      recordedCase({
+        caseId: "case-1",
+        messages: [{ role: "user", content: "identical please" }],
+      }),
+      recordedCase({ caseId: "case-2", trajectoryId: "trajectory-2" }),
+    ];
+
+    const result = await run(cases, judge(counter));
+
+    expect(result).toMatchObject({ completed: 2, blocked: [] });
+    // Two calls (both orders) for case-2 only.
+    expect(counter.calls).toBe(2);
+    const assessments = (await readFacts(store)).filter(
+      (fact) => "assessmentId" in fact,
+    );
+    expect(assessments).toHaveLength(2);
+    const identical = assessments.filter(
+      (fact) =>
+        (fact.artifactRef as Record<string, unknown>).identicalAnswer === true,
+    );
+    expect(identical).toEqual([
+      expect.objectContaining({
+        evaluatorId: "identical-answer",
+        metricName: "replacement-quality",
+        score: 1,
+        passed: true,
+        rubricVersion: "identical-answer-v1",
+        artifactRef: { identicalAnswer: true, verdict: "equivalent" },
+      }),
+    ]);
+  });
+
   it("converts the recorded request to provider wire messages with only the model swapped", async () => {
     const delegate = provider;
     const requests: Parameters<ProviderClient["chat"]>[0][] = [];
