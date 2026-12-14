@@ -32,6 +32,10 @@ import {
   type TextChatMessage,
 } from "./provider.js";
 
+// How many calls a login runs at a time unless --max-concurrency is given:
+// each call starts a CLI process.
+export const PLAN_ROUTE_CONCURRENCY = 2;
+
 export const planRouteVendors = {
   "claude-login": "anthropic",
   "codex-login": "openai",
@@ -74,6 +78,18 @@ export interface PlanProviderOptions {
 
 export interface PlanProvider extends ProviderClient {
   knownModels(): Promise<ModelCatalogEntry[]>;
+  // The model the user has set up as the CLI's default, when rightmodeler can
+  // tell: its name, its catalog id when the route lists and prices it, and
+  // otherwise why the route leaves it out.
+  defaultModel(): Promise<PlanDefaultModel | undefined>;
+  // Why the route leaves out a model the CLI knows by this name, if it does.
+  leftOutReason(name: string): Promise<string | undefined>;
+}
+
+export interface PlanDefaultModel {
+  readonly name: string;
+  readonly id?: string;
+  readonly leftOut?: string;
 }
 
 export interface RunCliResult {
@@ -123,10 +139,21 @@ export interface PlanAdapter {
   readonly keyVariables: readonly string[];
   childEnv(stripped: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
   checkLogin(run: RunCli): Promise<void>;
+  // isDefault marks the model the user has set up as the CLI's default, read
+  // from the CLI's own settings without a model call; leftOut gives why the
+  // route never calls a model the CLI knows, and excluded marks a listed model
+  // left out for its billing.
   listModels(
     run: RunCli,
+    env: NodeJS.ProcessEnv,
   ): Promise<
-    Array<{ readonly cliModel: string; readonly contextWindow?: number }>
+    Array<{
+      readonly cliModel: string;
+      readonly contextWindow?: number;
+      readonly isDefault?: boolean;
+      readonly leftOut?: string;
+      readonly excluded?: "fable" | "1m";
+    }>
   >;
   call(
     run: RunCli,
@@ -383,12 +410,16 @@ export function createPlanProvider(
 ): PlanProvider {
   const parentEnv = options.env ?? process.env;
   const vendor = planRouteVendors[adapter.kind];
-  const limiter = new AdaptiveLimiter(options.maxConcurrency ?? 2);
+  const limiter = new AdaptiveLimiter(
+    options.maxConcurrency ?? PLAN_ROUTE_CONCURRENCY,
+  );
   const warned = new Set<string>();
   const cliModelById = new Map<string, string>();
   let preflight: Promise<RunCli> | undefined;
   let known: Promise<ModelCatalogEntry[]> | undefined;
   let callable: Promise<ModelCatalogEntry[]> | undefined;
+  let defaultChoice: PlanDefaultModel | undefined;
+  const leftOutByName = new Map<string, string>();
   let latch:
     BlockedError | PlanLoginError | PlanRouteUnavailableError | undefined;
 
@@ -444,11 +475,32 @@ export function createPlanProvider(
 
   function listModels(): Promise<ModelCatalogEntry[]> {
     callable ??= (async () => {
-      const listed = await adapter.listModels(await ready());
+      const listed = await adapter.listModels(await ready(), parentEnv);
       const priced = await knownModels();
       const entries: ModelCatalogEntry[] = [];
       const unpriced: string[] = [];
-      for (const { cliModel, contextWindow } of listed) {
+      const excluded = listed.filter((entry) => entry.excluded !== undefined);
+      if (excluded.length > 0) {
+        const one = excluded.length === 1;
+        const reasons = [
+          ...(excluded.some((entry) => entry.excluded === "fable")
+            ? ["Fable models"]
+            : []),
+          ...(excluded.some((entry) => entry.excluded === "1m")
+            ? ["1M-context variants"]
+            : []),
+        ].join(" and ");
+        options.warning?.(
+          "plan_model_excluded",
+          `${adapter.command} lists ${excluded.map(({ cliModel }) => cliModel).join(", ")}; ${one ? "it is" : "they are"} left out because Claude Code can bill ${reasons} to usage credits without asking in non-interactive mode.`,
+        );
+      }
+      for (const { cliModel, contextWindow, isDefault, leftOut } of listed) {
+        if (leftOut !== undefined) {
+          leftOutByName.set(cliModel, leftOut);
+          if (isDefault === true) defaultChoice = { name: cliModel, leftOut };
+          continue;
+        }
         const canonical = priced.filter(
           ({ id, family }) =>
             family === vendor &&
@@ -459,8 +511,15 @@ export function createPlanProvider(
           (canonical.length === 1 ? canonical[0] : undefined);
         if (match === undefined || match.pricing === null) {
           unpriced.push(cliModel);
+          const reason = `the price list ${options.priceList} has no price for it`;
+          leftOutByName.set(cliModel, reason);
+          if (isDefault === true) {
+            defaultChoice = { name: cliModel, leftOut: reason };
+          }
           continue;
         }
+        if (isDefault === true)
+          defaultChoice = { name: cliModel, id: match.id };
         if (cliModelById.has(match.id)) continue;
         cliModelById.set(match.id, cliModel);
         entries.push({
@@ -580,5 +639,29 @@ export function createPlanProvider(
     });
   }
 
-  return { providerId: adapter.kind, listModels, knownModels, chat };
+  async function defaultModel(): Promise<PlanDefaultModel | undefined> {
+    await listModels();
+    return defaultChoice;
+  }
+
+  async function leftOutReason(name: string): Promise<string | undefined> {
+    await listModels();
+    const bare = name.startsWith(`${vendor}/`)
+      ? name.slice(vendor.length + 1)
+      : name;
+    return [...leftOutByName].find(
+      ([cliModel]) =>
+        cliModel === bare ||
+        canonicalModelName(cliModel) === canonicalModelName(bare),
+    )?.[1];
+  }
+
+  return {
+    providerId: adapter.kind,
+    listModels,
+    knownModels,
+    defaultModel,
+    leftOutReason,
+    chat,
+  };
 }

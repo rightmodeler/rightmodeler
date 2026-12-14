@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   budgetKey,
+  budgetPrefix,
   runKey,
   runMetaSchema,
   type Store,
@@ -11,6 +12,12 @@ import type { ModelPricing } from "./provider.js";
 
 interface BudgetLedger {
   authorizedTotalUsd?: number;
+  // What the spend was for (the replay's inputs, the cap left out), so a run that resumes
+  // an interrupted one counts its spend.
+  scope?: string;
+  // The run stopped at the cap and reported it: its cap period is over, so a later run
+  // does not carry its spend.
+  stoppedAtCap?: true;
   spentUsd: number;
   reservations: Record<string, ReservationLedgerEntry>;
 }
@@ -58,6 +65,7 @@ export interface CreateBudgetOptions {
   projectId: string;
   runId: string;
   authorizedTotalUsd?: number;
+  scope?: string;
   reservationStalenessWindowMs?: number;
 }
 
@@ -70,11 +78,12 @@ export class BudgetRefusalError extends Error {
     requiredCapUsd: number,
     authorizedTotalUsd: number,
     causedByReservations = false,
+    priorSpentUsd = 0,
   ) {
     super(
       causedByReservations
         ? "Budget capacity is reserved by another in-flight execution"
-        : `Budget cap is $${formatUsd(authorizedTotalUsd)}; raise it to at least $${formatUsd(requiredCapUsd)} to start this execution`,
+        : `Budget cap is $${formatUsd(authorizedTotalUsd)}; ${priorSpentUsd > 0 ? `$${formatUsd(priorSpentUsd)} of it was already spent on these inputs by an earlier run that did not finish; ` : ""}raise it to at least $${formatUsd(requiredCapUsd)} to start this execution`,
     );
     this.name = "BudgetRefusalError";
     this.requiredCapUsd = requiredCapUsd;
@@ -189,6 +198,8 @@ function decode(body: Uint8Array): BudgetLedger {
     ...(record.authorizedTotalUsd === undefined
       ? {}
       : { authorizedTotalUsd: record.authorizedTotalUsd }),
+    ...(typeof record.scope === "string" ? { scope: record.scope } : {}),
+    ...(record.stoppedAtCap === true ? { stoppedAtCap: true as const } : {}),
     spentUsd: record.spentUsd,
     reservations,
   };
@@ -218,6 +229,58 @@ export function createBudget(options: CreateBudgetOptions): Budget {
   }
   const key = budgetKey(options.projectId, options.runId);
 
+  // The spend of earlier runs on the same inputs that ended without reporting (killed,
+  // crashed, machine lost), since the last one that finished: a resumed run counts it
+  // toward its cap. A run that completed, or stopped at its cap and reported it, has
+  // finished its cap period, so the next run starts its own cap.
+  let prior: Promise<number> | undefined;
+  function priorSpent(): Promise<number> {
+    prior ??= (async () => {
+      if (options.scope === undefined) return 0;
+      const prefix = budgetPrefix(options.projectId);
+      const earlier: {
+        spentUsd: number;
+        startedAt: string;
+        finished: boolean;
+      }[] = [];
+      for (const otherKey of await options.store.list(prefix)) {
+        if (otherKey === key) continue;
+        const entry = await options.store.get(otherKey);
+        if (entry === null) continue;
+        const ledger = decode(entry.body);
+        if (ledger.scope !== options.scope) continue;
+        const owner = await options.store.get(
+          runKey(
+            options.projectId,
+            otherKey.slice(prefix.length).replace(/\.json$/u, ""),
+          ),
+        );
+        const meta =
+          owner === null
+            ? undefined
+            : runMetaSchema.parse(
+                JSON.parse(Buffer.from(owner.body).toString("utf8")) as unknown,
+              );
+        earlier.push({
+          spentUsd: ledger.spentUsd,
+          startedAt: meta?.startedAt ?? "",
+          finished:
+            meta?.status === "completed" || ledger.stoppedAtCap === true,
+        });
+      }
+      const lastFinished = earlier
+        .filter((run) => run.finished)
+        .reduce(
+          (latest, run) => (run.startedAt > latest ? run.startedAt : latest),
+          "",
+        );
+      return earlier
+        .filter((run) => !run.finished && run.startedAt > lastFinished)
+        .reduce((total, run) => roundUsd(total + run.spentUsd), 0);
+    })();
+    return prior;
+  }
+
   async function load(prune: boolean) {
     for (;;) {
       const entry = await options.store.get(key);
@@ -225,6 +288,7 @@ export function createBudget(options: CreateBudgetOptions): Budget {
         return {
           ledger: {
             authorizedTotalUsd: options.authorizedTotalUsd,
+            ...(options.scope === undefined ? {} : { scope: options.scope }),
             spentUsd: 0,
             reservations: {},
           } satisfies BudgetLedger,
@@ -308,7 +372,10 @@ export function createBudget(options: CreateBudgetOptions): Budget {
     for (;;) {
       const current = await load(true);
       input.signal?.throwIfAborted();
-      const requiredCapUsd = roundUsd(current.ledger.spentUsd + worstCaseUsd);
+      const prior = await priorSpent();
+      const requiredCapUsd = roundUsd(
+        prior + current.ledger.spentUsd + worstCaseUsd,
+      );
       const capacityRequiredUsd = roundUsd(
         requiredCapUsd + reservedTotal(current.ledger),
       );
@@ -316,10 +383,22 @@ export function createBudget(options: CreateBudgetOptions): Budget {
         current.ledger.authorizedTotalUsd !== undefined &&
         capacityRequiredUsd > roundUsd(current.ledger.authorizedTotalUsd)
       ) {
+        const causedByReservations =
+          requiredCapUsd <= roundUsd(current.ledger.authorizedTotalUsd);
+        if (!causedByReservations && current.ledger.stoppedAtCap !== true) {
+          const marked = await options.store.compareAndSwap(
+            key,
+            current.version,
+            encode({ ...current.ledger, stoppedAtCap: true }),
+            current.fenceToken,
+          );
+          if (!marked) continue;
+        }
         throw new BudgetRefusalError(
           requiredCapUsd,
           current.ledger.authorizedTotalUsd,
-          requiredCapUsd <= roundUsd(current.ledger.authorizedTotalUsd),
+          causedByReservations,
+          prior,
         );
       }
       const next: BudgetLedger = {

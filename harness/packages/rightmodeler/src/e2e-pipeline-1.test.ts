@@ -892,15 +892,16 @@ describe("built CLI pipeline", () => {
         env,
       );
       expect(widened.code, widened.stderr).toBe(0);
+      // acme/small-1, newer and cheaper than acme/large-1, is its sibling.
       expect(jsonOutput(widened)).toMatchObject({
         releaseWindow: { since: utcDateDaysAgo(500), until: null },
         shortlist: [
           {
-            candidateIds: ["acme/lite-1", "acme/small-1"],
+            candidateIds: ["acme/small-1", "acme/lite-1"],
             droppedByReleaseWindow: 0,
           },
           {
-            candidateIds: ["acme/lite-1", "acme/small-1"],
+            candidateIds: ["acme/small-1", "acme/lite-1"],
             droppedByReleaseWindow: 0,
           },
         ],
@@ -1017,7 +1018,7 @@ describe("built CLI pipeline", () => {
           event: "warning",
           code: "report_only_candidate",
           message:
-            "Family summarize: acme/max-1 costs more than the recorded model acme/large-1 (3 vs 1.5 USD per million tokens); it is replayed, judged and reported, and rightmodeler will not open a pull request for it.",
+            "acme/max-1 costs more than the recorded model in family summarize (recorded acme/large-1, 3 vs 1.5 USD per million tokens); it is replayed, judged and reported, and rightmodeler will not open a pull request for it.",
         },
       ]);
 

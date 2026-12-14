@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 import type { JsonValue } from "@rightmodeler/core";
 import { judgeExecution, judgePreference } from "@rightmodeler/kernel";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { claudeAdapter } from "./claude-route.js";
 import { PlanLoginError, PlanRouteUnavailableError } from "./plan-route.js";
 import {
   BlockedError,
@@ -412,7 +414,9 @@ describe("claude-login adapter", () => {
       await harness.provider.chat(turn(haiku, `Say ${word}.`));
     }
 
-    expect(harness.warnings).toEqual([
+    expect(
+      harness.warnings.filter(({ code }) => code !== "plan_model_excluded"),
+    ).toEqual([
       {
         code: "plan_usage_warning",
         message: `claude reports your plan at 65% of its usage limit, resetting at ${new Date(1790758800 * 1000).toISOString()}; rightmodeler stops at the limit, and a rerun after the reset continues.`,
@@ -534,7 +538,9 @@ describe("claude-login adapter", () => {
       expect(entry.pricing).not.toBeNull();
     }
     expect(known).toHaveLength(17);
-    expect(harness.warnings).toEqual([]);
+    expect(harness.warnings.map(({ code }) => code)).toEqual([
+      "plan_model_excluded",
+    ]);
     expect(await modelCallCount(harness)).toBe(0);
 
     const catalog = JSON.parse(await readFile(planPriceList, "utf8")) as {
@@ -555,7 +561,9 @@ describe("claude-login adapter", () => {
     expect(
       (await unpriced.provider.listModels()).map(({ id }) => id),
     ).not.toContain("anthropic/claude-sonnet-4.6");
-    expect(unpriced.warnings).toEqual([
+    expect(
+      unpriced.warnings.filter(({ code }) => code !== "plan_model_excluded"),
+    ).toEqual([
       {
         code: "plan_model_unpriced",
         message: `claude lists claude-sonnet-4-6 but the price list ${trimmed} has no price for it; it is left out.`,
@@ -577,18 +585,165 @@ describe("claude-login adapter", () => {
         ({ argv }) => argv![argv!.indexOf("--model") + 1],
       ),
     ).toEqual(["claude-opus-5-5", "claude-haiku-4-5-20251001"]);
-    expect(harness.warnings).toEqual([]);
+    expect(harness.warnings.map(({ code }) => code)).toEqual([
+      "plan_model_excluded",
+    ]);
   });
 
-  it("leaves out Fable and 1M-context models", async () => {
+  it("leaves out Fable and 1M-context models and names them once", async () => {
     const plain = await planStubHarness();
     const withMillion = await planStubHarness({ fault: "with-1m" });
 
-    for (const harness of [plain, withMillion]) {
+    for (const [harness, extra, reasons] of [
+      [plain, "", "Fable models"],
+      [
+        withMillion,
+        ", claude-opus-4-6[1m]",
+        "Fable models and 1M-context variants",
+      ],
+    ] as const) {
       const ids = (await harness.provider.listModels()).map(({ id }) => id);
+      await harness.provider.listModels();
       expect(ids.filter((id) => /fable|\[1m\]/u.test(id))).toEqual([]);
       expect(ids).toContain("anthropic/claude-opus-4.6");
-      expect(harness.warnings).toEqual([]);
+      expect(harness.warnings).toEqual([
+        {
+          code: "plan_model_excluded",
+          message: `claude lists claude-fable-5-1, claude-fable-5${extra}; they are left out because Claude Code can bill ${reasons} to usage credits without asking in non-interactive mode.`,
+        },
+      ]);
     }
+  });
+
+  // Exhaustive over every set of the entries {plain, fable, value with [1m]
+  // resolving to a kept model, resolvedModel with [1m]}: the kept models do
+  // not change, and the left-out ones are exactly those not kept elsewhere.
+  it("exhaustive: names exactly the left-out models that no other entry keeps", async () => {
+    const entries = {
+      plain: { value: "sonnet", resolvedModel: "claude-sonnet-5" },
+      fable: { value: "claude-fable-5", resolvedModel: "claude-fable-5" },
+      "1m value": { value: "sonnet[1m]", resolvedModel: "claude-sonnet-5" },
+      "1m resolved": {
+        value: "opus[1m]",
+        resolvedModel: "claude-opus-4-6[1m]",
+      },
+    } as const;
+    const names = Object.keys(entries) as Array<keyof typeof entries>;
+    const noSettings = {
+      CLAUDE_CONFIG_DIR: join(tmpdir(), "rightmodeler-no-claude-settings"),
+    };
+    for (let mask = 0; mask < 2 ** names.length; mask += 1) {
+      const chosen = names.filter((_, index) => (mask >> index) & 1);
+      const models = chosen.map((name) => entries[name]);
+      const listed = await claudeAdapter.listModels(
+        async () => ({
+          code: 0,
+          stdout: `${JSON.stringify({
+            type: "control_response",
+            response: {
+              request_id: "rightmodeler-models",
+              response: { models },
+            },
+          })}\n`,
+          stderr: "",
+          timedOut: false,
+          stopped: false,
+        }),
+        noSettings,
+      );
+      // No default is set up, so the entry for the account default is left
+      // out here; this test is about the listed models.
+      const shown = listed
+        .filter(({ isDefault }) => isDefault !== true)
+        .map(({ cliModel, excluded }) => ({
+          cliModel,
+          ...(excluded === undefined ? {} : { excluded }),
+        }));
+      const kept = chosen.includes("plain") ? ["claude-sonnet-5"] : [];
+      expect(
+        shown.filter(({ excluded }) => excluded === undefined),
+        chosen.join(" "),
+      ).toEqual(kept.map((cliModel) => ({ cliModel })));
+      expect(
+        shown.filter(({ excluded }) => excluded !== undefined),
+        chosen.join(" "),
+      ).toEqual([
+        ...(chosen.includes("fable")
+          ? [{ cliModel: "claude-fable-5", excluded: "fable" }]
+          : []),
+        ...(chosen.includes("1m value") && !chosen.includes("plain")
+          ? [{ cliModel: "claude-sonnet-5", excluded: "1m" }]
+          : []),
+        ...(chosen.includes("1m resolved")
+          ? [{ cliModel: "claude-opus-4-6[1m]", excluded: "1m" }]
+          : []),
+      ]);
+    }
+  });
+
+  it("takes the model you have set up as the default from your settings, the environment or the account, without a model call", async () => {
+    const defaultOf = async (
+      options: Parameters<typeof planStubHarness>[0] = {},
+    ) => {
+      const harness = await planStubHarness(options);
+      const chosen = await harness.provider.defaultModel();
+      expect(await modelCallCount(harness)).toBe(0);
+      return chosen?.id ?? chosen?.leftOut;
+    };
+    const fable =
+      "Claude Code can bill a Fable model to usage credits without asking in non-interactive mode";
+    const million =
+      "Claude Code can bill a 1M-context variant to usage credits without asking in non-interactive mode";
+
+    // Nothing set up: the account's default, the initialize answer's "default".
+    expect(await defaultOf()).toBe("anthropic/claude-opus-5.5");
+    // An alias in the settings file resolves through the initialize answer.
+    expect(await defaultOf({ settings: { model: "sonnet" } })).toBe(
+      "anthropic/claude-sonnet-5",
+    );
+    expect(await defaultOf({ settings: { model: "claude-opus-5" } })).toBe(
+      "anthropic/claude-opus-5",
+    );
+    expect(
+      await defaultOf({
+        settings: { model: "sonnet" },
+        env: { ANTHROPIC_MODEL: "haiku" },
+      }),
+    ).toBe(haiku);
+    expect(
+      await defaultOf({ env: { ANTHROPIC_DEFAULT_MODEL: "claude-opus-4-8" } }),
+    ).toBe("anthropic/claude-opus-4.8");
+    // A model the route leaves out is never the default; the reason is kept.
+    expect(await defaultOf({ settings: { model: "claude-fable-5-1" } })).toBe(
+      fable,
+    );
+    expect(
+      await defaultOf({ settings: { model: "opus[1m]" }, fault: "with-1m" }),
+    ).toBe(million);
+    expect(await defaultOf({ settings: { model: "no-such-model" } })).toBe(
+      "claude does not list it",
+    );
+    // A byte order mark is read past; a file that is not JSON sets up nothing.
+    expect(await defaultOf({ settings: '﻿{"model":"sonnet"}' })).toBe(
+      "anthropic/claude-sonnet-5",
+    );
+    expect(
+      await defaultOf({ settings: '{\n  // mine\n  "model": "sonnet",\n}' }),
+    ).toBe("anthropic/claude-opus-5.5");
+  });
+
+  it("names why a model it leaves out is not callable", async () => {
+    const harness = await planStubHarness({ fault: "with-1m" });
+
+    expect(await harness.provider.leftOutReason("claude-fable-5-1")).toMatch(
+      /Fable model/u,
+    );
+    expect(
+      await harness.provider.leftOutReason("anthropic/claude-opus-4-6[1m]"),
+    ).toMatch(/1M-context variant/u);
+    expect(
+      await harness.provider.leftOutReason("claude-opus-5-5"),
+    ).toBeUndefined();
+    expect(await modelCallCount(harness)).toBe(0);
   });
 });

@@ -12,7 +12,7 @@ This workflow runs rightmodeler in GitHub Actions with the job's built-in `GITHU
 ## Setup
 
 1. Let GitHub Actions open pull requests. In the repository settings, under Actions, General, Workflow permissions, turn on "Allow GitHub Actions to create and approve pull requests", or run `gh api -X PUT repos/<owner>/<repo>/actions/permissions/workflow -F can_approve_pull_request_reviews=true`. This is the only repository setting the workflow needs. In a repository owned by an organization, the organization must allow it first.
-2. Set the repository variable `RIGHTMODELER_PROVIDER_BASE_URL` and the repository secret `RIGHTMODELER_PROVIDER_API_KEY`, for example with `gh variable set` and `gh secret set`.
+2. Set the repository variable `RIGHTMODELER_PROVIDER_BASE_URL` and the repository secret `RIGHTMODELER_PROVIDER_API_KEY`, for example with `gh variable set` and `gh secret set`. If the variable is unset, `init` stops with `invalid_option` before any stage.
 3. Commit traces under `traces/`, or change `RIGHTMODELER_TRACES` and the `paths` filter together.
 4. Change `main` if the default branch has another name, and adjust `RIGHTMODELER_MAX_COST_USD`.
 5. Save the workflow below as `.github/workflows/rightmodeler.yml`.
@@ -298,6 +298,7 @@ jobs:
 - **The store.** `.rightmodeler/` lives in the Actions cache. Each run saves it under a new key and restores the newest `rightmodeler-store-` entry. GitHub removes entries unused for 7 days, and the 6-hourly watch keeps the store in use. Anyone with read access to the repository can read cache contents and uploaded artifacts, so use this workflow in private repositories.
 - **One run at a time.** All runs share one concurrency group. If a run is already waiting, a newly queued run replaces it, so dispatch again if yours was replaced.
 - **Annotations.** Every error and warning the CLI prints becomes an annotation that names its code, and errors also carry the remedy. `init` adds the report to the job summary, and every job uploads its output files as an artifact.
+- **New models.** Every `init` reads the provider's model list, so the weekly run tries a model that qualifies and was listed since the last run, even when the commit and traces are unchanged. `RIGHTMODELER_MAX_COST_USD` caps each run: a run that reaches it stops with `budget_cap_refusal`, and the next scheduled run starts its own cap and goes on from there. Only a run that resumes one that ended without reporting (killed, crashed, machine lost) also counts what that run spent.
 - **Stale evidence.** If `main` moves between `init` and `apply`, `apply` refuses with `stale_evidence`. Run `init` again.
 - **Other branches.** A dispatch from another branch works on that branch. It starts from the default branch's store, saves its own copy that only that branch's runs restore, and `apply` opens the draft against that branch.
 - **The token.** The draft is authored by `github-actions[bot]`, and the owners of the swapped files are requested as reviewers. GitHub starts no workflow for a push made with `GITHUB_TOKEN`. For a pull request that `GITHUB_TOKEN` opens, GitHub creates the `pull_request` workflow runs in an approval-required state, and a person with write access starts them with "Approve workflows to run" on the pull request.

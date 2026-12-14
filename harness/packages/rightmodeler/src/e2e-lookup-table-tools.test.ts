@@ -214,14 +214,17 @@ describe("lookup-table app with tool and JSON reference cases", () => {
       expect(request.response_format).toBeUndefined();
       expect(request.max_tokens).toBe(256);
     }
-    // The same call is judged, in both orders, and rendered the same on both sides.
+    // The same call renders the same on both sides, so it is not sent to the
+    // judge; the report says how many answers were identical.
     const callJudged = agent.judgeRequests.filter(({ messages }) =>
       messages[1]!.content!.includes(
         "<<<UNTRUSTED CANDIDATE>>>\ntool call: lookupOrder ",
       ),
     );
-    expect(callJudged.length).toBeGreaterThan(0);
-    expect(callJudged.length % 2).toBe(0);
+    expect(callJudged).toEqual([]);
+    expect(agent.report).toMatch(
+      /answers? (?:was|were) identical to the accepted one and not sent to the judge/u,
+    );
 
     expect(toolRow(agent.report, "chat-agent")?.slice(1)).toEqual([
       expect.stringMatching(/^[1-9]\d*$/u),
@@ -230,6 +233,9 @@ describe("lookup-table app with tool and JSON reference cases", () => {
       "0",
     ]);
     expect(agent.report).toContain(toolSentence);
+    expect(agent.report).toContain(
+      `\n| chat-agent | confirmation | ${confirmationBlocker} |  |\n`,
+    );
   });
 
   it("recommends enrich-summary and triage-ticket from both case files", async () => {
@@ -305,7 +311,9 @@ describe("lookup-table app with tool and JSON reference cases", () => {
     expect(
       estimate.shortlist.find(({ stepId }) => stepId === extractStep)
         ?.candidateIds,
-    ).toEqual(["acme/lite-1"]);
+      // The held-out cases carry one candidate: the first in rank order is
+      // acme/small-1, the recorded model's newer sibling.
+    ).toEqual(["acme/small-1"]);
     const spent = forms.ledger.spendEvents.reduce(
       (total, { costUsd }) => total + costUsd,
       0,
@@ -436,6 +444,33 @@ describe("lookup-table app with tool and JSON reference cases", () => {
     }
   });
 
+  it("says the answers were cut off at the output limit, counts them in the screening table, and names the action that helps", async () => {
+    const cut = await run({
+      label: "lookup-tools-cut-off",
+      families: ["triage-ticket"],
+      nextMoves: { "acme/lite-1": "cut_off" },
+      supportedParameters: capable("acme/lite-1"),
+      args: ["--candidate", "acme/lite-1"],
+    });
+
+    expect(cut.result.code, cut.result.stderr).toBe(0);
+    const screened = cut.ledger.executions.filter(
+      ({ candidateId, corpusSplit }) =>
+        candidateId === "acme/lite-1" && corpusSplit === "shortlist",
+    ).length;
+    expect(screened).toBeGreaterThan(0);
+    expect(cut.report).toContain(
+      `| triage-ticket | acme/lite-1 | 0.175 | 0/0 (0.0%); no answer on ${screened} of ${screened} cases, cut off at the output limit | fail |`,
+    );
+    expect(cut.report).toMatch(
+      new RegExp(
+        `^\\| triage-ticket \\| answers-cut-off \\| ${screened} of ${screened} answers of acme/lite-1 were cut off at the replay output limit, so more cases will not help; try another candidate with --candidate <id>, or, for a reasoning candidate, set reasoningOutputTokens in the --policy file and rerun with a fresh store\\. \\| [0-9a-f]{64}(?:, [0-9a-f]{64})* \\|$`,
+        "mu",
+      ),
+    );
+    expect(cut.report).not.toContain("collect-evidence");
+  });
+
   it("abstains no_capable_candidates on a tool family when no catalog model declares tool support", async () => {
     const none = await run({
       label: "lookup-tools-no-capable",
@@ -472,7 +507,8 @@ describe("lookup-table app with tool and JSON reference cases", () => {
     expect(pricier.report).toContain(
       "The judge's preference is not asked on tool-call answers.",
     );
-    expect(pricier.judgeRequests.length).toBeGreaterThan(0);
+    // Its moves are the recorded ones, so they are not sent to the judge.
+    expect(pricier.report).toMatch(/identical to the accepted one/u);
     expect(
       pricier.judgeRequests.filter(({ messages }) =>
         messages[0]!.content!.startsWith(
@@ -481,6 +517,52 @@ describe("lookup-table app with tool and JSON reference cases", () => {
       ),
     ).toEqual([]);
     expect(pricier.ledger.preferences).toEqual([]);
+  });
+
+  it("reports a pricier named candidate on a tool loop as report only, with its confirmation blocker kept in the Confirm table", async () => {
+    const pricier = await run({
+      label: "lookup-tools-pricier-loop",
+      families: ["chat-agent"],
+      nextMoves: { "acme/max-1": "same" },
+      supportedParameters: capable("acme/max-1"),
+      args: ["--candidate", "acme/max-1"],
+    });
+
+    expect(pricier.result.code, pricier.result.stderr).toBe(0);
+    expect(JSON.parse(pricier.result.stdout)).toMatchObject({
+      recommendationExists: false,
+      reportOnlyExists: true,
+    });
+    expect(pricier.outcome("chat-agent")).toMatchObject({
+      decisionDisplay: "recommend (report only)",
+      confirmation: { status: "blocked", blocker: confirmationBlocker },
+    });
+    expect(pricier.report).toContain(
+      "\n| chat-agent | recommend (report only) | judge: ",
+    );
+    expect(pricier.report).toContain("\n## Blocked families\n\nNone.\n");
+    expect(pricier.report).toMatch(
+      /^\| chat-agent \| blocked \| 0 \| .* \| Missing --modeb-config for cascade confirmation\. \|$/mu,
+    );
+  });
+
+  it("names a pricier candidate once, with every family where it costs more", async () => {
+    const pricier = await run({
+      label: "lookup-tools-pricier-two-families",
+      families: ["chat-agent", "triage-ticket"],
+      nextMoves: { "acme/max-1": "same" },
+      supportedParameters: capable("acme/max-1"),
+      args: ["--candidate", "acme/max-1"],
+    });
+
+    expect(pricier.result.code, pricier.result.stderr).toBe(0);
+    expect(
+      warningMessages(pricier.result.stderr, "report_only_candidate"),
+    ).toEqual([
+      expect.stringMatching(
+        /^acme\/max-1 costs more than the recorded model in families chat-agent \(recorded [^,]+, 3 vs [\d.]+ USD per million tokens\), triage-ticket \(recorded [^,]+, 3 vs [\d.]+ USD per million tokens\); it is replayed, judged and reported, and rightmodeler will not open a pull request for it\.$/u,
+      ),
+    ]);
   });
 
   // triage.ts sets toolChoice, so its call site needs a recorded tool choice. Cases whose

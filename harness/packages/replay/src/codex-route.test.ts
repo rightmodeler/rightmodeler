@@ -72,12 +72,16 @@ async function codexHarness(
     readonly callTimeoutMs?: number;
     readonly agents?: Readonly<Record<string, string>>;
     readonly priceList?: string;
+    readonly config?: string;
   } = {},
 ): Promise<CodexHarness> {
   const root = await mkdtemp(join(tmpdir(), "rightmodeler-codex-harness-"));
   roots.push(root);
   const codexHome = join(root, "codex-home");
   await mkdir(codexHome);
+  if (options.config !== undefined) {
+    await writeFile(join(codexHome, "config.toml"), options.config);
+  }
   for (const [name, text] of Object.entries(options.agents ?? {})) {
     await writeFile(join(codexHome, name), text);
     await chmod(join(codexHome, name), 0o000);
@@ -809,17 +813,65 @@ describe("codex-login adapter", () => {
       referenceFamily: "anthropic",
     };
 
+    const newer = {
+      path: [join(stubDir, "bin"), dirname(process.execPath)].join(delimiter),
+      priceList,
+    };
     const before = await (await codexHarness()).provider.listModels();
-    const after = await (
-      await codexHarness({
-        path: [join(stubDir, "bin"), dirname(process.execPath)].join(delimiter),
-        priceList,
-      })
-    ).provider.listModels();
+    const afterProvider = (await codexHarness(newer)).provider;
+    const after = await afterProvider.listModels();
 
+    // No model is set up in config.toml, so the ranking picks the judge.
+    expect(await afterProvider.defaultModel()).toBeUndefined();
     expect(pickJudges(before, families)[0]).toBe("openai/gpt-6-astra");
     expect(after.map(({ id }) => id)).toContain("openai/gpt-7-nova");
     expect(pickJudges(after, families)[0]).toBe("openai/gpt-7-nova");
+
+    // With a model set up as the default, that model judges first, newer
+    // models notwithstanding.
+    const configured = (
+      await codexHarness({ ...newer, config: 'model = "gpt-5.6-sol"\n' })
+    ).provider;
+    const judgeModel = {
+      id: (await configured.defaultModel())!.id!,
+      named: false,
+    };
+    expect(judgeModel.id).toBe("openai/gpt-5.6-sol");
+    expect(
+      pickJudges(await configured.listModels(), { ...families, judgeModel })[0],
+    ).toBe("openai/gpt-5.6-sol");
+  });
+
+  it("reads the model you have set up as the default from config.toml, and the judge follows it with no code change", async () => {
+    const defaultOf = async (config?: string) =>
+      (
+        await codexHarness(config === undefined ? {} : { config })
+      ).provider.defaultModel();
+
+    expect(await defaultOf('model = "gpt-5.6-sol"\n')).toEqual({
+      name: "gpt-5.6-sol",
+      id: "openai/gpt-5.6-sol",
+    });
+    expect(
+      (await defaultOf("# mine\r\nmodel = 'gpt-5.6-terra' # comment\r\n"))?.id,
+    ).toBe("openai/gpt-5.6-terra");
+    // Only top-level keys count, and a top-level profile can choose another model.
+    expect(
+      await defaultOf('[profiles.fast]\nmodel = "gpt-5.6-luna"\n'),
+    ).toBeUndefined();
+    expect(
+      await defaultOf('model = "gpt-5.6-sol"\nprofile = "fast"\n'),
+    ).toBeUndefined();
+    // A model codex hides or does not know is named, with why it is not used.
+    expect(await defaultOf('model = "gpt-reserve"\n')).toEqual({
+      name: "gpt-reserve",
+      leftOut: "codex does not list it",
+    });
+    expect(await defaultOf('model = "no-such-model"\n')).toEqual({
+      name: "no-such-model",
+      leftOut: "codex does not list it",
+    });
+    expect(await defaultOf()).toBeUndefined();
   });
 
   it("stops with plan_cli_unavailable when codex debug models changes shape", async () => {

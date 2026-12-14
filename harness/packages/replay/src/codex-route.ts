@@ -96,6 +96,27 @@ function refuseOtherLogin(output: string): void {
   }
 }
 
+// The model the user has set up in $CODEX_HOME/config.toml. Each call passes
+// --ignore-user-config, so codex itself never reads it there. Only the top-level
+// keys count; a top-level profile can choose another model, so then it is
+// left undetermined.
+async function configuredModel(home: string): Promise<string | undefined> {
+  const text = await readFile(join(home, "config.toml"), "utf8").catch(
+    () => "",
+  );
+  let model: string | undefined;
+  for (const line of text.split(/\r?\n/u)) {
+    if (/^\s*\[/u.test(line)) break;
+    const setting =
+      /^\s*(model|profile)\s*=\s*(?:"([^"\\]*)"|'([^']*)')\s*(?:#.*)?$/u.exec(
+        line,
+      );
+    if (setting?.[1] === "profile") return undefined;
+    if (setting?.[1] === "model") model = setting[2] ?? setting[3];
+  }
+  return model;
+}
+
 async function exists(path: string): Promise<boolean> {
   return stat(path).then(
     () => true,
@@ -230,6 +251,9 @@ export function createCodexAdapter(
     },
 
     async listModels(run) {
+      const configured = await configuredModel(
+        env.CODEX_HOME ?? join(homedir(), ".codex"),
+      );
       const result = await run(["debug", "models"], {
         stdin: "",
         timeoutMs: 30_000,
@@ -251,7 +275,7 @@ export function createCodexAdapter(
           updateRemedy,
         );
       }
-      return models.flatMap((model) => {
+      const listed = models.flatMap((model) => {
         const entry = object(model)!;
         if (entry.visibility !== "list") return [];
         return [
@@ -260,9 +284,21 @@ export function createCodexAdapter(
             ...(typeof entry.context_window === "number"
               ? { contextWindow: entry.context_window }
               : {}),
+            ...(entry.slug === configured ? { isDefault: true } : {}),
           },
         ];
       });
+      return configured === undefined ||
+        listed.some(({ cliModel }) => cliModel === configured)
+        ? listed
+        : [
+            ...listed,
+            {
+              cliModel: configured,
+              isDefault: true,
+              leftOut: "codex does not list it",
+            },
+          ];
     },
 
     async call(run, input): Promise<PlanCallResult> {

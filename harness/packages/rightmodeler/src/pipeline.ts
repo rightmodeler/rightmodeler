@@ -21,6 +21,7 @@ import {
   factKey,
   failRun,
   FsStore,
+  isRecord,
   jsonValueSchema,
   mintAssessmentId,
   readLedger,
@@ -51,6 +52,7 @@ import {
   diagnoseFailure,
   evaluateGates,
   hasModelToolHistory,
+  JudgeModelExcludedError,
   MIN_DISTINCT_STEPS,
   minimumTrialsForFloor,
   NoNeutralJudgeError,
@@ -75,11 +77,14 @@ import {
   confirmSwapSet,
   createBudget,
   createCloudExecutor,
+  DEFAULT_REASONING_OUTPUT_TOKENS,
   createDockerExecutor,
   detectCloudAvailability,
   isPlanRouteKind,
   isSingleTurn,
   isUsageLimit,
+  NoUsableJudgeError,
+  PLAN_ROUTE_CONCURRENCY,
   PlanLoginError,
   PlanRouteUnavailableError,
   planRouteVendors,
@@ -88,6 +93,7 @@ import {
   recordedAnswerText,
   releaseDateCount,
   replayModeA,
+  storedReplayWork,
   replayPreferences,
   resolveCurrentModel,
   resolveStepModel,
@@ -102,6 +108,7 @@ import {
   type ProviderClient,
   type RecordedCase,
   type ReplayStep,
+  type ReplayModeAResult,
   type StepShortlist,
   type SubstitutedResponse,
 } from "@rightmodeler/replay";
@@ -151,8 +158,10 @@ import {
   type ApplyVerdict,
 } from "./apply/orchestrator.js";
 import {
+  costSplit,
   estimateReplayCost,
   PREFERENCE_BASIS,
+  REUSED_BASIS,
   type ReplayCostEstimate,
   type ReplayCostJudge,
 } from "./estimate.js";
@@ -213,7 +222,7 @@ import {
   isApiKeyEnvName,
   isShareableBaseUrl,
 } from "./guidance.js";
-import { ProtocolError, Reporter } from "./protocol.js";
+import { ProtocolError, Reporter, sameVendorLabel } from "./protocol.js";
 import { schemaCheck } from "./schema-check.js";
 import {
   formatDeltaPct,
@@ -416,6 +425,8 @@ const replayPlanSchema = z.strictObject({
   releasedSince: z.iso.date().nullable().default(null),
   releasedUntil: z.iso.date().nullable().default(null),
   namedCandidates: z.array(z.string().min(1)).default([]),
+  // Written only when --exclude-model is given, so other plans keep their digest.
+  excludedModels: z.array(z.string().min(1)).optional(),
   sampleSizes: z.record(z.string(), z.number().int().positive()),
   familyPlans: z.array(familyPlanSchema).default([]),
   steps: z.array(replayPlanStepSchema),
@@ -438,6 +449,7 @@ const modelCatalogSchema = z.strictObject({
   maxOutputTokens: z.number().int().positive().nullable().optional(),
   outputModalities: z.array(z.string()).optional(),
   requiresReasoning: z.boolean().optional(),
+  reasons: z.boolean().optional(),
 });
 const detachedReplayCatalogSchema = z.strictObject({
   runId: z.string().min(1),
@@ -599,7 +611,7 @@ const preferenceReadoutSchema = z.discriminatedUnion("status", [
   }),
   z.strictObject({
     status: z.literal("not_measured"),
-    reason: z.literal("external_evaluator"),
+    reason: z.enum(["external_evaluator", "same_vendor_judge"]),
   }),
 ]);
 type PreferenceReadout = z.infer<typeof preferenceReadoutSchema>;
@@ -639,6 +651,12 @@ const familyOutcomeSchema = z.strictObject({
     .optional(),
   screening: z.array(screeningRowSchema).optional(),
   preference: preferenceReadoutSchema.optional(),
+  // Present only when a judge from the same vendor graded the verdict's
+  // candidate, from the marker on its grades.
+  sameVendorJudge: z
+    .array(z.enum(["candidate", "recorded"]))
+    .min(1)
+    .optional(),
   confirmation: z
     .strictObject({
       status: z.enum([
@@ -729,6 +747,20 @@ interface PipelineCache {
   repositoryDigest?: Promise<string>;
   setupArtifacts: Map<string, Promise<unknown[]>>;
   codeContext?: Promise<CodeContext | undefined>;
+  // One set of route handles per run, so the model list read to decide whether replay
+  // runs is the one replay uses.
+  replayRoutes?: {
+    readonly candidates: RouteHandle;
+    readonly judge: RouteHandle;
+  };
+  modelList?: Promise<{ known?: ModelCatalogEntry[]; unread?: string }>;
+  modelListWarned?: boolean;
+  newModelsWarned?: boolean;
+  // The candidate selection replay is planned against, and the replay digest without the
+  // models new to it, which is what the next run computes once they are replayed.
+  replaySelection?: string[];
+  settledReplayDigest?: string;
+  judgeReady?: Promise<boolean>;
 }
 
 interface PipelineContext {
@@ -741,11 +773,15 @@ interface PipelineContext {
   apiKeyEnv: string;
   maxCostUsd?: number;
   maxConcurrency?: number;
+  // --judge-concurrency: the limit of a judge on a login.
+  judgeConcurrency?: number;
   includeFreeModels: boolean;
   includeNewer: boolean;
   releasedSince?: string;
   releasedUntil?: string;
   namedCandidates: readonly string[];
+  excludedModels: readonly string[];
+  progressIntervalMs?: number;
   now?: Date;
   evaluator?: ResolvedEvaluatorConfig;
   modeBConfig?: ModeBConfig;
@@ -755,6 +791,16 @@ interface PipelineContext {
   requestHeaders?: Readonly<Record<string, string>>;
   catalogReference?: string;
   routes?: { readonly candidates: RouteKind; readonly judge: RouteKind };
+  // The vendor of the judge when it may grade comparisons from that vendor:
+  // a judge on a login, or one named with --judge-model, unless
+  // --no-same-vendor-judge is given.
+  sameVendorJudge?: string;
+  // --no-same-vendor-judge: the strict rule.
+  noSameVendorJudge?: boolean;
+  // --judge-model as given; judgeChoice is that model, or the login's
+  // default, once the judge route's list is read.
+  judgeModel?: string;
+  judgeChoice?: { readonly id: string; readonly named: boolean };
   policyFilePath?: string;
   release: ReleasePolicyResolution;
   matchers?: readonly DeclarativeMatcher[];
@@ -762,6 +808,8 @@ interface PipelineContext {
   existingRunId?: string;
   approvedRunSpecDigest?: string;
   codeGraphPath?: string;
+  // init --plan: stages are planned, nothing runs.
+  planOnly: boolean;
   reporter: Reporter;
   cache: PipelineCache;
 }
@@ -774,13 +822,20 @@ export interface PipelineOptions {
   apiKeyEnv?: string;
   route?: RouteKind;
   judgeRoute?: RouteKind;
+  noSameVendorJudge?: boolean;
+  judgeModel?: string;
   maxCostUsd?: number;
   maxConcurrency?: number;
+  // --judge-concurrency: the limit of a judge on a login.
+  judgeConcurrency?: number;
   includeFreeModels?: boolean;
   includeNewer?: boolean;
   releasedSince?: string;
   releasedUntil?: string;
   namedCandidates?: readonly string[];
+  excludedModels?: readonly string[];
+  // How often replay reports progress; 30 seconds unless a test sets it.
+  progressIntervalMs?: number;
   now?: Date;
   evaluator?: EvaluatorConfig;
   modeBConfigPath?: string;
@@ -844,6 +899,7 @@ export interface ApplyPipelineOptions {
   readonly owner: string;
   readonly githubRepo: string;
   readonly dryRun: boolean;
+  readonly keepOpenDrafts?: boolean;
   readonly codeGraphPath?: string;
   readonly warning?: (code: string, message: string) => void;
 }
@@ -900,6 +956,7 @@ interface FamilyOutcome {
   };
   screening?: z.infer<typeof screeningRowSchema>[];
   preference?: PreferenceReadout;
+  sameVendorJudge?: ("candidate" | "recorded")[];
   confirmation?: {
     status:
       "not_required" | "blocked" | "confirmed" | "isolated" | "inconclusive";
@@ -943,6 +1000,7 @@ const releasePolicyFileSchema = z.strictObject({
   shortlistTop: z.number().int().positive().optional(),
   allowModels: z.array(z.string().min(1)).optional(),
   denyModels: z.array(z.string().min(1)).optional(),
+  reasoningOutputTokens: z.number().int().positive().optional(),
 });
 
 export type ModeBConfig = z.infer<typeof modeBConfigSchema>;
@@ -950,7 +1008,7 @@ export type ModeBConfig = z.infer<typeof modeBConfigSchema>;
 export async function planPipeline(
   options: PipelineOptions,
 ): Promise<Pick<PipelineResult, "stages" | "familyPlans" | "policy">> {
-  const context = createContext(options);
+  const context = createContext({ ...options, plan: true });
   return planStages(context, options);
 }
 
@@ -1079,6 +1137,18 @@ export async function readSavedModelRoute(options: {
   return { route, judgeRoute, ...(api === undefined ? {} : { api }) };
 }
 
+// Whether the store holds a replay that these options would not resume, so
+// running with them starts a new paid replay.
+export async function replayWouldRestart(
+  options: PipelineOptions,
+): Promise<boolean> {
+  const context = createContext(options);
+  const state = await readSetupState(context.store, context.projectId);
+  const stored = state.stages.replay;
+  if (stored === undefined) return false;
+  return (await inputDigest("replay", context, state)) !== stored.inputDigest;
+}
+
 export async function saveModelRoute(
   options: { readonly repo: string; readonly store?: string },
   route: ModelRoute,
@@ -1154,6 +1224,14 @@ export async function runPipeline(
         checkpoint?.inputDigest === digest &&
         (await checkpointOutputExists(context, stage, checkpoint))
       ) {
+        // A run with the provider found the stored replay current for a shortlist planned
+        // since, so a later run without provider flags may reuse it.
+        if (stage === "replay" && replayOutdatedByShortlist(state)) {
+          await writeCheckpoint(context.store, context.projectId, stage, {
+            ...checkpoint,
+            completedAt: new Date().toISOString(),
+          });
+        }
         context.reporter.event({ event: "stage_skipped", stage });
         await markDetachedRunProgress(context, options.existingRunId, stage);
         continue;
@@ -1161,17 +1239,42 @@ export async function runPipeline(
 
       context.reporter.event({ event: "stage_started", stage });
       const outputKey = await executeStage(stage, context, digest, run.runId);
+      const selection =
+        stage === "replay" ? context.cache.replaySelection : undefined;
       await writeCheckpoint(context.store, context.projectId, stage, {
-        inputDigest: digest,
+        inputDigest:
+          stage === "replay"
+            ? (context.cache.settledReplayDigest ?? digest)
+            : digest,
         outputKey,
         completedAt: new Date().toISOString(),
         ...(stage === "ingest" && context.traces !== undefined
           ? { traceSource: context.traces }
           : {}),
+        ...(selection === undefined ? {} : { selectedCandidates: selection }),
       });
       executedStages.push(stage);
       context.reporter.event({ event: "stage_completed", stage });
       await markDetachedRunProgress(context, options.existingRunId, stage);
+    }
+    // --judge-model is in no stage digest: with the replay stage current it
+    // judges nothing, but it is still checked and the run says so.
+    if (
+      context.judgeModel !== undefined &&
+      !executedStages.includes("replay") &&
+      stagesThrough(options.through).includes("replay") &&
+      routesReady(context)
+    ) {
+      const routes = replayRoutes(context);
+      await chooseJudgeModel(
+        context,
+        routes.judge,
+        await routeCatalog(() => routes.judge.callable()),
+      );
+      context.reporter.warning(
+        "judge_model_unused",
+        `${executedStages.length === 0 ? "Every stage is current" : "The replay stage is current"}, so ${context.judgeChoice!.id}, chosen with --judge-model, judges nothing in this run; it judges answers graded from now on.`,
+      );
     }
     await completeRun(context.store, context.projectId, run.runId);
   } catch (error) {
@@ -1204,11 +1307,29 @@ export async function runPipeline(
   };
 }
 
+// Measured: a Codex login judge graded about 12 calls a minute in the agent run of
+// 2026-12-14 (277 of 1,514 in about 23 minutes).
+const LOGIN_JUDGE_CALLS_PER_MINUTE = 12;
+const LONG_RUN_MINUTES = 30;
+
 export async function estimateReplay(options: PipelineOptions): Promise<
   ReplayCostEstimate & {
+    readonly judges?: readonly {
+      readonly modelId: string;
+      readonly route: RouteKind;
+      readonly inputUsdPerMillion: number;
+      readonly outputUsdPerMillion: number;
+    }[];
     readonly policy: EffectiveReleasePolicy;
     readonly releaseWindow: ReleaseWindow | null;
     readonly namedCandidates?: readonly string[];
+    readonly excludedModels?: readonly string[];
+    readonly judgeMinutes?: number;
+    readonly judgeMinutesBasis?: string;
+    readonly familyShortlists: readonly {
+      readonly family: string;
+      readonly candidateIds: readonly string[];
+    }[];
   }
 > {
   const context = createContext(options);
@@ -1222,6 +1343,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     context.existingRunId === undefined
       ? await routeCatalog(() => routes.judge.callable())
       : known;
+  await chooseJudgeModel(context, routes.judge, judgeCatalog);
   const callable =
     planCandidateRoute(context) === undefined
       ? undefined
@@ -1229,7 +1351,16 @@ export async function estimateReplay(options: PipelineOptions): Promise<
   const window = candidateReleaseWindow(context, plan, known);
   const selection =
     context.approvedRunSpecDigest === undefined
-      ? replayCandidates(plan, known, callable, window)
+      ? selectReplayCandidates(
+          context,
+          plan,
+          known,
+          callable,
+          window,
+          judgeCatalog,
+          await candidatesWithResults(context, plan),
+          context.evaluator === undefined,
+        )
       : {
           shortlists: await approvedReplayCandidates(
             context,
@@ -1237,15 +1368,24 @@ export async function estimateReplay(options: PipelineOptions): Promise<
             callable ?? known,
             context.approvedRunSpecDigest,
           ),
-          emptiedByWindow: new Set<string>(),
+          emptiedByWindow: new Map<string, number>(),
+          judgeVendorShortlists: undefined,
         };
-  const candidates = dropJudgeVendorCandidates(
-    context,
-    plan,
-    known,
-    selection.shortlists,
-  );
+  // Your own evaluator grades with no judge, so no judge-vendor rule applies.
+  const cut = cutForHoldout(context, plan, selection.shortlists);
+  const candidates =
+    context.evaluator === undefined
+      ? dropJudgeVendorCandidates(
+          context,
+          plan,
+          known,
+          cut,
+          judgeCatalog,
+          selection.judgeVendorShortlists,
+        )
+      : cut;
   await reportShortlistAbstentions(context, plan, candidates);
+  await reportUnboundFamilies(context, plan);
   assertPricedCandidates(routes.candidates.label, candidates);
   reportCandidateSelection(
     context,
@@ -1255,34 +1395,40 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     selection.emptiedByWindow,
   );
   reportNewerAndPricierCandidates(context, plan, known, candidates);
+  reportFamiliesNotReplayed(context, plan, known, candidates);
+  reportScrubbedExpectedOutputs(context, plan);
   const referenceFamilyByStepId = referenceFamiliesByStep(
     plan,
     candidates,
     known,
   );
+  const comparison = judgeComparisons(context, plan, candidates, known);
   if (context.evaluator === undefined) {
-    assertNeutralJudges(
-      context.routes?.judge,
-      plan,
-      known,
-      judgeCatalog,
-      candidates,
-      referenceFamilyByStepId,
+    warnDefaultPassedOver(
+      context,
+      assertNeutralJudges(
+        context.routes?.judge,
+        plan,
+        known,
+        judgeCatalog,
+        candidates,
+        referenceFamilyByStepId,
+        comparison,
+        offeredSameVendor(context, plan, candidates, known),
+      ),
     );
+    warnLoginJudgeConcurrency(context);
   }
   const judges = new Map<string, ReplayCostJudge>();
   const judge =
     context.evaluator !== undefined
       ? undefined
       : (stepId: string, candidate: ModelCatalogEntry): ReplayCostJudge => {
-          const referenceFamily = referenceFamilyByStepId.get(stepId)!;
-          const key = JSON.stringify([candidate.family, referenceFamily]);
+          const options = comparison(stepId, candidate);
+          const key = JSON.stringify(options);
           const cached = judges.get(key);
           if (cached !== undefined) return cached;
-          const modelId = pickJudges(judgeCatalog, {
-            candidateFamily: candidate.family,
-            referenceFamily,
-          })[0]!;
+          const modelId = pickJudges(judgeCatalog, options)[0]!;
           const selected = { modelId, ...judgeLimits(judgeCatalog, modelId) };
           judges.set(key, selected);
           return selected;
@@ -1292,30 +1438,90 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     cases: plan.cases,
     candidates,
     judge,
-    pricier: pricierCandidatesByFamily(
+    stored: await storedReplayWork(context.store, context.projectId),
+    ...(context.release.reasoningOutputTokens === undefined
+      ? {}
+      : { reasoningOutputTokens: context.release.reasoningOutputTokens }),
+    pricier: withoutSameVendorPreference(
+      context,
       plan,
-      withCurrentPricing(plan, known, candidates),
+      candidates,
+      referenceFamilyByStepId,
+      pricierCandidatesByFamily(
+        plan,
+        withCurrentPricing(plan, known, candidates),
+      ),
     ),
   });
-  // A step derived from a helper names its family and binding, so it is never read as a
-  // literal match; every other entry stays as it was.
-  const derivedFamilies = new Map(
-    (await loadReconcile(context)).records.flatMap(
-      ({ stepId, callerKeyOf, family }) =>
-        callerKeyOf === undefined ? [] : [[stepId, family] as const],
-    ),
+  if (
+    context.maxCostUsd !== undefined &&
+    estimate.projectedCostUsd > context.maxCostUsd
+  ) {
+    context.reporter.warning(
+      "over_budget",
+      `The worst-case estimate of ${estimate.projectedCostUsd.toFixed(4)} USD is above --max-cost-usd ${context.maxCostUsd}, so the run may stop at the cap (budget_cap_refusal) before it finishes. To shrink it, name fewer or cheaper models with --candidate, choose a cheaper judge with --judge-model, or leave models out with --exclude-model; or raise --max-cost-usd.`,
+    );
+  }
+  // A login judge starts a CLI process for each call, so its calls take wall-clock time
+  // worth saying. The store keeps no duration for a judge call, so the rate is the one
+  // a login judge kept in a measured run.
+  const judgeRoute = context.routes?.judge;
+  const loginJudgeCalls =
+    judgeRoute !== undefined && isPlanRouteKind(judgeRoute)
+      ? estimate.judgeCalls + (estimate.preferenceCalls ?? 0)
+      : 0;
+  const judgeMinutes = Math.ceil(
+    loginJudgeCalls / LOGIN_JUDGE_CALLS_PER_MINUTE,
   );
+  if (judgeMinutes > LONG_RUN_MINUTES) {
+    context.reporter.warning(
+      "long_run",
+      `The judging alone is projected to take about ${judgeMinutes} minutes (${loginJudgeCalls} judge calls through the ${judgeRoute} judge at about ${LOGIN_JUDGE_CALLS_PER_MINUTE} calls a minute; a rough figure). To shorten it, name fewer models with --candidate, leave models out with --exclude-model, or grade through an API route with --judge-route api.`,
+    );
+  }
+  // The judges the estimate priced, one entry per model.
+  const priced = new Map(
+    [...judges.values()].map((judge) => [judge.modelId, judge]),
+  );
+  // Each entry names its family, call site and current model beside the step
+  // id. A step derived from a helper also names its binding, so it is never
+  // read as a literal match.
+  const records = (await loadReconcile(context)).records;
   return {
     ...estimate,
+    ...(priced.size === 0
+      ? {}
+      : {
+          judges: [...priced.values()].map(({ modelId, pricing }) => ({
+            modelId,
+            route: context.routes?.judge ?? "api",
+            inputUsdPerMillion: perMillion(pricing.input),
+            outputUsdPerMillion: perMillion(pricing.output),
+          })),
+        }),
+    ...costSplit(estimate, {
+      candidates: context.routes?.candidates ?? "api",
+      judge: context.routes?.judge ?? "api",
+    }),
     shortlist: estimate.shortlist.map(({ stepId, ...entry }) => {
-      const family = derivedFamilies.get(stepId);
-      return family === undefined
-        ? { stepId, ...entry }
-        : { stepId, family, binding: "caller_key" as const, ...entry };
+      const step = plan.steps.find((planned) => planned.stepId === stepId)!;
+      const record = records.find((reconciled) => reconciled.stepId === stepId);
+      return {
+        stepId,
+        family: step.family,
+        ...(record === undefined
+          ? {}
+          : { callSite: `${record.callSite.path}:${record.callSite.line}` }),
+        currentModel: step.currentModel,
+        ...(record?.callerKeyOf === undefined
+          ? {}
+          : { binding: "caller_key" as const }),
+        ...entry,
+      };
     }),
     ...(usesPlanRoute(context)
       ? {
-          basis: `List-price equivalents from the price list ${context.catalogReference ?? DEFAULT_PLAN_PRICE_LIST} for calls made through a plan you are signed in to (charged to that plan's usage allowance, not billed in dollars), and current provider catalog pricing for any API route. Worst-case candidate reservation from corpus token bounds; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell. A plan route sets no output cap, so actual use can exceed this figure.${estimate.preferenceCalls === undefined ? "" : PREFERENCE_BASIS}`,
+          basis: `List-price equivalents from the price list ${context.catalogReference ?? DEFAULT_PLAN_PRICE_LIST} for calls made through a plan you are signed in to (charged to that plan's usage allowance, not billed in dollars), and current provider catalog pricing for any API route. Worst-case candidate reservation from corpus token bounds; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell, the most there can be: an answer identical to the accepted one is not sent to the judge. A plan route sets no output cap, so actual use can exceed this figure.${estimate.preferenceCalls === undefined ? "" : PREFERENCE_BASIS}${estimate.basis.endsWith(REUSED_BASIS) ? REUSED_BASIS : ""}`,
         }
       : {}),
     policy: context.release.effective,
@@ -1323,6 +1529,31 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     ...(plan.namedCandidates.length === 0
       ? {}
       : { namedCandidates: plan.namedCandidates }),
+    ...(plan.excludedModels === undefined
+      ? {}
+      : { excludedModels: plan.excludedModels }),
+    ...(loginJudgeCalls === 0
+      ? {}
+      : {
+          judgeMinutes,
+          judgeMinutesBasis: `A rough figure: ${loginJudgeCalls} judge calls through the ${judgeRoute} judge at about ${LOGIN_JUDGE_CALLS_PER_MINUTE} calls a minute, the rate a login judge kept in a measured run. The store holds no duration for a judge call, so this rate is not measured on this project.`,
+        }),
+    // Every planned family, in plan order, with the models it replays; none when it
+    // replays nothing.
+    familyShortlists: plan.familyPlans.map(({ familyId }) => ({
+      family: familyId,
+      candidateIds: [
+        ...new Set(
+          candidates
+            .filter(
+              ({ stepId }) =>
+                plan.steps.find((step) => step.stepId === stepId)?.family ===
+                familyId,
+            )
+            .flatMap(({ candidates: models }) => models.map(({ id }) => id)),
+        ),
+      ],
+    })),
   };
 }
 
@@ -1376,6 +1607,9 @@ export async function claimDetachedReplay(
       ...(context.namedCandidates.length === 0
         ? {}
         : { namedCandidates: [...context.namedCandidates] }),
+      ...(context.excludedModels.length === 0
+        ? {}
+        : { excludedModels: [...context.excludedModels] }),
       ...(context.requestHeaders === undefined
         ? {}
         : { headers: requestHeaderIdentity(context.requestHeaders) }),
@@ -1701,6 +1935,10 @@ export async function runApply(
     verdicts: prepared.verdicts,
     dryRun: options.dryRun,
     ...(codeContext === undefined ? {} : { codeContext }),
+    ...(options.keepOpenDrafts === undefined
+      ? {}
+      : { keepOpenDrafts: options.keepOpenDrafts }),
+    ...(options.warning === undefined ? {} : { warning: options.warning }),
   });
 }
 
@@ -1709,6 +1947,7 @@ export async function runWatch(
 ): Promise<WatchResult> {
   const context = createHeadlessContext(options);
   const prepared = await prepareApply(context);
+  const latestRun = await latestCompletedInitRun(context);
   return watchOnce({
     store: context.store,
     repoDir: context.repo,
@@ -1718,8 +1957,31 @@ export async function runWatch(
     prNumber: options.prNumber,
     conventions: prepared.conventions,
     verdicts: prepared.verdicts,
+    ...(latestRun === undefined ? {} : { latestRun }),
     warning: options.warning,
   });
+}
+
+// The latest init run that finished through the report, so its verdicts are current.
+async function latestCompletedInitRun(
+  context: PipelineContext,
+): Promise<RunMeta | undefined> {
+  const prefix = runsPrefix(context.projectId);
+  const runs: RunMeta[] = [];
+  for (const key of await context.store.list(prefix)) {
+    if (key.slice(prefix.length).includes("/")) continue;
+    const run = runMetaSchema.parse(await readJson(context.store, key));
+    if (
+      run.type === "init" &&
+      run.phase === "report" &&
+      run.status === "completed"
+    ) {
+      runs.push(run);
+    }
+  }
+  return runs.sort((left, right) =>
+    compareText(right.startedAt, left.startedAt),
+  )[0];
 }
 
 export async function listWatchablePullRequests(options: {
@@ -2174,6 +2436,9 @@ async function prepareApply(context: PipelineContext): Promise<{
       verdict: family.verdict,
       releaseGates: family.gates,
       cascadeStatus: applyCascadeStatus(family.confirmation?.status),
+      ...(family.confirmation?.blocker === undefined
+        ? {}
+        : { cascadeBlocker: family.confirmation.blocker }),
       evidence: {
         revision: scanOutput.revision,
         corpusVersionId: corpus.corpusVersionId,
@@ -2203,6 +2468,9 @@ async function prepareApply(context: PipelineContext): Promise<{
         winnerLatencyP50Ms: null,
       },
       ...(measuredRoute === undefined ? {} : { planRoute: measuredRoute }),
+      ...(family.sameVendorJudge === undefined
+        ? {}
+        : { sameVendorJudge: family.sameVendorJudge }),
       listPrices: applyListPrices(
         pricing.candidateId,
         pricing.candidate,
@@ -2291,6 +2559,7 @@ function createContext(options: PipelineOptions): PipelineContext {
     apiKeyEnv: options.apiKeyEnv ?? API_KEY_ENV_DEFAULT,
     maxCostUsd: options.maxCostUsd,
     maxConcurrency: options.maxConcurrency,
+    judgeConcurrency: options.judgeConcurrency,
     includeFreeModels: options.includeFreeModels ?? false,
     includeNewer: options.includeNewer ?? false,
     releasedSince: options.releasedSince,
@@ -2298,6 +2567,10 @@ function createContext(options: PipelineOptions): PipelineContext {
     namedCandidates: [...new Set(options.namedCandidates ?? [])].sort(
       compareText,
     ),
+    excludedModels: [...new Set(options.excludedModels ?? [])].sort(
+      compareText,
+    ),
+    progressIntervalMs: options.progressIntervalMs,
     now: options.now,
     release: releasePolicy(
       policyFilePath === undefined ? undefined : readPolicyFile(policyFilePath),
@@ -2335,6 +2608,20 @@ function createContext(options: PipelineOptions): PipelineContext {
             judge: options.judgeRoute ?? candidateRoute,
           },
         }),
+    ...(options.noSameVendorJudge === true
+      ? { noSameVendorJudge: true }
+      : candidateRoute !== undefined &&
+          isPlanRouteKind(options.judgeRoute ?? candidateRoute)
+        ? {
+            sameVendorJudge:
+              planRouteVendors[
+                (options.judgeRoute ?? candidateRoute) as PlanRouteKind
+              ],
+          }
+        : {}),
+    ...(options.judgeModel === undefined
+      ? {}
+      : { judgeModel: options.judgeModel }),
     ...(policyFilePath === undefined ? {} : { policyFilePath }),
     ...(options.matchersPath === undefined
       ? {}
@@ -2351,6 +2638,7 @@ function createContext(options: PipelineOptions): PipelineContext {
     ...(options.codeGraphPath === undefined
       ? {}
       : { codeGraphPath: resolve(options.codeGraphPath) }),
+    planOnly: options.plan === true,
     reporter: options.reporter,
     cache: { setupArtifacts: new Map() },
   };
@@ -2454,6 +2742,9 @@ export interface ReleasePolicyResolution {
   readonly effective: EffectiveReleasePolicy;
   readonly gate: ReleaseGatePolicy;
   readonly minimumHoldoutCases: number;
+  // Output tokens a reasoning candidate gets above each case's limit, when the policy
+  // file sets them; replay's default otherwise.
+  readonly reasoningOutputTokens?: number;
 }
 
 export function releasePolicy(
@@ -2476,6 +2767,9 @@ export function releasePolicy(
       availabilityFloor: AVAILABILITY_FLOOR,
     }),
     minimumHoldoutCases: minimumTrialsForFloor(effective.qualityFloor, 1),
+    ...(file?.reasoningOutputTokens === undefined
+      ? {}
+      : { reasoningOutputTokens: file.reasoningOutputTokens }),
   };
 }
 
@@ -2541,7 +2835,10 @@ function loadMatchers(path: string): readonly DeclarativeMatcher[] {
 
 function evaluatorPlan(context: PipelineContext): JsonValue {
   return context.evaluator === undefined
-    ? { evaluatorKind: "judge", gateMetric: "replacement-quality" }
+    ? {
+        evaluatorKind: "judge",
+        gateMetric: "replacement-quality",
+      }
     : {
         evaluatorKind: context.evaluator.provider,
         scorers: [...context.evaluator.scorers],
@@ -2624,6 +2921,9 @@ async function inputDigest(
     if (context.namedCandidates.length > 0) {
       extra.namedCandidates = [...context.namedCandidates];
     }
+    if (context.excludedModels.length > 0) {
+      extra.excludedModels = [...context.excludedModels];
+    }
     extra.stepsPerFamily = MIN_DISTINCT_STEPS;
     extra.minimumHoldoutCases = context.release.minimumHoldoutCases;
   }
@@ -2656,7 +2956,13 @@ async function inputDigest(
     ) {
       return undefined;
     }
-    if (!routesReady(context)) return state.stages.replay?.inputDigest;
+    if (!routesReady(context)) {
+      // Without a provider the stored replay is reused only when it was made after the
+      // shortlist it sits on; a shortlist planned again since then has not been replayed.
+      return replayOutdatedByShortlist(state)
+        ? undefined
+        : state.stages.replay?.inputDigest;
+    }
     if (reproofRequests.length > 0) {
       extra.reproofRequests = jsonValue(
         reproofRequests.map(({ familyId, requestIds }) => ({
@@ -2694,6 +3000,12 @@ async function inputDigest(
       extra.evaluatorIdentity = digest(await evaluatorRunIdentity(context));
     }
     extra.approvedRunSpecDigest = context.approvedRunSpecDigest ?? null;
+    // Written only when set, so every other run's digest stays as it was.
+    if (context.noSameVendorJudge === true) extra.noSameVendorJudge = true;
+    // Only when the policy file sets it, so a store without it keeps its digest.
+    if (context.release.reasoningOutputTokens !== undefined) {
+      extra.reasoningOutputTokens = context.release.reasoningOutputTokens;
+    }
     if (context.existingRunId !== undefined) {
       extra.catalog = digest(
         jsonValue(
@@ -2701,8 +3013,63 @@ async function inputDigest(
         ),
       );
     }
+    if (
+      routes.candidates === "api" &&
+      context.existingRunId === undefined &&
+      context.approvedRunSpecDigest === undefined
+    ) {
+      const settled = digest({
+        stage,
+        upstream: upstream.inputDigest,
+        ...extra,
+      });
+      const listed = await readCandidateList(context);
+      if (listed.known === undefined) {
+        if (
+          settled === state.stages.replay?.inputDigest &&
+          context.cache.modelListWarned !== true
+        ) {
+          context.cache.modelListWarned = true;
+          context.reporter.warning(
+            "model_list_unavailable",
+            `The model list at ${context.baseUrl} could not be read (${listed.unread}), so the stored replay result is kept and a model listed since the last run is not tried.`,
+          );
+        }
+        return settled;
+      }
+      const added = await newlySelectedCandidates(context, state, listed.known);
+      // Replay runs anyway when anything else changed; then nothing is said about new
+      // models, and the selection is stored with the new replay.
+      if (added.length === 0 || settled !== state.stages.replay?.inputDigest) {
+        return settled;
+      }
+      const ids = [...new Set(added.map((pair) => pair.split(" ")[1]!))];
+      // A plan shows replay stale without starting the judge or saying it runs.
+      if (context.planOnly) {
+        return digest({
+          stage,
+          upstream: upstream.inputDigest,
+          ...extra,
+          newCandidates: added,
+        });
+      }
+      if (!(await judgeRouteReady(context, ids))) return settled;
+      context.cache.settledReplayDigest = settled;
+      if (context.cache.newModelsWarned !== true) {
+        context.cache.newModelsWarned = true;
+        context.reporter.warning(
+          "models_listed_since_last_run",
+          `${ids.length} ${ids.length === 1 ? "model" : "models"} listed since the last replay ${ids.length === 1 ? "qualifies" : "qualify"} as ${ids.length === 1 ? "a candidate" : "candidates"}: ${ids.join(", ")}. Replay runs ${ids.length === 1 ? "it" : "them"} and reuses every earlier result; --max-cost-usd caps what it spends, and estimate shows that spend first.`,
+        );
+      }
+      extra.newCandidates = added;
+    }
   }
   if (stage === "aggregate") {
+    // A replay of newly listed models keeps its digest, so aggregate follows the
+    // selection it was planned with; a replay stored without one (0.8.1) adds nothing.
+    const selection = state.stages.replay?.selectedCandidates;
+    if (selection !== undefined) extra.replaySelection = digest(selection);
     extra.gatePolicyVersion = context.release.gate.gatePolicyVersion;
     extra.qualityFloor = context.release.gate.qualityFloor;
     extra.availabilityFloor = context.release.gate.availabilityFloor;
@@ -2739,6 +3106,137 @@ async function inputDigest(
   return digest({ stage, upstream: upstream.inputDigest, ...extra });
 }
 
+// The candidates' model list is read once per run; a failure is kept too, so a provider
+// that cannot be reached is not retried for every stage.
+function readCandidateList(
+  context: PipelineContext,
+): Promise<{ known?: ModelCatalogEntry[]; unread?: string }> {
+  context.cache.modelList ??= replayRoutes(context)
+    .candidates.known()
+    .then(
+      (known) => ({ known }),
+      (error: unknown) => ({
+        unread: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  return context.cache.modelList;
+}
+
+// Replay runs again for a model the provider lists after the last replay only when the
+// same selection replay uses picks it for a step. The pairs ("<stepId> <modelId>") are
+// compared with the selection stored with the last replay, or, for a replay stored
+// before selections were kept, with the candidates its artifact holds.
+async function newlySelectedCandidates(
+  context: PipelineContext,
+  state: SetupState,
+  known: readonly ModelCatalogEntry[],
+): Promise<string[]> {
+  const plan = await loadReplayPlan(context);
+  // The same selection replay makes. Under --no-same-vendor-judge, replay leaves a
+  // login judge's vendor out before each family is cut, and a family recorded on it
+  // out whole, so those are never new; by default that judge grades its own vendor.
+  // The vendor is known without starting the login.
+  const judgeKind = context.routes?.judge;
+  const judgeVendor =
+    context.noSameVendorJudge === true &&
+    context.evaluator === undefined &&
+    judgeKind !== undefined &&
+    isPlanRouteKind(judgeKind)
+      ? planRouteVendors[judgeKind]
+      : undefined;
+  const window = candidateReleaseWindow(context, plan, known);
+  const references = referenceFamiliesByStep(
+    plan,
+    replayCandidates(plan, known, undefined, window).shortlists,
+    known,
+  );
+  const selected = selectionPairs(
+    cutForHoldout(
+      context,
+      plan,
+      replayCandidates(
+        plan,
+        known,
+        undefined,
+        window,
+        judgeVendor === undefined
+          ? undefined
+          : (stepId, candidate) =>
+              candidate.family === judgeVendor &&
+              references.get(stepId) !== judgeVendor,
+      ).shortlists,
+      false,
+    ).map((assignment) =>
+      judgeVendor !== undefined &&
+      references.get(assignment.stepId) === judgeVendor
+        ? { ...assignment, candidates: [] }
+        : assignment,
+    ),
+  );
+  context.cache.replaySelection = selected;
+  const checkpoint = state.stages.replay;
+  if (checkpoint === undefined) return [];
+  let baseline = checkpoint.selectedCandidates;
+  if (baseline === undefined) {
+    try {
+      baseline = selectionPairs(
+        replayOutputSchema.parse(
+          await readJson(context.store, checkpoint.outputKey),
+        ).candidates,
+      );
+    } catch {
+      return [];
+    }
+  }
+  const before = new Set(baseline);
+  return selected.filter((pair) => !before.has(pair));
+}
+
+function selectionPairs(
+  shortlists: readonly {
+    readonly stepId: string;
+    readonly candidates: readonly { readonly id: string }[];
+  }[],
+): string[] {
+  return [
+    ...new Set(
+      shortlists.flatMap(({ stepId, candidates }) =>
+        candidates.map(({ id }) => `${stepId} ${id}`),
+      ),
+    ),
+  ].sort(compareText);
+}
+
+// A judge on a login is brought up only when a newly listed model is to be judged. When
+// it cannot be, the run keeps the stored result and says which models it did not try.
+function judgeRouteReady(
+  context: PipelineContext,
+  ids: readonly string[],
+): Promise<boolean> {
+  context.cache.judgeReady ??= bringUpJudgeRoute(context, ids);
+  return context.cache.judgeReady;
+}
+
+async function bringUpJudgeRoute(
+  context: PipelineContext,
+  ids: readonly string[],
+): Promise<boolean> {
+  if (context.routes?.judge === "api" || context.evaluator !== undefined) {
+    return true;
+  }
+  try {
+    await routeCatalog(() => replayRoutes(context).judge.callable());
+    return true;
+  } catch (error) {
+    if (!(error instanceof ProtocolError)) throw error;
+    context.reporter.warning(
+      "new_candidates_not_tried",
+      `${ids.join(", ")} ${ids.length === 1 ? "is" : "are"} listed and ${ids.length === 1 ? "qualifies" : "qualify"} as ${ids.length === 1 ? "a candidate" : "candidates"}, but the judge on ${context.routes?.judge} cannot run (${error.message}), so ${ids.length === 1 ? "it was" : "they were"} not tried and the stored result is kept. ${error.remedy} Or judge on another route with --judge or --judge-route.`,
+    );
+    return false;
+  }
+}
+
 async function requiredInputDigest(
   stage: PipelineStage,
   context: PipelineContext,
@@ -2750,6 +3248,16 @@ async function requiredInputDigest(
     throw missingTracesPath();
   }
   if (stage === "replay") {
+    if (!routesReady(context) && replayOutdatedByShortlist(state)) {
+      throw new ProtocolError({
+        exitCode: 2,
+        code: "missing_provider_configuration",
+        message:
+          "The shortlist was planned again after the last replay, and replaying it needs provider configuration.",
+        remedy:
+          "Run init with --base-url <url> and, if needed, --api-key-env <environment-variable-name> to replay the new shortlist.",
+      });
+    }
     throw missingProviderConfiguration();
   }
   if (stage === "confirm") {
@@ -2762,6 +3270,16 @@ async function requiredInputDigest(
     });
   }
   throw new Error(`Cannot run ${stage} before its upstream stage is complete`);
+}
+
+// Checkpoint times are ISO strings, so they compare as text.
+function replayOutdatedByShortlist(state: SetupState): boolean {
+  const { shortlist, replay } = state.stages;
+  return (
+    shortlist !== undefined &&
+    replay !== undefined &&
+    replay.completedAt < shortlist.completedAt
+  );
 }
 
 function missingProviderConfiguration(): ProtocolError {
@@ -2898,7 +3416,11 @@ async function routeCatalog(
   }
 }
 
-function routeHandle(context: PipelineContext, kind: RouteKind): RouteHandle {
+function routeHandle(
+  context: PipelineContext,
+  kind: RouteKind,
+  role: "candidates" | "judge" = "candidates",
+): RouteHandle {
   switch (kind) {
     case "api":
       if (context.baseUrl === undefined) throw missingProviderConfiguration();
@@ -2916,7 +3438,11 @@ function routeHandle(context: PipelineContext, kind: RouteKind): RouteHandle {
       return planRoute(kind, {
         priceList: context.catalogReference ?? DEFAULT_PLAN_PRICE_LIST,
         pricingOverrides: context.pricingOverrides,
-        maxConcurrency: context.maxConcurrency,
+        // A judge on a login has its own limit: each call starts a CLI process.
+        maxConcurrency:
+          role === "judge"
+            ? (context.judgeConcurrency ?? PLAN_ROUTE_CONCURRENCY)
+            : context.maxConcurrency,
         warning: (code, message) => context.reporter.warning(code, message),
         withhold: [context.apiKeyEnv, ...apiKeyVariables],
       });
@@ -2950,14 +3476,19 @@ function replayRoutes(context: PipelineContext): {
   readonly judge: RouteHandle;
 } {
   if (!routesReady(context)) throw missingProviderConfiguration();
+  if (context.cache.replayRoutes !== undefined)
+    return context.cache.replayRoutes;
   const candidates = routeHandle(context, context.routes!.candidates);
-  return {
+  context.cache.replayRoutes = {
     candidates,
+    // A judge on a login gets its own handle, so its limit is its own even
+    // when the candidates use the same login.
     judge:
-      context.routes!.judge === context.routes!.candidates
+      context.routes!.judge === "api" && context.routes!.candidates === "api"
         ? candidates
-        : routeHandle(context, context.routes!.judge),
+        : routeHandle(context, context.routes!.judge, "judge"),
   };
+  return context.cache.replayRoutes;
 }
 
 function invalidPolicyFile(message: string): ProtocolError {
@@ -2966,7 +3497,7 @@ function invalidPolicyFile(message: string): ProtocolError {
     code: "invalid_policy_file",
     message,
     remedy:
-      "Use a JSON object with optional qualityFloor (greater than 0.8, less than 1), shortlistTop (positive integer), allowModels and denyModels (arrays of model ids).",
+      "Use a JSON object with optional qualityFloor (greater than 0.8, less than 1), shortlistTop (positive integer), allowModels and denyModels (arrays of model ids), and reasoningOutputTokens (positive integer).",
   });
 }
 
@@ -3973,6 +4504,9 @@ async function executeShortlist(
     denyModels: [...context.release.effective.denyModels],
     ...(await plannedReleaseWindow(context)),
     namedCandidates: [...context.namedCandidates],
+    ...(context.excludedModels.length === 0
+      ? {}
+      : { excludedModels: [...context.excludedModels] }),
     sampleSizes,
     familyPlans,
     steps,
@@ -4240,14 +4774,27 @@ function resolveNamedCandidates(
   return [...new Set(ids)].sort(compareText);
 }
 
-function replayCandidates(
+export function replayCandidates(
   plan: z.infer<typeof replayPlanSchema>,
   catalog: readonly ModelCatalogEntry[],
   callable: readonly ModelCatalogEntry[] | undefined,
   window: ReleaseWindow | undefined,
+  // Candidates a login judge leaves out, before each family is cut.
+  leftOut?: (stepId: string, candidate: ModelCatalogEntry) => boolean,
+  // Per family, the candidates that already have results.
+  withResults: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): {
   readonly shortlists: StepShortlist[];
-  readonly emptiedByWindow: ReadonlySet<string>;
+  // The steps the release window emptied, each with how many of the models
+  // it left out have no release date.
+  readonly emptiedByWindow: ReadonlyMap<string, number>;
+  // The lists before a login judge's vendor was left out, which its warning
+  // names.
+  readonly judgeVendorShortlists?: StepShortlist[];
+  // The steps whose recorded model's newer sibling took the first slot.
+  readonly newerSiblings: ReadonlyMap<string, string>;
+  // Per step, the models kept past the release window for their results.
+  readonly keptOutsideWindow: ReadonlyMap<string, readonly string[]>;
 } {
   const callableById = new Map(
     (callable ?? []).map((model) => [model.id, model] as const),
@@ -4263,40 +4810,112 @@ function replayCandidates(
             (id) =>
               plan.allowModels.length === 0 || plan.allowModels.includes(id),
           );
-  const shortlisted = shortlist(
-    plan.steps.map((step) => ({
-      ...step,
-      corpusSplit: "shortlist" as const,
-      selectionStage: "shortlist",
-    })),
-    models.map((model) =>
-      model.contextLength === 0
-        ? { ...model, contextLength: Number.MAX_SAFE_INTEGER }
-        : model,
-    ),
-    {
-      top: plan.top,
-      includeFreeModels: plan.includeFreeModels,
-      includeNewer: plan.includeNewer,
-      ...(callable === undefined && allow.length === 0 ? {} : { allow }),
-      deny: plan.denyModels,
-      named: resolveNamedCandidates(plan, models),
-      ...(window === undefined
-        ? {}
-        : {
-            releasedWithin: {
-              since: Date.parse(window.since) / 1000,
-              ...(window.until === null
-                ? {}
-                : { before: Date.parse(window.until) / 1000 + 86_400 }),
-            },
-          }),
-    },
-  ).map((assignment) => ({
-    ...assignment,
-    candidates: assignment.candidates.map(({ id }) => catalogById.get(id)!),
+  const steps = plan.steps.map((step) => ({
+    ...step,
+    corpusSplit: "shortlist" as const,
+    selectionStage: "shortlist",
   }));
-  const emptiedByWindow = new Set(
+  const shortlistModels = models.map((model) =>
+    model.contextLength === 0
+      ? { ...model, contextLength: Number.MAX_SAFE_INTEGER }
+      : model,
+  );
+  const unbounded = {
+    top: Number.MAX_SAFE_INTEGER,
+    includeFreeModels: plan.includeFreeModels,
+    includeNewer: plan.includeNewer,
+    ...(callable === undefined && allow.length === 0 ? {} : { allow }),
+    deny: [...plan.denyModels, ...(plan.excludedModels ?? [])],
+    named: resolveNamedCandidates(plan, models),
+  };
+  const options = {
+    ...unbounded,
+    top: plan.top,
+    ...(window === undefined
+      ? {}
+      : {
+          releasedWithin: {
+            since: Date.parse(window.since) / 1000,
+            ...(window.until === null
+              ? {}
+              : { before: Date.parse(window.until) / 1000 + 86_400 }),
+          },
+        }),
+  };
+  // A family's candidates are ranked and cut once, among the models that
+  // qualify at every call site of it, so the cheapest models of one site
+  // cannot take the places of models that serve them all.
+  const qualifying = shortlist(steps, shortlistModels, unbounded);
+  const ranked = new Map<string, StepShortlist>();
+  for (const family of new Set(plan.steps.map((step) => step.family))) {
+    const usable = qualifying.filter(
+      ({ stepId, abstention }) =>
+        abstention === undefined &&
+        plan.steps.some(
+          (step) => step.stepId === stepId && step.family === family,
+        ),
+    );
+    if (usable.length === 0) continue;
+    const common = usable[0]!.candidates
+      .filter(
+        (model) =>
+          usable.every(({ candidates }) =>
+            candidates.some((candidate) => candidate.id === model.id),
+          ) &&
+          (leftOut === undefined ||
+            !usable.some(({ stepId }) => leftOut(stepId, model))),
+      )
+      .map(({ id }) => id);
+    for (const assignment of shortlist(
+      steps.filter((step) =>
+        usable.some(({ stepId }) => stepId === step.stepId),
+      ),
+      shortlistModels,
+      {
+        ...options,
+        allow: common,
+        keepOutsideWindow: [...(withResults.get(family) ?? [])],
+      },
+    )) {
+      ranked.set(assignment.stepId, assignment);
+    }
+  }
+  // The undated count and the newer sibling are only for the messages; the
+  // stored lists keep their shape.
+  const undatedByStepId = new Map<string, number>();
+  const newerSiblings = new Map<string, string>();
+  const keptOutsideWindow = new Map<string, readonly string[]>();
+  const shortlisted = shortlist(steps, shortlistModels, options).map(
+    (assignment) => {
+      const familyRanked = ranked.get(assignment.stepId);
+      const {
+        droppedUndated = 0,
+        newerSibling,
+        keptOutsideWindow: kept,
+        ...counted
+      } = familyRanked === undefined
+        ? assignment
+        : {
+            ...assignment,
+            candidates: familyRanked.candidates,
+            droppedByTop: familyRanked.droppedByTop,
+            droppedByReleaseWindow: familyRanked.droppedByReleaseWindow,
+            droppedUndated: familyRanked.droppedUndated,
+            newerSibling: familyRanked.newerSibling,
+            keptOutsideWindow: familyRanked.keptOutsideWindow,
+          };
+      undatedByStepId.set(assignment.stepId, droppedUndated);
+      if (newerSibling !== undefined) {
+        newerSiblings.set(assignment.stepId, newerSibling);
+      }
+      if (kept !== undefined) keptOutsideWindow.set(assignment.stepId, kept);
+      return {
+        ...counted,
+        candidates: counted.candidates.map(({ id }) => catalogById.get(id)!),
+      };
+    },
+  );
+  const emptiedByWindow = new Map(
     shortlisted
       .filter(
         ({ candidates, droppedByReleaseWindow, abstention }) =>
@@ -4304,7 +4923,7 @@ function replayCandidates(
           candidates.length === 0 &&
           droppedByReleaseWindow > 0,
       )
-      .map(({ stepId }) => stepId),
+      .map(({ stepId }) => [stepId, undatedByStepId.get(stepId)!] as const),
   );
   // A swap has to work at every call site of its family, so a step that no
   // model can serve leaves the whole family without a candidate.
@@ -4347,51 +4966,429 @@ function replayCandidates(
       candidates: assignment.candidates.filter(({ id }) => commonIds.has(id)),
     };
   });
-  return { shortlists, emptiedByWindow };
+  return { shortlists, emptiedByWindow, newerSiblings, keptOutsideWindow };
 }
 
-function dropJudgeVendorCandidates(
+// Per family, the candidates the ledger already holds executions for.
+async function candidatesWithResults(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
+  const familyByQuestion = new Map(
+    plan.steps.map(({ evidenceQuestionId, family }) => [
+      evidenceQuestionId,
+      family,
+    ]),
+  );
+  const results = new Map<string, Set<string>>();
+  for (const { evidenceQuestionId, candidateId } of (
+    await readPipelineLedger(context)
+  ).executions) {
+    const family = familyByQuestion.get(evidenceQuestionId);
+    if (family === undefined) continue;
+    results.set(family, (results.get(family) ?? new Set()).add(candidateId));
+  }
+  return results;
+}
+
+// Which candidates the judge leaves out. By default a judge of the vendor
+// grades its own vendor, so only a comparison with that vendor that no judge
+// can grade (the judge is never one of the two models compared) is left out;
+// under --no-same-vendor-judge a login judge's vendor's candidates are, on a
+// family not recorded on it (such a family is left out whole).
+function judgeVendorLeftOut(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  known: readonly ModelCatalogEntry[],
+  candidates: readonly StepShortlist[],
+  judgeCatalog: readonly ModelCatalogEntry[],
+): ((stepId: string, candidate: ModelCatalogEntry) => boolean) | undefined {
+  const judgeKind = context.routes?.judge;
+  if (judgeKind === undefined) return undefined;
+  const sameVendor = context.sameVendorJudge !== undefined;
+  const vendor =
+    context.sameVendorJudge ??
+    (isPlanRouteKind(judgeKind) ? planRouteVendors[judgeKind] : undefined);
+  if (vendor === undefined) return undefined;
+  const comparison = judgeComparisons(context, plan, candidates, known);
+  const references = referenceFamiliesByStep(plan, candidates, known);
+  return (stepId, candidate) =>
+    sameVendor
+      ? (candidate.family === vendor || references.get(stepId) === vendor) &&
+        !hasJudge(judgeCatalog, comparison(stepId, candidate))
+      : candidate.family === vendor && references.get(stepId) !== vendor;
+}
+
+// The candidates the judge leaves out are left out before each family is cut,
+// so other models take their places. The lists before that are kept for the
+// warning that names them. A newer sibling that took a slot is named.
+export function selectReplayCandidates(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  known: readonly ModelCatalogEntry[],
+  callable: readonly ModelCatalogEntry[] | undefined,
+  window: ReleaseWindow | undefined,
+  judgeCatalog: readonly ModelCatalogEntry[],
+  withResults: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+  // False when your own evaluator grades, with no judge to leave anything out.
+  judged = true,
+): ReturnType<typeof replayCandidates> {
+  const selection = replayCandidates(
+    plan,
+    known,
+    callable,
+    window,
+    undefined,
+    withResults,
+  );
+  const leftOut = judged
+    ? judgeVendorLeftOut(
+        context,
+        plan,
+        known,
+        selection.shortlists,
+        judgeCatalog,
+      )
+    : undefined;
+  const selected =
+    leftOut === undefined
+      ? selection
+      : {
+          ...replayCandidates(
+            plan,
+            known,
+            callable,
+            window,
+            leftOut,
+            withResults,
+          ),
+          judgeVendorShortlists: selection.shortlists,
+        };
+  // A candidate with results stays when the window moves past it: time alone
+  // does not take a validated swap away.
+  const keptWarned = new Set<string>();
+  for (const assignment of selected.shortlists) {
+    const step = plan.steps.find(({ stepId }) => stepId === assignment.stepId)!;
+    const kept = (
+      selected.keptOutsideWindow.get(assignment.stepId) ?? []
+    ).filter((id) =>
+      assignment.candidates.some((candidate) => candidate.id === id),
+    );
+    if (kept.length === 0 || keptWarned.has(step.family)) continue;
+    keptWarned.add(step.family);
+    const names = [...kept].sort(compareText);
+    context.reporter.warning(
+      "shortlist_kept_with_results",
+      `Family ${step.family}: ${names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`} ${names.length === 1 ? "was" : "were"} released before the release window (${window!.until === null ? `on or after ${window!.since}` : `between ${window!.since} and ${window!.until}`}) and ${names.length === 1 ? "is" : "are"} kept, because the family already has results for ${names.length === 1 ? "it" : "them"}; pass --released-since to set the window, or name the models to try with --candidate.`,
+    );
+  }
+  const warned = new Set<string>();
+  for (const assignment of selected.shortlists) {
+    const sibling = selected.newerSiblings.get(assignment.stepId);
+    const step = plan.steps.find(({ stepId }) => stepId === assignment.stepId)!;
+    if (
+      sibling === undefined ||
+      warned.has(step.family) ||
+      !assignment.candidates.some(({ id }) => id === sibling)
+    ) {
+      continue;
+    }
+    warned.add(step.family);
+    context.reporter.warning(
+      "shortlist_newer_sibling",
+      `Family ${step.family}: ${sibling}, newer and cheaper than the recorded model ${assignment.resolvedCurrentModelId ?? step.currentModel} and from its vendor, takes the first candidate slot ahead of cheaper models; name the models to try with --candidate to choose otherwise.`,
+    );
+  }
+  return selected;
+}
+
+export function dropJudgeVendorCandidates(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  known: readonly ModelCatalogEntry[],
+  candidates: StepShortlist[],
+  judgeCatalog: readonly ModelCatalogEntry[],
+  // The lists before the judge vendor's models were left out, which the
+  // warning and the way out are about.
+  shortlisted: StepShortlist[] = candidates,
+): StepShortlist[] {
+  const judgeKind = context.routes?.judge;
+  if (judgeKind === undefined) return candidates;
+  // By default a judge of the vendor grades its own vendor; under
+  // --no-same-vendor-judge a login judge's vendor is left out instead.
+  const sameVendor = context.sameVendorJudge !== undefined;
+  const vendor =
+    context.sameVendorJudge ??
+    (isPlanRouteKind(judgeKind) ? planRouteVendors[judgeKind] : undefined);
+  if (vendor === undefined) return candidates;
+  const named =
+    context.judgeChoice?.named === true ? context.judgeChoice.id : undefined;
+  const judgeName = named ?? judgeKind;
+  const references = referenceFamiliesByStep(plan, candidates, known);
+  const leftOut = judgeVendorLeftOut(
+    context,
+    plan,
+    known,
+    shortlisted,
+    judgeCatalog,
+  )!;
+  // Leaving out --no-same-vendor-judge is named as a way out only where it
+  // would keep a candidate.
+  const wouldJudge = offeredSameVendor(context, plan, shortlisted, known);
+  const offer =
+    wouldJudge !== undefined &&
+    shortlisted.some((assignment) =>
+      assignment.candidates.some((candidate) =>
+        hasJudge(judgeCatalog, wouldJudge(assignment.stepId, candidate)),
+      ),
+    );
+  // Under the strict rule a family recorded on the judge's vendor is left
+  // out by name, and the other families run.
+  const familyOf = (stepId: string) =>
+    plan.steps.find((step) => step.stepId === stepId)!.family;
+  const familiesLeftOut = sameVendor
+    ? []
+    : [
+        ...new Set(
+          candidates.flatMap(({ stepId, candidates: stepCandidates }) =>
+            stepCandidates.length > 0 && references.get(stepId) === vendor
+              ? [familyOf(stepId)]
+              : [],
+          ),
+        ),
+      ].sort(compareText);
+  const familyLeftOut = (stepId: string) =>
+    familiesLeftOut.includes(familyOf(stepId));
+  if (familiesLeftOut.length > 0) {
+    context.reporter.warning(
+      "judge_vendor_family_left_out",
+      `${familiesLeftOut.length === 1 ? "Family" : "Families"} ${familiesLeftOut.join(", ")} ${familiesLeftOut.length === 1 ? "is" : "are"} left out: ${familiesLeftOut.length === 1 ? "it is" : "they are"} recorded on ${vendor}, the vendor of the judge ${judgeName}, and --no-same-vendor-judge keeps that judge from grading its own vendor. The other families run. To include ${familiesLeftOut.length === 1 ? "it" : "them"}, leave out --no-same-vendor-judge.`,
+    );
+  }
+
+  // Named from the lists before the cut, so a candidate the selection left
+  // out ahead of the cut is still named.
+  const dropped = [
+    ...new Set(
+      shortlisted.flatMap((assignment) =>
+        familyLeftOut(assignment.stepId)
+          ? []
+          : assignment.candidates.flatMap((candidate) =>
+              leftOut(assignment.stepId, candidate) ? [candidate.id] : [],
+            ),
+      ),
+    ),
+  ].sort(compareText);
+  if (dropped.length === 0 && familiesLeftOut.length === 0) {
+    return warnSameVendorJudge(context, plan, known, candidates);
+  }
+  const kept = candidates.map((assignment) => ({
+    ...assignment,
+    candidates: familyLeftOut(assignment.stepId)
+      ? []
+      : assignment.candidates.filter(
+          (candidate) => !leftOut(assignment.stepId, candidate),
+        ),
+  }));
+  if (dropped.length > 0)
+    context.reporter.warning(
+      "judge_vendor_candidates_dropped",
+      `Candidates ${dropped.slice(0, 5).join(", ")}${dropped.length > 5 ? ` and ${dropped.length - 5} more` : ""} were left out: the judge is ${judgeName} (${vendor}), and ${sameVendor ? `a judge from the same vendor is never one of the two models compared, and ${named === undefined ? "the login offers no other model" : `the judge is ${named}, chosen with --judge-model`}` : "--no-same-vendor-judge keeps it from grading its own vendor"}. To keep them, ${lowerFirst(neutralJudgeRemedy(judgeKind, [], offer))}`,
+    );
+  if (kept.every((assignment) => assignment.candidates.length === 0)) {
+    throw new ProtocolError({
+      exitCode: 2,
+      code: "no_neutral_judge",
+      message: sameVendor
+        ? `Every shortlisted candidate is from ${vendor}, the vendor of the judge ${judgeName}, or recorded on it, and ${named === undefined ? "the login offers no model besides the candidate and the recorded model" : `the judge chosen with --judge-model, ${named}, is one of the two models compared`}, so no candidate can be judged.`
+        : `No candidate is left to judge: every shortlisted candidate is from ${vendor}, the vendor of the judge ${judgeName}, or its family is recorded on it, and --no-same-vendor-judge keeps that judge from grading its own vendor.`,
+      remedy: neutralJudgeRemedy(
+        judgeKind,
+        [
+          "replay the candidates through an api --route whose catalog lists other vendors",
+        ],
+        offer,
+      ),
+    });
+  }
+  return warnSameVendorJudge(context, plan, known, kept);
+}
+
+// A judge on a login starts a CLI process for each call, so it runs a few at
+// a time unless --judge-concurrency is given. One line says so, and that
+// --max-concurrency does not raise it.
+function warnLoginJudgeConcurrency(context: PipelineContext): void {
+  const judge = context.routes?.judge;
+  if (
+    context.judgeConcurrency !== undefined ||
+    judge === undefined ||
+    !isPlanRouteKind(judge)
+  ) {
+    return;
+  }
+  context.reporter.warning(
+    "login_judge_concurrency",
+    `The ${judge} judge runs at most ${PLAN_ROUTE_CONCURRENCY} calls at a time, as each call starts a ${judge === "codex-login" ? "codex" : "claude"} process; pass --judge-concurrency <n> to raise it.${context.maxConcurrency !== undefined && context.maxConcurrency > PLAN_ROUTE_CONCURRENCY ? ` --max-concurrency ${context.maxConcurrency} sets the limit for the candidates' route only and does not apply to this judge.` : ""}`,
+  );
+}
+
+// Under --no-same-vendor-judge, grades a judge from the same vendor gave in an
+// earlier run stay in the store but no verdict rests on them: their
+// candidates are left out of this run. One line names them.
+async function warnUnusedSameVendorGrades(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  candidates: readonly StepShortlist[],
+): Promise<void> {
+  if (context.noSameVendorJudge !== true) return;
+  const ledger = await readLedger(context.store, context.projectId);
+  const questions = new Set(plan.steps.map((step) => step.evidenceQuestionId));
+  const kept = new Set(
+    candidates.flatMap(({ stepId, candidates: stepCandidates }) =>
+      stepCandidates.map(({ id }) => `${stepId} ${id}`),
+    ),
+  );
+  const executions = new Map(
+    ledger.executions.map((execution) => [execution.executionId, execution]),
+  );
+  const unused = [
+    ...new Set(
+      ledger.assessments.flatMap(({ executionId, artifactRef }) => {
+        const execution = executions.get(executionId);
+        return execution !== undefined &&
+          questions.has(execution.evidenceQuestionId) &&
+          isRecord(artifactRef) &&
+          artifactRef.sameVendorJudge !== undefined &&
+          !kept.has(`${execution.stepId} ${execution.candidateId}`)
+          ? [execution.candidateId]
+          : [];
+      }),
+    ),
+  ].sort(compareText);
+  if (unused.length === 0) return;
+  context.reporter.warning(
+    "same_vendor_grades_unused",
+    `Grades from a judge from the same vendor exist in this store for ${unused.join(", ")}; --no-same-vendor-judge leaves them out, so no verdict rests on them. Leave out --no-same-vendor-judge to use them.`,
+  );
+}
+
+// The held-out lower bound is corrected for every candidate a family tries, so
+// a family keeps only as many as its held-out cases could carry if every one
+// passed, the first in rank order. An approved run replays what was approved.
+export function cutForHoldout(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  candidates: StepShortlist[],
+  // False where the cut is only predicted, so the run warns once.
+  warn = true,
+): StepShortlist[] {
+  if (context.approvedRunSpecDigest !== undefined) return candidates;
+  const floor = context.release.effective.qualityFloor;
+  const keptByStepId = new Map<string, ReadonlySet<string>>();
+  for (const { familyId, holdoutCases } of plan.familyPlans) {
+    const stepIds = new Set(
+      plan.steps
+        .filter(({ family }) => family === familyId)
+        .map(({ stepId }) => stepId),
+    );
+    const ids = [
+      ...new Set(
+        candidates
+          .filter(({ stepId }) => stepIds.has(stepId))
+          .flatMap((assignment) => assignment.candidates.map(({ id }) => id)),
+      ),
+    ];
+    let most = ids.length;
+    while (most > 1 && minimumTrialsForFloor(floor, most) > holdoutCases) {
+      most -= 1;
+    }
+    if (most === ids.length) continue;
+    const leftOut = ids.slice(most);
+    if (warn)
+      context.reporter.warning(
+        "shortlist_cut_for_holdout",
+        `Family ${familyId}: its ${holdoutCases} held-out cases can clear the ${floor} quality floor for at most ${most} ${most === 1 ? "candidate" : "candidates"}, so ${leftOut.join(", ")} ${leftOut.length === 1 ? "is" : "are"} left out. Add cases, or name at most ${most} ${most === 1 ? "model" : "models"} with --candidate.`,
+      );
+    for (const stepId of stepIds) {
+      keptByStepId.set(stepId, new Set(ids.slice(0, most)));
+    }
+  }
+  return candidates.map((assignment) => {
+    const kept = keptByStepId.get(assignment.stepId);
+    return kept === undefined
+      ? assignment
+      : {
+          ...assignment,
+          candidates: assignment.candidates.filter(({ id }) => kept.has(id)),
+        };
+  });
+}
+
+// Names what a judge from the same vendor will grade, in estimate and at run
+// time.
+function warnSameVendorJudge(
   context: PipelineContext,
   plan: z.infer<typeof replayPlanSchema>,
   known: readonly ModelCatalogEntry[],
   candidates: StepShortlist[],
 ): StepShortlist[] {
-  const judgeKind = context.routes?.judge;
-  if (judgeKind === undefined || judgeKind === "api") return candidates;
-  const vendor = planRouteVendors[judgeKind];
-  const dropped = [
+  const vendor = context.sameVendorJudge;
+  if (vendor === undefined) return candidates;
+  const references = referenceFamiliesByStep(plan, candidates, known);
+  const ids = [
     ...new Set(
-      candidates.flatMap((assignment) =>
-        assignment.candidates.flatMap(({ id, family }) =>
+      candidates.flatMap(({ candidates: stepCandidates }) =>
+        stepCandidates.flatMap(({ id, family }) =>
           family === vendor ? [id] : [],
         ),
       ),
     ),
   ].sort(compareText);
-  if (dropped.length === 0) return candidates;
-  const kept = candidates.map((assignment) => ({
-    ...assignment,
-    candidates: assignment.candidates.filter(({ family }) => family !== vendor),
-  }));
-  const vendors = [
-    vendor,
-    ...referenceFamiliesByStep(plan, candidates, known).values(),
-  ];
+  const families = [
+    ...new Set(
+      candidates.flatMap(({ stepId, candidates: stepCandidates }) =>
+        stepCandidates.length > 0 && references.get(stepId) === vendor
+          ? [plan.steps.find((step) => step.stepId === stepId)!.family]
+          : [],
+      ),
+    ),
+  ].sort(compareText);
+  if (ids.length === 0 && families.length === 0) return candidates;
+  const listed = (names: readonly string[]) =>
+    `${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}`;
+  const graded = [
+    ...(ids.length === 0 ? [] : [`candidates from ${vendor} (${listed(ids)})`]),
+    ...(families.length === 0
+      ? []
+      : [`families recorded on ${vendor} (${listed(families)})`]),
+  ].join(" and ");
   context.reporter.warning(
-    "judge_vendor_candidates_dropped",
-    `Candidates ${dropped.slice(0, 5).join(", ")}${dropped.length > 5 ? ` and ${dropped.length - 5} more` : ""} were left out: the judge runs through ${judgeKind} (${vendor}), and it must come from another vendor than the candidate. To keep them, ${lowerFirst(neutralJudgeRemedy(judgeKind, vendors))}`,
+    "same_vendor_judge",
+    `The judge ${context.judgeChoice?.named === true ? context.judgeChoice.id : `runs through ${context.routes!.judge}`} (${vendor}) and grades ${graded}. These grades come from a judge from the same vendor, never one of the two models compared; they are labelled in the report, and the judge's preference on candidates that cost more is not asked of it. To leave them out instead, pass --no-same-vendor-judge.`,
   );
-  if (kept.every((assignment) => assignment.candidates.length === 0)) {
-    throw new ProtocolError({
-      exitCode: 2,
-      code: "no_neutral_judge",
-      message: `Every shortlisted candidate is from ${vendor}, the vendor of the judge route ${judgeKind}, so no candidate can be judged neutrally.`,
-      remedy: neutralJudgeRemedy(judgeKind, vendors, [
-        "replay the candidates through an api --route whose catalog lists other vendors",
-      ]),
-    });
-  }
-  return kept;
+  return candidates;
+}
+
+// The comparisons the opt-in would name, offered as a way out only on a login
+// judge, without the opt-in and outside an approved run, which refuses it.
+function offeredSameVendor(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  candidates: readonly StepShortlist[],
+  known: readonly ModelCatalogEntry[],
+): JudgeComparison | undefined {
+  const judge = context.routes?.judge;
+  return context.noSameVendorJudge === true &&
+    judge !== undefined &&
+    isPlanRouteKind(judge)
+    ? judgeComparisons(
+        context,
+        plan,
+        candidates,
+        known,
+        planRouteVendors[judge],
+      )
+    : undefined;
 }
 
 async function reportShortlistAbstentions(
@@ -4450,6 +5447,59 @@ async function reportShortlistAbstentions(
   }
 }
 
+// When no family has a call site to replay on, the estimate prices nothing and would read
+// as a clean result. Name what the scan read for each family whose cases tie to no one call
+// site. With any family bound, familyShortlists shows the others with no candidate.
+async function reportUnboundFamilies(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+): Promise<void> {
+  const unbound = plan.familyPlans.filter(
+    ({ abstainReason }) =>
+      abstainReason?.reason === "unmatched_call_site_binding" ||
+      abstainReason?.reason === "ambiguous_call_site_binding",
+  );
+  if (
+    unbound.length === 0 ||
+    plan.familyPlans.some(({ stepIds }) => stepIds.length > 0)
+  ) {
+    return;
+  }
+  const sites = (await loadReconcile(context)).records.filter(
+    ({ callerKeyOf }) => callerKeyOf === undefined,
+  );
+  const named = sites
+    .slice(0, 5)
+    .map(
+      ({ callSite, currentModel }) =>
+        `${callSite.path}:${callSite.line} (model read: ${currentModel ?? "none"})`,
+    );
+  const found =
+    sites.length === 0
+      ? "no call site was found in --repo"
+      : `Call sites found: ${named.join(", ")}${sites.length > named.length ? `, and ${sites.length - named.length} more` : ""}`;
+  const runs = (await loadIngest(context)).runs;
+  for (const { familyId, abstainReason } of unbound) {
+    const traced = [
+      ...new Set(
+        runs.flatMap(({ steps }) =>
+          steps.flatMap(({ family, model }) =>
+            family === familyId ? [model] : [],
+          ),
+        ),
+      ),
+    ].sort(compareText);
+    const remedy =
+      abstainReason!.reason === "ambiguous_call_site_binding"
+        ? "The traced model is read at a call site another family shares, or at more than one call site: give each family its own call site and model id and record new traces; or for an AI SDK call, set telemetry functionId"
+        : "No call site names the traced model or carries the trace key: write the model id as a string in the call, and when families share a traced model, give each family its own call site and model id and record new traces; or for an AI SDK call, set telemetry functionId";
+    context.reporter.warning(
+      "unbound_family",
+      `Family ${familyId}: none of its ${abstainReason!.required} traced cases is tied to one call site (${abstainReason!.reason}), so nothing is replayed for it. ${found}.${traced.length === 0 ? "" : ` The traces ran ${traced.join(", ")}.`} ${remedy} "${familyId}"; see rightmodeler docs reference-cases.`,
+    );
+  }
+}
+
 function assertPricedCandidates(
   baseUrl: string,
   candidates: readonly StepShortlist[],
@@ -4475,7 +5525,7 @@ function reportCandidateSelection(
   plan: z.infer<typeof replayPlanSchema>,
   candidates: readonly StepShortlist[],
   window: ReleaseWindow | undefined,
-  emptiedByWindow: ReadonlySet<string>,
+  emptiedByWindow: ReadonlyMap<string, number>,
 ): void {
   const familyByStepId = new Map(
     plan.steps.map(({ stepId, family }) => [stepId, family] as const),
@@ -4496,21 +5546,27 @@ function reportCandidateSelection(
     const familySteps = steps.filter(
       ({ stepId }) => familyByStepId.get(stepId) === family,
     );
-    const droppedByWindow = Math.max(
-      0,
-      ...familySteps
-        .filter(({ stepId }) => emptiedByWindow.has(stepId))
-        .map((step) => step.droppedByReleaseWindow),
-    );
+    const [emptied] = familySteps
+      .filter(({ stepId }) => emptiedByWindow.has(stepId))
+      .sort(
+        (left, right) =>
+          right.droppedByReleaseWindow - left.droppedByReleaseWindow,
+      );
+    const droppedByWindow = emptied?.droppedByReleaseWindow ?? 0;
     if (
       familySteps.every((step) => step.candidates.length === 0) &&
       droppedByWindow > 0
     ) {
+      // A model with no release date is never inside a window, so an earlier
+      // --released-since cannot bring it back.
+      const undated = emptiedByWindow.get(emptied!.stepId)!;
+      const models = `${droppedByWindow} ${plan.includeNewer ? "" : "cheaper "}${droppedByWindow === 1 ? "model" : "models"}`;
+      const missed = `Family ${family}: no model cheaper than the current model${plan.includeNewer ? ", or released after it," : ""} was released ${windowText}`;
       context.reporter.warning(
         "shortlist_no_recent_candidates",
-        plan.includeNewer
-          ? `Family ${family}: no model cheaper than the current model, or released after it, was released ${windowText} (${droppedByWindow} ${droppedByWindow === 1 ? "model" : "models"} left out); pass an earlier --released-since, or name models with --candidate.`
-          : `Family ${family}: no model cheaper than the current model was released ${windowText} (${droppedByWindow} cheaper ${droppedByWindow === 1 ? "model" : "models"} left out); pass an earlier --released-since, or name models with --candidate.`,
+        undated === droppedByWindow
+          ? `${missed}, and the catalog gives the ${models} it left out no release date; name models with --candidate, or pass --catalog-reference <url> with a model list that publishes release dates.`
+          : `${missed} (${models} left out${undated === 0 ? "" : `, ${undated} of them with no release date`}); pass an earlier --released-since, or name models with --candidate.`,
       );
     }
     const reasons = new Map<string, string>();
@@ -4530,15 +5586,19 @@ function reportCandidateSelection(
     }
   }
   if (steps.some((step) => step.candidates.length > 0)) return;
-  if (steps.some(({ stepId }) => emptiedByWindow.has(stepId))) {
+  const emptied = steps.filter(({ stepId }) => emptiedByWindow.has(stepId));
+  if (emptied.length > 0) {
+    const undated = emptied.every(
+      ({ stepId, droppedByReleaseWindow }) =>
+        emptiedByWindow.get(stepId) === droppedByReleaseWindow,
+    );
     throw new ProtocolError({
       exitCode: 2,
       code: "no_recent_candidates",
-      message: plan.includeNewer
-        ? `No model cheaper than a recorded model, or released after it, was released ${windowText}, so there is nothing to replay.`
-        : `No model cheaper than a recorded model was released ${windowText}, so there is nothing to replay.`,
-      remedy:
-        "Pass an earlier --released-since (a date such as 2026-01-01, or a number of days such as 365d), name the models to try with --candidate <id>, or, if the catalog's release dates are placeholders, pass --catalog-reference <url> with a model list that publishes real ones.",
+      message: `No model cheaper than a recorded model${plan.includeNewer ? ", or released after it," : ""} was released ${windowText}${undated ? ", and the catalog gives every model the window left out no release date" : ""}, so there is nothing to replay.`,
+      remedy: undated
+        ? "Name the models to try with --candidate <id>, or pass --catalog-reference <url> with a model list that publishes release dates."
+        : "Pass an earlier --released-since (a date such as 2026-01-01, or a number of days such as 365d), name the models to try with --candidate <id>, or, if the catalog's release dates are placeholders, pass --catalog-reference <url> with a model list that publishes real ones.",
     });
   }
   if (leftOut.size > 0) {
@@ -4594,10 +5654,12 @@ function reportNewerAndPricierCandidates(
     }
   }
   const priced = withCurrentPricing(plan, known, candidates);
+  // One warning per candidate, naming each family where it costs more.
+  const byCandidate = new Map<string, string[]>();
   for (const [familyId, candidateIds] of [
     ...pricierCandidatesByFamily(plan, priced),
   ].sort(([left], [right]) => compareText(left, right))) {
-    for (const candidateId of [...candidateIds].sort(compareText)) {
+    for (const candidateId of candidateIds) {
       const { candidateUsdPerMillion, recordedUsdPerMillion } = reportOnlyFor(
         familyListPricing(plan, priced, familyId, candidateId),
       )!;
@@ -4611,10 +5673,107 @@ function reportNewerAndPricierCandidates(
             blendedPrice(model) !== null &&
             usdPerMillion(blendedPrice(model)!) === recordedUsdPerMillion,
         )!.model!;
-      context.reporter.warning(
-        "report_only_candidate",
-        `Family ${familyId}: ${candidateId} costs more than the recorded model ${recordedModel.id} (${candidateUsdPerMillion} vs ${recordedUsdPerMillion} USD per million tokens); it is replayed, judged and reported, and rightmodeler will not open a pull request for it.`,
-      );
+      byCandidate.set(candidateId, [
+        ...(byCandidate.get(candidateId) ?? []),
+        `${familyId} (recorded ${recordedModel.id}, ${candidateUsdPerMillion} vs ${recordedUsdPerMillion} USD per million tokens)`,
+      ]);
+    }
+  }
+  for (const [candidateId, families] of [...byCandidate].sort(
+    ([left], [right]) => compareText(left, right),
+  )) {
+    context.reporter.warning(
+      "report_only_candidate",
+      `${candidateId} costs more than the recorded model in ${families.length === 1 ? "family" : "families"} ${families.join(", ")}; it is replayed, judged and reported, and rightmodeler will not open a pull request for it.`,
+    );
+  }
+}
+
+// Scrubbing replaces each email address and phone number in the traces with
+// one placeholder, also in the accepted output a candidate is graded against.
+// A family whose answer is such a value is then graded against the
+// placeholder; the run says so, once per family.
+function reportScrubbedExpectedOutputs(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+): void {
+  const counts = new Map<string, { scrubbed: number; cases: number }>();
+  for (const { family, referenceOutput } of plan.cases) {
+    const count = counts.get(family) ?? { scrubbed: 0, cases: 0 };
+    counts.set(family, count);
+    count.cases += 1;
+    if (/\[REDACTED:(?:email|phone)\]/u.test(JSON.stringify(referenceOutput))) {
+      count.scrubbed += 1;
+    }
+  }
+  for (const [family, { scrubbed, cases }] of [...counts].sort(
+    ([left], [right]) => compareText(left, right),
+  )) {
+    if (scrubbed === 0) continue;
+    context.reporter.warning(
+      "scrub_in_expected_output",
+      `Family ${family}: the accepted output of ${scrubbed} of ${cases} replayed cases holds a scrub placeholder ([REDACTED:email] or [REDACTED:phone]) where the traces had an email address or phone number, so candidates are graded against the placeholder, not the value.`,
+    );
+  }
+}
+
+// A family that is skipped before any replay, because its recorded model is
+// the cheapest priced one or its held-out half is too small, is named with
+// why and what to do.
+function reportFamiliesNotReplayed(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  known: readonly ModelCatalogEntry[],
+  candidates: readonly StepShortlist[],
+): void {
+  for (const { familyId, abstainReason } of [...plan.familyPlans].sort(
+    (left, right) => compareText(left.familyId, right.familyId),
+  )) {
+    if (abstainReason?.reason !== "holdout_below_floor_minimum") continue;
+    context.reporter.warning(
+      "family_holdout_below_minimum",
+      `Family ${familyId}: ${abstainReason.observed} held-out ${abstainReason.observed === 1 ? "case" : "cases"} of the ${abstainReason.required} needed (about ${2 * abstainReason.required} traced cases in all); nothing is replayed for it. Add traced cases for this family.`,
+    );
+  }
+  if (plan.namedCandidates.length > 0) return;
+  for (const family of [
+    ...new Set(plan.steps.map(({ family }) => family)),
+  ].sort(compareText)) {
+    const steps = plan.steps.filter((step) => step.family === family);
+    const assignments = steps.map(({ stepId }) =>
+      candidates.find((assignment) => assignment.stepId === stepId),
+    );
+    if (
+      assignments.some(
+        (assignment) =>
+          assignment === undefined ||
+          assignment.abstention !== undefined ||
+          assignment.candidates.length > 0,
+      )
+    ) {
+      continue;
+    }
+    for (const step of steps) {
+      const resolution = resolveStepModel(known, step);
+      if (resolution.kind !== "exact" && resolution.kind !== "resolved") {
+        continue;
+      }
+      const price = blendedPrice(resolution.model);
+      if (
+        price !== null &&
+        !known.some(
+          (model) =>
+            model.id !== resolution.model.id &&
+            blendedPrice(model) !== null &&
+            blendedPrice(model)! < price,
+        )
+      ) {
+        context.reporter.warning(
+          "shortlist_no_cheaper_candidates",
+          `Family ${family}: no catalog model costs less than the recorded model ${resolution.model.id}, so nothing is replayed for it; pass --include-newer to try newer models at any price, or name models with --candidate <id>.`,
+        );
+        break;
+      }
     }
   }
 }
@@ -4633,20 +5792,24 @@ const judgeLogins = {
 // is not already on it.
 function neutralJudgeRemedy(
   judgeRoute: RouteKind | undefined,
-  vendors: readonly string[],
   others: readonly string[] = [],
+  sameVendor = false,
 ): string {
   const ways = [
     judgeRoute === undefined || judgeRoute === "api"
       ? "List or price a model from a third vendor (a multi-vendor gateway, --catalog-reference or --pricing-file)"
       : "Judge on the API route (--judge-route api with --base-url) through a catalog that lists a model from a third vendor",
+    // A judge the caller names, or one on a login, grades its own vendor too.
+    "name the judge with --judge-model <id>",
     ...(Object.keys(judgeLogins) as PlanRouteKind[])
-      .filter(
-        (kind) =>
-          kind !== judgeRoute && !vendors.includes(planRouteVendors[kind]),
-      )
+      .filter((kind) => kind !== judgeRoute)
       .map((kind) => judgeLogins[kind]),
     ...others,
+    ...(sameVendor
+      ? [
+          "let the judge grade its own vendor (leave out --no-same-vendor-judge)",
+        ]
+      : []),
     "grade with your own evaluator (--evaluator)",
   ];
   return `${ways.slice(0, -1).join(", ")}, or ${ways.at(-1)}.`;
@@ -4659,17 +5822,33 @@ function assertNeutralJudges(
   judgeCatalog: readonly ModelCatalogEntry[],
   candidates: readonly StepShortlist[],
   referenceFamilyByStepId: ReadonlyMap<string, string>,
-): void {
+  comparison: JudgeComparison,
+  wouldJudge?: JudgeComparison,
+): string | undefined {
   const vendorless = new Set<string>();
   const pairs = new Map<
     string,
-    { readonly candidateFamily: string; readonly referenceFamily: string }
+    {
+      readonly options: Parameters<typeof pickJudges>[1];
+      readonly stepId: string;
+      readonly candidate: ModelCatalogEntry;
+    }
   >();
+  const recordedByStepId = new Map<string, string>();
+  // Comparisons alike in every family share one check; their steps are kept
+  // so the message can name each family.
+  const stepIdsByKey = new Map<string, string[]>();
   for (const { stepId, candidates: stepCandidates } of candidates) {
     if (stepCandidates.length === 0) continue;
     const step = plan.steps.find((candidate) => candidate.stepId === stepId)!;
     const resolution = resolveStepModel(known, step);
     const referenceFamily = referenceFamilyByStepId.get(stepId)!;
+    recordedByStepId.set(
+      stepId,
+      resolution.kind === "exact" || resolution.kind === "resolved"
+        ? resolution.model.id
+        : (step.currentModel ?? referenceFamily),
+    );
     for (const { id, family } of [
       ...(resolution.kind === "exact" || resolution.kind === "resolved"
         ? [resolution.model]
@@ -4678,11 +5857,11 @@ function assertNeutralJudges(
     ]) {
       if (!id.includes("/") && family === id) vendorless.add(id);
     }
-    for (const { family: candidateFamily } of stepCandidates) {
-      pairs.set(JSON.stringify([candidateFamily, referenceFamily]), {
-        candidateFamily,
-        referenceFamily,
-      });
+    for (const candidate of stepCandidates) {
+      const options = comparison(stepId, candidate);
+      const key = JSON.stringify(options);
+      pairs.set(key, pairs.get(key) ?? { options, stepId, candidate });
+      stepIdsByKey.set(key, [...(stepIdsByKey.get(key) ?? []), stepId]);
     }
   }
   if (vendorless.size > 0) {
@@ -4695,22 +5874,65 @@ function assertNeutralJudges(
         "Use a gateway whose model ids carry their vendor (vendor/model), or grade with your own evaluator (--evaluator).",
     });
   }
-  for (const { candidateFamily, referenceFamily } of pairs.values()) {
+  // The login's default, when a rule keeps it from judging some comparison.
+  let passedOver: string | undefined;
+  const failed: {
+    stepId: string;
+    candidate: ModelCatalogEntry;
+    options: Parameters<typeof pickJudges>[1];
+  }[] = [];
+  for (const { options, stepId, candidate } of pairs.values()) {
+    const { judgeModel } = options;
     try {
-      pickJudges(judgeCatalog, { candidateFamily, referenceFamily });
+      const judge = pickJudges(judgeCatalog, options)[0];
+      if (judgeModel !== undefined && judge !== judgeModel.id) {
+        passedOver = judgeModel.id;
+      }
     } catch (error) {
+      if (error instanceof JudgeModelExcludedError) {
+        throw new ProtocolError({
+          exitCode: 2,
+          code: "no_neutral_judge",
+          message: error.message,
+          remedy: judgeModelRemedy,
+        });
+      }
       if (!(error instanceof NoNeutralJudgeError)) throw error;
-      throw new ProtocolError({
-        exitCode: 2,
-        code: "no_neutral_judge",
-        message: `No judge is available: the candidates come from ${candidateFamily} and the recorded model from ${referenceFamily}, and the built-in judge must come from another vendor, but the catalog has no priced model from one.`,
-        remedy: neutralJudgeRemedy(judgeRoute, [
-          candidateFamily,
-          referenceFamily,
-        ]),
-      });
+      failed.push({ stepId, candidate, options });
     }
   }
+  if (failed.length > 0) {
+    const [{ stepId, candidate, options }] = failed as [
+      (typeof failed)[number],
+    ];
+    const { candidateFamily, referenceFamily, sameVendor } = options;
+    const familyOf = (id: string) =>
+      plan.steps.find((step) => step.stepId === id)!.family;
+    const family = familyOf(stepId);
+    const others = [
+      ...new Set(
+        failed.flatMap((item) =>
+          stepIdsByKey.get(JSON.stringify(item.options))!.map(familyOf),
+        ),
+      ),
+    ].filter((name) => name !== family);
+    throw new ProtocolError({
+      exitCode: 2,
+      code: "no_neutral_judge",
+      message: `${
+        sameVendor === undefined
+          ? `No judge is available for ${family} (recorded on ${recordedByStepId.get(stepId)}): the candidates come from ${candidateFamily} and the recorded model from ${referenceFamily}, and the built-in judge must come from another vendor, but the catalog has no priced model from one.`
+          : `No judge is available for ${sameVendor.candidateModel} against the recorded model ${sameVendor.referenceModel} in ${family}: a judge from the same vendor is never one of the two models compared, and the login offers no other priced model.`
+      }${others.length === 0 ? "" : ` The same holds for ${others.join(", ")}.`}`,
+      remedy: neutralJudgeRemedy(
+        judgeRoute,
+        [],
+        wouldJudge !== undefined &&
+          hasJudge(judgeCatalog, wouldJudge(stepId, candidate)),
+      ),
+    });
+  }
+  return passedOver;
 }
 
 async function approvedReplayCandidates(
@@ -4790,6 +6012,7 @@ async function executeReplay(
     context.existingRunId === undefined
       ? await routeCatalog(() => routes.judge.callable())
       : known;
+  await chooseJudgeModel(context, routes.judge, judgeCatalog);
   const replaySteps = (split: "shortlist" | "holdout"): ReplayStep[] =>
     plan.steps.map((step) => ({
       ...step,
@@ -4801,40 +6024,6 @@ async function executeReplay(
       ? undefined
       : await routeCatalog(() => routes.candidates.callable());
   const window = candidateReleaseWindow(context, plan, known);
-  const selection =
-    context.approvedRunSpecDigest === undefined
-      ? replayCandidates(plan, known, callable, window)
-      : {
-          shortlists: await approvedReplayCandidates(
-            context,
-            plan,
-            callable ?? known,
-            context.approvedRunSpecDigest,
-          ),
-          emptiedByWindow: new Set<string>(),
-        };
-  const candidates = dropJudgeVendorCandidates(
-    context,
-    plan,
-    known,
-    selection.shortlists,
-  );
-  await reportShortlistAbstentions(context, plan, candidates);
-  assertPricedCandidates(routes.candidates.label, candidates);
-  reportCandidateSelection(
-    context,
-    plan,
-    candidates,
-    window,
-    selection.emptiedByWindow,
-  );
-  reportNewerAndPricierCandidates(context, plan, known, candidates);
-  const referenceFamilyByStepId = referenceFamiliesByStep(
-    plan,
-    candidates,
-    known,
-  );
-  const storedCandidates = withCurrentPricing(plan, known, candidates);
   let externalEvaluator: EvaluatorProvider | undefined;
   let evaluatorIdentity: string | undefined;
   if (context.evaluator !== undefined) {
@@ -4845,14 +6034,75 @@ async function executeReplay(
       (code, message) => context.reporter.warning(code, message),
     );
   }
+  const selection =
+    context.approvedRunSpecDigest === undefined
+      ? selectReplayCandidates(
+          context,
+          plan,
+          known,
+          callable,
+          window,
+          judgeCatalog,
+          await candidatesWithResults(context, plan),
+          externalEvaluator === undefined,
+        )
+      : {
+          shortlists: await approvedReplayCandidates(
+            context,
+            plan,
+            callable ?? known,
+            context.approvedRunSpecDigest,
+          ),
+          emptiedByWindow: new Map<string, number>(),
+          judgeVendorShortlists: undefined,
+        };
+  // Your own evaluator grades with no judge, so no judge-vendor rule applies.
+  // When it cannot be reached the judge grades, and the rule holds.
+  const cut = cutForHoldout(context, plan, selection.shortlists);
+  const candidates =
+    externalEvaluator === undefined
+      ? dropJudgeVendorCandidates(
+          context,
+          plan,
+          known,
+          cut,
+          judgeCatalog,
+          selection.judgeVendorShortlists,
+        )
+      : cut;
+  await warnUnusedSameVendorGrades(context, plan, candidates);
+  await reportShortlistAbstentions(context, plan, candidates);
+  assertPricedCandidates(routes.candidates.label, candidates);
+  reportCandidateSelection(
+    context,
+    plan,
+    candidates,
+    window,
+    selection.emptiedByWindow,
+  );
+  reportNewerAndPricierCandidates(context, plan, known, candidates);
+  reportFamiliesNotReplayed(context, plan, known, candidates);
+  reportScrubbedExpectedOutputs(context, plan);
+  const referenceFamilyByStepId = referenceFamiliesByStep(
+    plan,
+    candidates,
+    known,
+  );
+  const comparison = judgeComparisons(context, plan, candidates, known);
+  const storedCandidates = withCurrentPricing(plan, known, candidates);
   if (externalEvaluator === undefined) {
-    assertNeutralJudges(
-      context.routes?.judge,
-      plan,
-      known,
-      judgeCatalog,
-      candidates,
-      referenceFamilyByStepId,
+    warnDefaultPassedOver(
+      context,
+      assertNeutralJudges(
+        context.routes?.judge,
+        plan,
+        known,
+        judgeCatalog,
+        candidates,
+        referenceFamilyByStepId,
+        comparison,
+        offeredSameVendor(context, plan, candidates, known),
+      ),
     );
   }
   const assessmentAbsences = new Map<string, string>();
@@ -4872,12 +6122,42 @@ async function executeReplay(
     projectId: context.projectId,
     runId,
     authorizedTotalUsd: context.maxCostUsd,
+    // A run that resumes an interrupted replay of the same inputs counts its spend; the
+    // cap is left out, so raising it still resumes.
+    scope: digest({
+      shortlist:
+        (await readSetupState(context.store, context.projectId)).stages
+          .shortlist?.inputDigest ?? null,
+      evaluator: evaluatorPlan(context),
+      candidates: selectionPairs(candidates),
+      routes: context.routes ?? null,
+      baseUrl: context.baseUrl ?? null,
+    }),
   });
-  const groupJudge = (candidateFamily: string, referenceFamily: string) => ({
-    rankedModels: pickJudges(judgeCatalog, {
-      candidateFamily,
-      referenceFamily,
-    }).map((judgeModel) => ({
+  // A failed judge call is named when it happens, once for each judge and
+  // cause; how many failed that way is given when the replay ends.
+  const judgeFailures = new Map<string, number>();
+  const judgeWarning = (code: string, message: string): void => {
+    if (code !== "judge_call_failed") {
+      context.reporter.warning(code, message);
+      return;
+    }
+    const seen = judgeFailures.get(message) ?? 0;
+    judgeFailures.set(message, seen + 1);
+    if (seen === 0) {
+      context.reporter.warning(
+        code,
+        `${message}. Later failures like it are counted, and the count is given when the replay ends.`,
+      );
+    }
+  };
+  if (externalEvaluator === undefined) warnLoginJudgeConcurrency(context);
+  const groupJudge = (options: Parameters<typeof pickJudges>[1]) => ({
+    rankedModels: pickJudges(judgeCatalog, options).map((judgeModel) => ({
+      ...sameVendorSides(
+        options,
+        judgeCatalog.find(({ id }) => id === judgeModel)!.family,
+      ),
       judgeModel,
       supportsStructuredOutput:
         isPlanRouteKind(routes.judge.provider.providerId) ||
@@ -4885,55 +6165,83 @@ async function executeReplay(
           .supportsStructuredOutput,
       ...judgeLimits(judgeCatalog, judgeModel),
     })),
-    warning: (code: string, message: string) =>
-      context.reporter.warning(code, message),
+    warning: judgeWarning,
     providerId: routes.judge.provider.providerId,
     chat: judgeChat(routes.judge.provider, judgeCatalog),
   });
   let completed = 0;
   let skipped = 0;
+  // Running counts for the progress events; nothing here is stored.
+  const progress = {
+    cells: { done: 0, total: 0 },
+    judgeCalls: { done: 0, total: 0 },
+    judgeFailures: 0,
+  };
+  const countedChat =
+    (chat: ReturnType<typeof judgeChat>): ReturnType<typeof judgeChat> =>
+    async (request) => {
+      try {
+        return await chat(request);
+      } catch (error) {
+        progress.judgeFailures += 1;
+        throw error;
+      } finally {
+        progress.judgeCalls.done += 1;
+      }
+    };
   const substituted: SubstitutedResponse[] = [];
+  const outputLimitUsedUp: ReplayModeAResult["outputLimitUsedUp"] = [];
   const blockedCellsByFamily = new Map<string, Set<string>>();
   const runCells = async (
     split: "shortlist" | "holdout",
     assignments: typeof candidates,
   ): Promise<void> => {
+    // One judge ranking per group: by candidate and recorded vendor, and by
+    // the two models themselves where a judge from the same vendor grades.
+    const groupOf = (stepId: string, candidate: ModelCatalogEntry) =>
+      externalEvaluator === undefined
+        ? comparison(stepId, candidate)
+        : { candidateFamily: candidate.family };
     const groups = new Map<
       string,
-      { readonly candidateFamily: string; readonly referenceFamily?: string }
+      ReturnType<typeof groupOf> & { readonly referenceFamily?: string }
     >();
     for (const { stepId, candidates } of assignments) {
-      for (const { family: candidateFamily } of candidates) {
-        const group =
-          externalEvaluator === undefined
-            ? {
-                candidateFamily,
-                referenceFamily: referenceFamilyByStepId.get(stepId)!,
-              }
-            : { candidateFamily };
+      for (const candidate of candidates) {
+        const group = groupOf(stepId, candidate);
         groups.set(JSON.stringify(group), group);
       }
+      const cells =
+        candidates.length *
+        plan.cases.filter(
+          (replayCase) =>
+            replayCase.stepId === stepId && replayCase.corpusSplit === split,
+        ).length;
+      progress.cells.total += cells;
+      if (externalEvaluator === undefined)
+        progress.judgeCalls.total += 2 * cells;
     }
-    for (const { candidateFamily, referenceFamily } of groups.values()) {
+    for (const [key, group] of groups) {
       const familyAssignments = assignments.map((assignment) => ({
         ...assignment,
-        candidates:
-          referenceFamily === undefined ||
-          referenceFamilyByStepId.get(assignment.stepId) === referenceFamily
-            ? assignment.candidates.filter(
-                ({ family }) => family === candidateFamily,
-              )
-            : [],
+        candidates: assignment.candidates.filter(
+          (candidate) =>
+            JSON.stringify(groupOf(assignment.stepId, candidate)) === key,
+        ),
       }));
       const stepIds = new Set(
         familyAssignments
           .filter(({ candidates }) => candidates.length > 0)
           .map(({ stepId }) => stepId),
       );
-      const judge =
-        referenceFamily === undefined
+      const grouped =
+        group.referenceFamily === undefined
           ? undefined
-          : groupJudge(candidateFamily, referenceFamily);
+          : groupJudge(group as Parameters<typeof pickJudges>[1]);
+      const judge =
+        grouped === undefined
+          ? undefined
+          : { ...grouped, chat: countedChat(grouped.chat) };
       const result = await replayModeA({
         steps: replaySteps(split),
         cases: plan.cases,
@@ -4944,8 +6252,19 @@ async function executeReplay(
         store: context.store,
         budget,
         concurrency: context.maxConcurrency ?? 4,
+        ...(context.release.reasoningOutputTokens === undefined
+          ? {}
+          : { reasoningOutputTokens: context.release.reasoningOutputTokens }),
+        onCell: () => {
+          progress.cells.done += 1;
+        },
+        // Its two judge calls are done, none of them made.
+        onJudgeNotNeeded: () => {
+          progress.judgeCalls.done += 2;
+        },
       });
       substituted.push(...result.substituted);
+      outputLimitUsedUp.push(...result.outputLimitUsedUp);
       const budgetBlock = result.blocked.find(({ kind }) => kind === "budget");
       if (budgetBlock !== undefined) {
         const requiredCap = requiredCapFromMessage(budgetBlock.message);
@@ -5003,7 +6322,13 @@ async function executeReplay(
   // model, once per (candidate family, reference family) group as gate
   // judging runs. Families with no such candidate make no call.
   const runPreferences = async (): Promise<void> => {
-    const pricierByFamily = pricierCandidatesByFamily(plan, storedCandidates);
+    const pricierByFamily = withoutSameVendorPreference(
+      context,
+      plan,
+      candidates,
+      referenceFamilyByStepId,
+      pricierCandidatesByFamily(plan, storedCandidates),
+    );
     const groups = new Map<
       string,
       { readonly candidateFamily: string; readonly referenceFamily: string }
@@ -5049,13 +6374,35 @@ async function executeReplay(
         steps: replaySteps("holdout"),
         cases: plan.cases,
         pricier,
-        judge: groupJudge(candidateFamily, referenceFamily),
+        judge: groupJudge({ candidateFamily, referenceFamily }),
         store: context.store,
         budget,
       });
     }
   };
 
+  // A count read after the stage ends is dropped, so no event follows stage_completed.
+  let progressStopped = false;
+  const progressTimer = setInterval(() => {
+    void budget.state().then(
+      ({ spentUsd }) =>
+        progressStopped ||
+        context.reporter.progress({
+          event: "progress",
+          stage: "replay",
+          cells: { ...progress.cells },
+          // A retried call counts again, so done is held at the total.
+          judgeCalls: {
+            done: Math.min(progress.judgeCalls.done, progress.judgeCalls.total),
+            total: progress.judgeCalls.total,
+          },
+          spentUsd,
+          judgeFailures: progress.judgeFailures,
+        }),
+      () => undefined,
+    );
+  }, context.progressIntervalMs ?? 30_000);
+  progressTimer.unref();
   try {
     await runCells("shortlist", candidates);
     const ledger = await readPipelineLedger(context);
@@ -5111,7 +6458,20 @@ async function executeReplay(
       await runPreferences();
     }
   } finally {
+    clearInterval(progressTimer);
+    progressStopped = true;
     warnSubstitutedResponses(context, substituted);
+    for (const [message, count] of judgeFailures) {
+      if (count === 1) continue;
+      context.reporter.warning(
+        "judge_call_failed",
+        message.replace(
+          " failed a call: ",
+          ` failed ${count} calls in this replay: `,
+        ),
+      );
+    }
+    warnOutputLimitUsedUp(context, candidates, outputLimitUsedUp);
   }
   const key = artifactKey(context, "replay", `${inputDigestValue}-${runId}`);
   await putImmutableJson(context.store, key, {
@@ -5191,10 +6551,24 @@ export async function familyOutcomesFromLedger(
     ceilings,
     policy,
   ).map((family): FamilyOutcome => {
-    const readout = (candidateId: string, split: "shortlist" | "holdout") =>
-      replay.evaluation.evaluatorKind === "judge"
-        ? preferenceReadout(ledger, plan, family.familyId, candidateId, split)
-        : ({ status: "not_measured", reason: "external_evaluator" } as const);
+    const graded = (candidateId: string) =>
+      sameVendorGraded(ledger, plan, family.familyId, candidateId);
+    const readout = (
+      candidateId: string,
+      split: "shortlist" | "holdout",
+    ): PreferenceReadout =>
+      replay.evaluation.evaluatorKind !== "judge"
+        ? { status: "not_measured", reason: "external_evaluator" }
+        : graded(candidateId) !== undefined
+          ? { status: "not_measured", reason: "same_vendor_judge" }
+          : preferenceReadout(
+              ledger,
+              plan,
+              family.familyId,
+              candidateId,
+              split,
+            );
+    const sameVendorJudge = graded(family.verdict.candidateId);
     const costsMore = (candidateId: string) =>
       reportOnlyFor(
         familyListPricing(
@@ -5224,9 +6598,49 @@ export async function familyOutcomesFromLedger(
       ...(winner !== undefined && costsMore(winner)
         ? { preference: readout(winner, "holdout") }
         : {}),
+      ...(sameVendorJudge === undefined ? {} : { sameVendorJudge }),
     };
   });
   return { allVerdicts, families };
+}
+
+// The sides a judge from the same vendor graded for one candidate of a family,
+// read from the marker on its grades; undefined when none carries it.
+function sameVendorGraded(
+  ledger: Ledger,
+  plan: z.infer<typeof replayPlanSchema>,
+  familyId: string,
+  candidateId: string,
+): ("candidate" | "recorded")[] | undefined {
+  const questions = new Set(
+    plan.steps
+      .filter(({ family }) => family === familyId)
+      .map(({ evidenceQuestionId }) => evidenceQuestionId),
+  );
+  const executions = new Set(
+    ledger.executions
+      .filter(
+        (execution) =>
+          execution.candidateId === candidateId &&
+          questions.has(execution.evidenceQuestionId),
+      )
+      .map(({ executionId }) => executionId),
+  );
+  const sides = new Set<unknown>();
+  for (const { executionId, artifactRef } of ledger.assessments) {
+    if (!executions.has(executionId)) continue;
+    const marker =
+      typeof artifactRef === "object" &&
+      artifactRef !== null &&
+      !Array.isArray(artifactRef)
+        ? artifactRef.sameVendorJudge
+        : undefined;
+    if (Array.isArray(marker)) for (const side of marker) sides.add(side);
+  }
+  const named = (["candidate", "recorded"] as const).filter((side) =>
+    sides.has(side),
+  );
+  return named.length === 0 ? undefined : named;
 }
 
 // One row per candidate of the family from its shortlist-half verdict. A
@@ -5528,8 +6942,9 @@ function buildFamilyOutcomes(
   return families;
 }
 
-// Display precedence: abstain, then "recommend (unconfirmed)" (set by the
-// confirm stage), then "recommend (gated)", then "recommend (report only)".
+// Display precedence: abstain, then "recommend (gated)", then "recommend
+// (report only)", then "recommend (unconfirmed)" (set by the confirm stage on
+// a family that would otherwise be recommended).
 export function familyDecision(
   verdict: FamilyVerdict,
   selection: WinnerSelection,
@@ -5940,6 +7355,7 @@ async function executeConfirm(
     const route = routeHandle(context, "api");
     const provider = route.provider;
     const catalog = await routeCatalog(() => route.known());
+    await chooseJudgeModel(context, route, catalog);
     const configuredRecords = configuredStepRecords(config, reconciled.records);
     const orderedRecords = topologicalRecords(configuredRecords);
     const runtimeByCanonical = config.stepMap;
@@ -6032,6 +7448,9 @@ async function executeConfirm(
       const judgeModel = pickJudges(catalog, {
         candidateFamily: selectedCatalogEntry.family,
         referenceFamily,
+        ...(context.judgeChoice === undefined
+          ? {}
+          : { judgeModel: context.judgeChoice }),
       })[0]!;
       const judgeSupportsStructuredOutput = catalog.find(
         ({ id }) => id === judgeModel,
@@ -6189,17 +7608,7 @@ async function executeConfirm(
           confirmation,
         };
       }
-      const blocked = confirmation.status === "blocked";
-      return {
-        ...family,
-        confirmation,
-        effectiveRecommendation: blocked
-          ? false
-          : family.effectiveRecommendation,
-        decisionDisplay: blocked
-          ? ("recommend (unconfirmed)" as const)
-          : family.decisionDisplay,
-      };
+      return withConfirmation(family, confirmation);
     }
     return {
       ...family,
@@ -6219,6 +7628,25 @@ async function executeConfirm(
     confirmedFamilies,
   });
   return key;
+}
+
+// A blocked confirmation holds back a recommendation that would open a pull
+// request. A report-only family opens none, so it stays report only and its
+// blocker shows in the Confirm table alone.
+export function withConfirmation(
+  family: FamilyOutcome,
+  confirmation: NonNullable<FamilyOutcome["confirmation"]>,
+): FamilyOutcome {
+  const blocked =
+    confirmation.status === "blocked" && family.effectiveRecommendation;
+  return {
+    ...family,
+    confirmation,
+    effectiveRecommendation: blocked ? false : family.effectiveRecommendation,
+    decisionDisplay: blocked
+      ? "recommend (unconfirmed)"
+      : family.decisionDisplay,
+  };
 }
 
 export function familyNeedsConfirmation(
@@ -6713,12 +8141,13 @@ export async function materializeAggregationFacts(
     if (selected === undefined) {
       return [];
     }
-    // Invalid output fails without a judge call: it is complete evidence of a
-    // failed case, with no judge model and no order to disagree with.
+    // Invalid output fails, and an identical answer passes, without a judge
+    // call: complete evidence with no judge model and no order to disagree
+    // with.
     const judge =
       assessment === undefined || evaluation.evaluatorKind !== "judge"
         ? undefined
-        : isDeterministic(assessment)
+        : isDeterministic(assessment) || isIdenticalAnswer(assessment)
           ? { orderConsistent: true }
           : judgeMetadata(assessment);
     if (
@@ -6827,6 +8256,12 @@ function effectiveVerdict(
 
 const JUDGE_OUTPUT_TOKEN_CAP = 512;
 
+// A per-token price as USD per million tokens, at twelve significant digits
+// like every other list price.
+function perMillion(price: number): number {
+  return Number((price * 1e6).toPrecision(12));
+}
+
 function judgeLimits(
   catalog: readonly ModelCatalogEntry[],
   judgeModel: string,
@@ -6885,6 +8320,212 @@ function referenceFamiliesByStep(
         catalog.find(({ id }) => id === modelId)?.family ??
           modelFamily(modelId),
       ];
+    }),
+  );
+}
+
+const judgeModelRemedy =
+  "Choose another judge model with --judge-model, or leave it out to let rightmodeler choose the judge.";
+
+function warnDefaultPassedOver(
+  context: PipelineContext,
+  id: string | undefined,
+): void {
+  if (id === undefined) return;
+  context.reporter.warning(
+    "judge_default_model_unused",
+    `${id}, the model you have set up as the default for the ${context.routes!.judge} judge, does not judge every comparison: the judge is never one of the two models compared, so where ${id} is one of them, the judge is the top of the ranking instead. Choose the judge model with --judge-model <id>.`,
+  );
+}
+
+// The judge model for this run: the one named with --judge-model, which must
+// be on the judge route's list, or on a login the model the user has set up as
+// the CLI's default. Otherwise the ranking picks, as on the API route.
+async function chooseJudgeModel(
+  context: PipelineContext,
+  route: RouteHandle,
+  judgeCatalog: readonly ModelCatalogEntry[],
+): Promise<void> {
+  const name = context.judgeModel;
+  if (name !== undefined) {
+    const exact = judgeCatalog.filter(({ id }) => id === name);
+    const matches =
+      exact.length > 0
+        ? exact
+        : judgeCatalog.filter(
+            ({ id }) => id.slice(id.indexOf("/") + 1) === name,
+          );
+    if (matches.length > 1) {
+      throw new ProtocolError({
+        exitCode: 2,
+        code: "invalid_option",
+        message: `--judge-model ${name} names more than one model the judge's route offers: ${matches
+          .map(({ id }) => id)
+          .sort(compareText)
+          .join(", ")}.`,
+        remedy: "Pass the full id (vendor/model) to --judge-model.",
+      });
+    }
+    const entry = matches[0];
+    const leftOut =
+      entry === undefined ? await route.leftOutReason?.(name) : undefined;
+    if (leftOut !== undefined) {
+      throw new ProtocolError({
+        exitCode: 2,
+        code: "invalid_option",
+        message: `--judge-model ${name} is a model the ${context.routes!.judge} route leaves out: ${leftOut}.`,
+        remedy:
+          "Pass a model the route lists to --judge-model, or leave it out to let rightmodeler choose the judge.",
+      });
+    }
+    if (entry === undefined) {
+      throw new ProtocolError({
+        exitCode: 2,
+        code: "invalid_option",
+        message: `--judge-model ${name} is not a model the judge's route offers (${route.label}). It offers: ${judgeCatalog
+          .map(({ id }) => id)
+          .sort(compareText)
+          .join(", ")}.`,
+        remedy:
+          "Pass one of those ids to --judge-model, or leave it out to let rightmodeler choose the judge.",
+      });
+    }
+    context.judgeChoice = { id: entry.id, named: true };
+    if (context.noSameVendorJudge !== true) {
+      context.sameVendorJudge = entry.family;
+    }
+    return;
+  }
+  if (route.defaultModel === undefined || context.existingRunId !== undefined) {
+    return;
+  }
+  const chosen = await route.defaultModel();
+  if (chosen?.id === undefined) {
+    context.reporter.warning(
+      "judge_default_model_unused",
+      chosen === undefined
+        ? `rightmodeler could not tell which model you have set up as the default for the ${context.routes!.judge} judge, so the judge is the top of its ranking. Choose the judge model with --judge-model <id>.`
+        : `${chosen.name}, the model you have set up as the default for the ${context.routes!.judge} judge, is left out: ${chosen.leftOut}. The judge is the top of its ranking instead. Choose the judge model with --judge-model <id>.`,
+    );
+    return;
+  }
+  context.judgeChoice = { id: chosen.id, named: false };
+}
+
+type JudgeComparison = (
+  stepId: string,
+  candidate: Pick<ModelCatalogEntry, "id" | "family">,
+) => Parameters<typeof pickJudges>[1];
+
+// The judge ranking's input for one comparison. Under the opt-in, a comparison
+// that meets the judge's vendor also names its two models, which the judge is
+// never one of.
+function judgeComparisons(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  candidates: readonly StepShortlist[],
+  catalog: readonly ModelCatalogEntry[],
+  vendor = context.sameVendorJudge,
+): JudgeComparison {
+  const families = referenceFamiliesByStep(plan, candidates, catalog);
+  const resolvedByStepId = new Map(
+    candidates.map(({ stepId, resolvedCurrentModelId }) => [
+      stepId,
+      resolvedCurrentModelId,
+    ]),
+  );
+  return (stepId, candidate) => {
+    const referenceFamily = families.get(stepId)!;
+    const referenceModel =
+      resolvedByStepId.get(stepId) ??
+      plan.steps.find((step) => step.stepId === stepId)!.currentModel;
+    return {
+      candidateFamily: candidate.family,
+      referenceFamily,
+      ...(context.judgeChoice === undefined
+        ? {}
+        : { judgeModel: context.judgeChoice }),
+      ...(vendor !== undefined &&
+      referenceModel !== null &&
+      (candidate.family === vendor || referenceFamily === vendor)
+        ? {
+            sameVendor: {
+              candidateModel: candidate.id,
+              referenceModel,
+            },
+          }
+        : {}),
+    };
+  };
+}
+
+// The sides of a comparison the judge shares a vendor with, for the marker on
+// its grades. Only a comparison named under the opt-in can have any.
+function sameVendorSides(
+  options: Parameters<typeof pickJudges>[1],
+  judgeFamily: string,
+): { sameVendorJudge?: ("candidate" | "recorded")[] } {
+  if (options.sameVendor === undefined) return {};
+  const sides = [
+    ...(options.candidateFamily === judgeFamily ? ["candidate" as const] : []),
+    ...(options.referenceFamily === judgeFamily ? ["recorded" as const] : []),
+  ];
+  return sides.length === 0 ? {} : { sameVendorJudge: sides };
+}
+
+// Whether a judge from the same vendor could grade a comparison that names its
+// two models. A comparison without both names, or with a vendor that is not
+// known, has none here: the checks after this one decide it as before.
+function hasJudge(
+  judgeCatalog: readonly ModelCatalogEntry[],
+  options: Parameters<typeof pickJudges>[1],
+): boolean {
+  if (
+    options.sameVendor === undefined ||
+    options.candidateFamily === "unknown" ||
+    options.referenceFamily === "unknown"
+  ) {
+    return false;
+  }
+  try {
+    pickJudges(judgeCatalog, options);
+    return true;
+  } catch (error) {
+    if (error instanceof NoNeutralJudgeError) return false;
+    throw error;
+  }
+}
+
+// The judge's preference is never asked of a judge from the candidate's or
+// the recorded model's vendor.
+function withoutSameVendorPreference(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+  candidates: readonly StepShortlist[],
+  referenceFamilyByStepId: ReadonlyMap<string, string>,
+  pricier: Map<string, Set<string>>,
+): Map<string, Set<string>> {
+  const vendor = context.sameVendorJudge;
+  if (vendor === undefined) return pricier;
+  const familyOf = new Map(
+    candidates.flatMap(({ candidates: stepCandidates }) =>
+      stepCandidates.map(({ id, family }) => [id, family] as const),
+    ),
+  );
+  return new Map(
+    [...pricier].map(([familyId, ids]) => {
+      const recordedOnVendor = plan.steps.some(
+        ({ stepId, family }) =>
+          family === familyId && referenceFamilyByStepId.get(stepId) === vendor,
+      );
+      return [
+        familyId,
+        new Set(
+          recordedOnVendor
+            ? []
+            : [...ids].filter((id) => familyOf.get(id) !== vendor),
+        ),
+      ] as const;
     }),
   );
 }
@@ -7344,6 +8985,15 @@ function chatMessages(
   });
 }
 
+// An answer identical to the accepted one, counted equivalent with no judge
+// call.
+function isIdenticalAnswer(assessment: Assessment): boolean {
+  return (
+    isRecord(assessment.artifactRef) &&
+    assessment.artifactRef.identicalAnswer === true
+  );
+}
+
 function isDeterministic(assessment: Assessment): boolean {
   const artifact = assessment.artifactRef;
   return (
@@ -7379,6 +9029,31 @@ function judgeMetadata(assessment: Assessment):
 
 function requiredCapFromMessage(message: string): string | undefined {
   return /raise it to at least \$([0-9.]+)/.exec(message)?.[1];
+}
+
+// Answers that ended at the output limit with nothing in them are recorded as no
+// answer; the warning names the policy key that gives reasoning more room.
+function warnOutputLimitUsedUp(
+  context: PipelineContext,
+  candidates: readonly StepShortlist[],
+  usedUp: readonly { readonly candidateId: string }[],
+): void {
+  if (usedUp.length === 0) return;
+  const counts = new Map<string, number>();
+  for (const { candidateId } of usedUp) {
+    counts.set(candidateId, (counts.get(candidateId) ?? 0) + 1);
+  }
+  const marked = new Set(
+    candidates.flatMap(({ candidates: entries }) =>
+      entries.filter(({ reasons }) => reasons === true).map(({ id }) => id),
+    ),
+  );
+  const ids = [...counts.keys()].sort(compareText);
+  const unmarked = ids.filter((id) => !marked.has(id));
+  context.reporter.warning(
+    "output_limit_used_by_reasoning",
+    `${usedUp.length} ${usedUp.length === 1 ? "answer is" : "answers are"} no answer: the output limit was used up by reasoning (${ids.map((id) => `${id} ${counts.get(id)}`).join(", ")}). A candidate the model list marks as reasoning gets ${context.release.reasoningOutputTokens ?? DEFAULT_REASONING_OUTPUT_TOKENS} output tokens above each case's limit; set reasoningOutputTokens in the --policy file to give it more, then rerun with a fresh store (--store <directory>), because completed replay cells are reused.${unmarked.length === 0 ? "" : ` The model list does not mark ${unmarked.join(", ")} as reasoning, so ${unmarked.length === 1 ? "it gets" : "they get"} no such room.`}`,
+  );
 }
 
 function warnSubstitutedResponses(
@@ -7440,12 +9115,35 @@ function normalizePipelineError(
       remedy: `Rerun with --max-cost-usd ${error.requiredCapUsd}.`,
     });
   }
+  if (error instanceof NoUsableJudgeError) {
+    return new ProtocolError({
+      exitCode: 2,
+      code: "no_usable_judge",
+      message: `${error.message} The replay stopped before more candidate calls.`,
+      remedy:
+        "Rerun the same command (completed replay and judge calls are kept, and a judge is retired for one run only); or name another judge with --judge-model, or judge on another route (--judge-route, --judge).",
+    });
+  }
+  if (error instanceof JudgeModelExcludedError) {
+    return new ProtocolError({
+      exitCode: 2,
+      code: "no_neutral_judge",
+      message: error.message,
+      remedy: judgeModelRemedy,
+    });
+  }
   if (error instanceof NoNeutralJudgeError) {
     return new ProtocolError({
       exitCode: 2,
       code: "no_neutral_judge",
       message: error.message,
-      remedy: neutralJudgeRemedy(context.routes?.judge, []),
+      remedy: neutralJudgeRemedy(
+        context.routes?.judge,
+        [],
+        context.noSameVendorJudge === true &&
+          context.routes !== undefined &&
+          isPlanRouteKind(context.routes.judge),
+      ),
     });
   }
   return error;
@@ -7463,10 +9161,15 @@ interface ReportData {
     disagreements: number;
     assessments: number;
     rate: number;
+    identicalAnswers?: number;
   };
   spend: {
     events: number;
     totalCostUsd: number;
+    // Display only: what of the total was billed in dollars through the API route, and
+    // what was plan usage priced at list price.
+    cashCostUsd: number;
+    planEquivalentUsd: number;
     byActor: Record<string, { events: number; costUsd: number }>;
     routes?: Array<{
       actor: string;
@@ -7495,10 +9198,24 @@ interface ReportData {
     sampleExcerpt: string;
   }>;
   receipts: FamilyReceipt[];
+  // The kernel's diagnosis, or a class the report names itself (a family
+  // whose only blocker is confirmation, a family skipped before any replay)
+  // with an action in words.
   blockedFamilies: Array<{
     familyId: string;
-    diagnosis: Diagnosis;
+    diagnosis: {
+      issueClass:
+        | Diagnosis["issueClass"]
+        | "confirmation"
+        | "not-replayed"
+        | "answers-cut-off";
+      nextAction: string;
+      triggerCaseIds: readonly string[];
+    };
   }>;
+  // Present only when a family was skipped before any replay; it has no gate
+  // rows, so other reports are unchanged.
+  notReplayedFamilies?: string[];
   apply: Array<{
     runSpecDigest: string;
     repo: string;
@@ -7520,6 +9237,9 @@ interface ReportData {
   candidates?: {
     passFraction: number;
     costsMore: CostsMoreRow[];
+    // Present only when a screened candidate gave no answer on some
+    // shortlist cases, which the agreement counts leave out.
+    screeningNoAnswer?: NoAnswerCount[];
   };
   // Present only when some family has tool or JSON cases with held-out
   // answers, so a report without them is unchanged.
@@ -7527,6 +9247,64 @@ interface ReportData {
   // Present only when the plan counted what the candidates' login route left
   // out: tool or JSON cases, and cases with more than one turn.
   leftOutByRoute?: { extras: number; multiTurn: number };
+}
+
+interface NoAnswerCount {
+  familyId: string;
+  candidateId: string;
+  cases: number;
+  noAnswer: number;
+  cutOff: number;
+}
+
+// Executions that gave no answer and whose provider reported the output limit
+// as the reason (finish reason "length").
+function cutOffExecutions(
+  ledger: Pick<Ledger, "executions" | "requestAttempts">,
+): Set<string> {
+  const atLimit = new Set(
+    ledger.requestAttempts
+      .filter(({ finishReason }) => finishReason === "length")
+      .map(({ executionId }) => executionId),
+  );
+  return new Set(
+    ledger.executions
+      .filter(
+        ({ executionId, attribution }) =>
+          attribution === "silent-failure" && atLimit.has(executionId),
+      )
+      .map(({ executionId }) => executionId),
+  );
+}
+
+// Per family and candidate, the cases with no answer and how many of them the
+// output limit cut off; only pairs with at least one.
+function noAnswerCounts(
+  facts: readonly Pick<AggregationFact, "execution" | "familyId">[],
+  cutOff: ReadonlySet<string>,
+): NoAnswerCount[] {
+  const rows = new Map<string, NoAnswerCount>();
+  for (const { execution, familyId } of facts) {
+    const key = JSON.stringify([familyId, execution.candidateId]);
+    const row = rows.get(key) ?? {
+      familyId,
+      candidateId: execution.candidateId,
+      cases: 0,
+      noAnswer: 0,
+      cutOff: 0,
+    };
+    rows.set(key, row);
+    row.cases += 1;
+    if (execution.attribution === "silent-failure") row.noAnswer += 1;
+    if (cutOff.has(execution.executionId)) row.cutOff += 1;
+  }
+  return [...rows.values()]
+    .filter(({ noAnswer }) => noAnswer > 0)
+    .sort(
+      (left, right) =>
+        compareText(left.familyId, right.familyId) ||
+        compareText(left.candidateId, right.candidateId),
+    );
 }
 
 interface ToolStepRow {
@@ -7555,28 +9333,86 @@ interface CostsMoreRow {
   toolCases?: true;
 }
 
+// The next action for a family skipped before any replay, or undefined for a
+// family that was replayed. Its abstain reason and verdict stay as stored.
+export function notReplayedAction(
+  family: Pick<FamilyOutcome, "familyId" | "verdict">,
+  plan: Pick<z.infer<typeof replayPlanSchema>, "steps">,
+  candidates: readonly Pick<
+    z.infer<typeof replayOutputSchema>["candidates"][number],
+    "stepId" | "candidates"
+  >[],
+): string | undefined {
+  const { verdict } = family;
+  const reason = verdict.abstainReason;
+  if (
+    verdict.decision !== "abstain" ||
+    verdict.nExecutions !== 0 ||
+    reason === undefined
+  ) {
+    return undefined;
+  }
+  if (reason.reason === "holdout_below_floor_minimum") {
+    return `Add traced cases: ${reason.observed} held-out ${reason.observed === 1 ? "case" : "cases"} of the ${reason.required} needed (about ${2 * reason.required} traced cases in all).`;
+  }
+  if (reason.reason === "no_capable_candidates") {
+    return "No catalog model serves every call site: see the shortlist warnings, or name a capable model with --candidate <id>.";
+  }
+  const stepIds = new Set(
+    plan.steps
+      .filter((step) => step.family === family.familyId)
+      .map(({ stepId }) => stepId),
+  );
+  const assignments = candidates.filter(({ stepId }) => stepIds.has(stepId));
+  return reason.reason === "selection_missing_shortlist_verdicts" &&
+    assignments.length > 0 &&
+    assignments.every((assignment) => assignment.candidates.length === 0)
+    ? "No candidate was shortlisted: see the shortlist warnings, or name models with --candidate <id>."
+    : undefined;
+}
+
 export function blockedFamilyDiagnosis(
   family: FamilyOutcome,
   aggregationFacts: readonly AggregationFact[],
+  // Executions that gave no answer because the output limit cut them off.
+  cutOff: ReadonlySet<string> = new Set(),
 ): ReportData["blockedFamilies"][number] | undefined {
   if (clearedEveryGate(family) || family.verdict.decision === "reject") {
     return undefined;
+  }
+  // Every gate cleared and only the sandbox confirmation is missing: its
+  // blocker says what to do.
+  if (family.decisionDisplay === "recommend (unconfirmed)") {
+    return {
+      familyId: family.familyId,
+      diagnosis: {
+        issueClass: "confirmation",
+        nextAction:
+          family.confirmation?.blocker ??
+          "Sandbox confirmation did not confirm the swap; see the Confirm table.",
+        triggerCaseIds: [],
+      },
+    };
   }
   const reason = family.verdict.abstainReason?.reason;
   const missingEvidence =
     family.verdict.nExecutions === 0 ||
     family.verdict.coveredEvidenceCases < family.verdict.nExecutions;
+  // The traced cases are there but tie to no one call site: the binding is the fix.
   const familyFailureCode =
     reason === "replay_operational_block" || reason === "provider_catalog_drift"
       ? `replay_${reason}`
-      : reason === "selection_candidate_verdict_missing" ||
-          reason === "selection_missing_shortlist_verdicts"
-        ? "missing_candidate_result"
-        : missingEvidence ||
-            reason?.includes("evidence") ||
-            reason === "incomplete_evaluator_coverage"
-          ? "missing_evidence"
-          : null;
+      : reason === "unmatched_call_site_binding" ||
+          reason === "ambiguous_call_site_binding"
+        ? `ingestion_${reason}`
+        : reason === "selection_candidate_verdict_missing" ||
+            reason === "selection_missing_shortlist_verdicts"
+          ? "missing_candidate_result"
+          : missingEvidence ||
+              reason?.includes("evidence") ||
+              reason === "incomplete_evaluator_coverage"
+            ? "missing_evidence"
+            : null;
   const selectionGate =
     family.verdict.decision === "abstain"
       ? undefined
@@ -7596,14 +9432,14 @@ export function blockedFamilyDiagnosis(
   ) {
     gates.push({ id: selectionGate, status: "fail" });
   }
-  const cases = aggregationFacts
-    .filter(
-      ({ execution, familyId }) =>
-        familyId === family.familyId &&
-        execution.candidateId === family.verdict.candidateId &&
-        execution.corpusSplit === family.verdict.corpusSplit,
-    )
-    .map(({ execution, assessment, assessmentAbsentReason }) => ({
+  const splitFacts = aggregationFacts.filter(
+    ({ execution, familyId }) =>
+      familyId === family.familyId &&
+      execution.candidateId === family.verdict.candidateId &&
+      execution.corpusSplit === family.verdict.corpusSplit,
+  );
+  const cases = splitFacts.map(
+    ({ execution, assessment, assessmentAbsentReason }) => ({
       caseId: execution.caseId,
       pipelineFamily: "structured-check",
       terminalVerdict:
@@ -7616,7 +9452,8 @@ export function blockedFamilyDiagnosis(
         assessmentAbsentReason ??
         (assessment === undefined ? "missing_evidence" : null),
       evidenceRefs: assessment === undefined ? [] : [assessment.assessmentId],
-    }));
+    }),
+  );
   const syntheticCaseId = `family:${family.familyId}`;
   if (familyFailureCode !== null) {
     cases.push({
@@ -7636,10 +9473,42 @@ export function blockedFamilyDiagnosis(
       reason === "replay_operational_block" ||
       reason === "provider_catalog_drift",
   });
+  // The kernel's default class names no cause when no gate failed and no case
+  // carries a failure code; the abstain reason does.
+  const unexplained =
+    diagnosis.issueClass === "insufficient-evidence" &&
+    gates.every(({ status }) => status === "pass") &&
+    cases.every(({ failureCode }) => failureCode === null);
+  // Answers cut off at the output limit are missing evidence that more cases
+  // only repeat: the candidate gives no answer within the limit. Said only
+  // when they are all the missing evidence.
+  const cutOffCases = splitFacts
+    .filter(({ execution }) => cutOff.has(execution.executionId))
+    .map(({ execution }) => execution.caseId);
+  if (
+    diagnosis.issueClass === "insufficient-evidence" &&
+    cutOffCases.length > 0 &&
+    splitFacts.every(
+      ({ execution, assessment }) =>
+        assessment !== undefined || cutOff.has(execution.executionId),
+    )
+  ) {
+    return {
+      familyId: family.familyId,
+      diagnosis: {
+        issueClass: "answers-cut-off",
+        nextAction: `${cutOffCases.length} of ${splitFacts.length} answers of ${family.verdict.candidateId} were cut off at the replay output limit, so more cases will not help; try another candidate with --candidate <id>, or, for a reasoning candidate, set reasoningOutputTokens in the --policy file and rerun with a fresh store.`,
+        triggerCaseIds: [...new Set(cutOffCases)].sort(compareText),
+      },
+    };
+  }
   return {
     familyId: family.familyId,
     diagnosis: {
       ...diagnosis,
+      ...(unexplained && family.verdict.abstainReason !== undefined
+        ? { nextAction: formatAbstention(family.verdict.abstainReason) }
+        : {}),
       triggerCaseIds: diagnosis.triggerCaseIds.filter(
         (caseId) => caseId !== syntheticCaseId,
       ),
@@ -7677,6 +9546,12 @@ export function spendSummary(
       (total, spend) => roundUsd(total + spend.costUsd),
       0,
     ),
+    cashCostUsd: spendEvents
+      .filter(({ provider }) => !isPlanRouteKind(provider))
+      .reduce((total, spend) => roundUsd(total + spend.costUsd), 0),
+    planEquivalentUsd: spendEvents
+      .filter(({ provider }) => isPlanRouteKind(provider))
+      .reduce((total, spend) => roundUsd(total + spend.costUsd), 0),
     byActor,
     ...(spendEvents.some(({ provider }) => isPlanRouteKind(provider))
       ? {
@@ -7837,15 +9712,18 @@ function familyWinnerExecutions(
   plan: z.input<typeof replayPlanSchema>,
   verdict: FamilyVerdict,
 ): Execution[] {
-  const familyStepIds = new Set(
+  // The executions of the evidence the verdict rests on, not of another
+  // evidence question for the same step and candidate.
+  const evidenceQuestionByStep = new Map(
     plan.steps
       .filter(({ family }) => family === verdict.familyId)
-      .map(({ stepId }) => stepId),
+      .map(({ stepId, evidenceQuestionId }) => [stepId, evidenceQuestionId]),
   );
   return ledger.executions
     .filter(
       (execution) =>
-        familyStepIds.has(execution.stepId) &&
+        evidenceQuestionByStep.get(execution.stepId) ===
+          execution.evidenceQuestionId &&
         execution.candidateId === verdict.candidateId &&
         execution.terminalOutcome === "success" &&
         execution.attribution === "ok" &&
@@ -7948,13 +9826,42 @@ async function buildReport(
 ): Promise<ReportData> {
   const decisionOutput = await loadDecisionOutput(context);
   const verdicts = decisionOutput.families.map(({ verdict }) => verdict);
+  const corpus = await loadCorpusSummary(context);
+  const plan = await loadReplayPlan(context);
+  // Judge disagreement counts the grades of the evidence this report shows:
+  // a replay grade of another evidence question (a run with other judge
+  // settings, or a family replayed again under a new id) is left out.
+  // Confirmation grades are counted as before.
+  const evidenceQuestionIds = new Set(
+    plan.steps.map(({ evidenceQuestionId }) => evidenceQuestionId),
+  );
+  const executionsById = new Map(
+    ledger.executions.map((execution) => [execution.executionId, execution]),
+  );
+  const replay = await loadReplayOutput(context);
+  // ... and of the candidates the run replayed: a candidate the run left out
+  // (under --no-same-vendor-judge) keeps its grades in the store, uncounted.
+  const replayedCandidates = new Set(
+    replay.candidates.flatMap(({ stepId, candidates }) =>
+      candidates.map(({ id }) => `${stepId} ${id}`),
+    ),
+  );
+  let identicalAnswers = 0;
   const consistency = ledger.assessments.flatMap((assessment) => {
+    const execution = executionsById.get(assessment.executionId);
+    if (
+      execution !== undefined &&
+      (execution.selectionStage === "shortlist" ||
+        execution.selectionStage === "holdout") &&
+      (!evidenceQuestionIds.has(execution.evidenceQuestionId) ||
+        !replayedCandidates.has(`${execution.stepId} ${execution.candidateId}`))
+    ) {
+      return [];
+    }
+    if (isIdenticalAnswer(assessment)) identicalAnswers += 1;
     const metadata = judgeMetadata(assessment);
     return metadata === undefined ? [] : [metadata.orderConsistent];
   });
-  const corpus = await loadCorpusSummary(context);
-  const plan = await loadReplayPlan(context);
-  const replay = await loadReplayOutput(context);
   const replayedCorpus = await resolveCheckpointedPipelineCorpus(context);
   const aggregationFacts = await materializeAggregationFacts(
     context.release.gate,
@@ -8006,6 +9913,19 @@ async function buildReport(
   );
   const toolSteps = toolStepRows(plan, aggregationFacts);
   const routeLeftOut = leftOutByRoute(plan.familyPlans);
+  const cutOff = cutOffExecutions(ledger);
+  const screeningNoAnswer = noAnswerCounts(
+    aggregationFacts.filter(
+      ({ execution }) => execution.corpusSplit === "shortlist",
+    ),
+    cutOff,
+  );
+  const notReplayed = new Map(
+    decisionOutput.families.flatMap((family) => {
+      const action = notReplayedAction(family, plan, replay.candidates);
+      return action === undefined ? [] : [[family.familyId, action] as const];
+    }),
+  );
   return {
     verdicts,
     families: decisionOutput.families,
@@ -8019,6 +9939,9 @@ async function buildReport(
         consistency.length === 0
           ? 0
           : consistency.filter((value) => !value).length / consistency.length,
+      // Written only when an answer was identical, so other reports keep
+      // their shape.
+      ...(identicalAnswers === 0 ? {} : { identicalAnswers }),
     },
     spend: spendSummary(ledger.spendEvents),
     stratumWeights: { basis: "corpus_only", weights: corpus.strata },
@@ -8029,7 +9952,7 @@ async function buildReport(
       ...Object.entries(plan.sampleSizes).map(([family, value]) => ({
         name: "replay sample size",
         family,
-        value,
+        value: notReplayed.has(family) ? 0 : value,
       })),
       ...replay.candidates.map(({ stepId, droppedByTop }) => ({
         name: "droppedByTop",
@@ -8063,13 +9986,34 @@ async function buildReport(
     candidateErrors: candidateErrorReport(ledger, plan, replay),
     receipts,
     blockedFamilies: decisionOutput.families.flatMap((family) => {
-      const blocked = blockedFamilyDiagnosis(family, aggregationFacts);
+      const action = notReplayed.get(family.familyId);
+      const blocked =
+        action === undefined
+          ? blockedFamilyDiagnosis(family, aggregationFacts, cutOff)
+          : {
+              familyId: family.familyId,
+              diagnosis: {
+                issueClass: "not-replayed" as const,
+                nextAction: action,
+                triggerCaseIds: [],
+              },
+            };
       return blocked === undefined ? [] : [blocked];
     }),
+    ...(notReplayed.size === 0
+      ? {}
+      : { notReplayedFamilies: [...notReplayed.keys()] }),
     apply: lifecycleReport(ledger.lifecycleEvents),
     ...(codeContext === undefined ? {} : { codeContext }),
     ...(callerKeyed.length === 0 ? {} : { callerKeySites: callerKeyed }),
-    ...(candidates === undefined ? {} : { candidates }),
+    ...(candidates === undefined
+      ? {}
+      : {
+          candidates: {
+            ...candidates,
+            ...(screeningNoAnswer.length === 0 ? {} : { screeningNoAnswer }),
+          },
+        }),
     ...(toolSteps.length === 0 ? {} : { toolSteps }),
     ...(routeLeftOut === undefined ? {} : { leftOutByRoute: routeLeftOut }),
   };
@@ -8172,7 +10116,25 @@ function renderReport(report: ReportData): string {
       ? `${formatRate(verdict.naiveInterval.lower)} to ${formatRate(verdict.naiveInterval.upper)}`
       : `${formatRate(verdict.clusterBootstrapLow ?? 0)} lower`;
     lines.push(
-      `| ${verdict.familyId} | ${family.decisionDisplay} | ${evaluatorRates} | ${verdict.availability.availableExecutions}/${verdict.availability.executions} (${formatRate(verdict.availability.rate)}) | ${verdict.excludedExecutions}/${verdict.nExecutions} (${formatRate(verdict.excludedFraction)}) | ${formatRate(verdict.worstCaseBound)} | ${confidence} | ${verdict.abstainReason === undefined ? "" : formatAbstention(verdict.abstainReason)} |`,
+      `| ${verdict.familyId} | ${family.decisionDisplay}${sameVendorLabel(family.sameVendorJudge)} | ${evaluatorRates} | ${verdict.availability.availableExecutions}/${verdict.availability.executions} (${formatRate(verdict.availability.rate)}) | ${verdict.excludedExecutions}/${verdict.nExecutions} (${formatRate(verdict.excludedFraction)}) | ${formatRate(verdict.worstCaseBound)} | ${confidence} | ${verdict.abstainReason === undefined ? "" : formatAbstention(verdict.abstainReason)} |`,
+    );
+  }
+  const sameVendorFamilies = report.families.filter(
+    ({ sameVendorJudge }) => sameVendorJudge !== undefined,
+  );
+  if (sameVendorFamilies.length > 0) {
+    lines.push(
+      "",
+      "## Grades from a judge from the same vendor",
+      "",
+      "These verdicts rest on grades from a judge from the same vendor as the candidate or the recorded model: a judge on a login, or one named with --judge-model, grades its own vendor unless --no-same-vendor-judge is given. That judge is never one of the two models compared, and the judge's preference on candidates that cost more is not asked of it.",
+      "",
+      "| Family | Candidate | Same vendor as |",
+      "| --- | --- | --- |",
+      ...sameVendorFamilies.map(
+        ({ familyId, verdict, sameVendorJudge }) =>
+          `| ${familyId} | ${verdict.candidateId} | ${sameVendorJudge!.map((side) => (side === "candidate" ? "the candidate" : "the recorded model")).join(", ")} |`,
+      ),
     );
   }
   if (report.callerKeySites !== undefined) {
@@ -8219,7 +10181,10 @@ function renderReport(report: ReportData): string {
     "| Family | Gate | Result | Reason |",
     "| --- | --- | --- | --- |",
     ...report.families.flatMap((family) =>
-      family.gates.map(
+      (report.notReplayedFamilies?.includes(family.familyId)
+        ? []
+        : family.gates
+      ).map(
         (gate) =>
           `| ${family.familyId} | ${gate.id} | ${gate.pass ? "pass" : "fail"} | ${gate.reason} |`,
       ),
@@ -8269,7 +10234,7 @@ function renderReport(report: ReportData): string {
     "",
     "## Judge disagreement",
     "",
-    `${report.judgeDisagreement.disagreements}/${report.judgeDisagreement.assessments} (${formatRate(report.judgeDisagreement.rate)})`,
+    `${report.judgeDisagreement.disagreements}/${report.judgeDisagreement.assessments} (${formatRate(report.judgeDisagreement.rate)})${report.judgeDisagreement.identicalAnswers === undefined ? "" : `; ${report.judgeDisagreement.identicalAnswers} ${report.judgeDisagreement.identicalAnswers === 1 ? "answer was" : "answers were"} identical to the accepted one and not sent to the judge`}`,
     "",
     "## Cost and latency receipts",
     "",
@@ -8285,7 +10250,7 @@ function renderReport(report: ReportData): string {
       : candidateSections(report.families, report.candidates)),
     "## Spend",
     "",
-    `Total: $${report.spend.totalCostUsd.toFixed(8)} across ${report.spend.events} events.`,
+    `Total: $${report.spend.totalCostUsd.toFixed(8)} across ${report.spend.events} events.${report.spend.planEquivalentUsd > 0 ? ` Billed in dollars: $${report.spend.cashCostUsd.toFixed(8)}; plan usage priced at list price, not billed: $${report.spend.planEquivalentUsd.toFixed(8)}.` : ""}`,
     "",
     ...(report.spend.routes === undefined
       ? []
@@ -8478,7 +10443,7 @@ export function candidateSections(
           ...screened.flatMap(({ family, rows }) =>
             rows.map(
               (row) =>
-                `| ${family.familyId} | ${row.candidateId} | ${row.usdPerMillion ?? "n/a"} | ${row.passes}/${row.trials} (${formatRate(row.trials === 0 ? 0 : row.passes / row.trials)}) | ${row.passedScreen ? "pass" : "fail"} | ${screeningOutcome(row.outcome, family.decisionDisplay)} | ${row.costsMore && row.preference !== undefined ? formatPreferenceCell(row.preference) : "not asked: does not cost more"} |`,
+                `| ${family.familyId} | ${row.candidateId} | ${row.usdPerMillion ?? "n/a"} | ${row.passes}/${row.trials} (${formatRate(row.trials === 0 ? 0 : row.passes / row.trials)})${noAnswerText(candidates.screeningNoAnswer, family.familyId, row.candidateId)} | ${row.passedScreen ? "pass" : "fail"} | ${screeningOutcome(row.outcome, family.decisionDisplay)} | ${row.costsMore && row.preference !== undefined ? formatPreferenceCell(row.preference) : "not asked: does not cost more"} |`,
             ),
           ),
           "",
@@ -8509,6 +10474,20 @@ export function candidateSections(
   ];
 }
 
+// The agreement counts only answers; the cases with no answer are named
+// beside it, with how many the output limit cut off.
+function noAnswerText(
+  counts: readonly NoAnswerCount[] | undefined,
+  familyId: string,
+  candidateId: string,
+): string {
+  const count = counts?.find(
+    (row) => row.familyId === familyId && row.candidateId === candidateId,
+  );
+  if (count === undefined) return "";
+  return `; no answer on ${count.noAnswer} of ${count.cases} cases${count.cutOff === 0 ? "" : count.cutOff === count.noAnswer ? ", cut off at the output limit" : ` (${count.cutOff} cut off at the output limit)`}`;
+}
+
 function screeningOutcome(
   outcome: NonNullable<FamilyOutcome["screening"]>[number]["outcome"],
   decisionDisplay: FamilyOutcome["decisionDisplay"],
@@ -8533,13 +10512,17 @@ function noneAsked(
     : PREFERENCE_NOT_ON_TOOL_CALLS;
 }
 
-const PREFERENCE_NOT_MEASURED =
-  "not measured: an external evaluator grades this run";
+const PREFERENCE_NOT_MEASURED = {
+  external_evaluator: "not measured: an external evaluator grades this run",
+  same_vendor_judge: "not asked: the judge is from the same vendor",
+} as const;
 
 // Every bucket over all differing cases, and an interval only on the
 // decisive ones; never a bare percentage.
 export function formatPreferenceCell(readout: PreferenceReadout): string {
-  if (readout.status === "not_measured") return PREFERENCE_NOT_MEASURED;
+  if (readout.status === "not_measured") {
+    return PREFERENCE_NOT_MEASURED[readout.reason];
+  }
   if (readout.asked === 0) return noneAsked(readout);
   const decisive = readout.candidate + readout.accepted;
   const interval = readout.interval;
@@ -8561,7 +10544,9 @@ function preferenceCell(readout: PreferenceReadout | undefined): string {
 
 function preferenceJudges(readout: PreferenceReadout | undefined): string {
   if (readout === undefined) return "";
-  if (readout.status === "not_measured") return "external evaluator";
+  if (readout.status === "not_measured") {
+    return readout.reason === "external_evaluator" ? "external evaluator" : "";
+  }
   return readout.judgeModels.length === 0
     ? "none"
     : readout.judgeModels.join(", ");
@@ -8571,7 +10556,9 @@ function preferenceJudges(readout: PreferenceReadout | undefined): string {
 // the fact's artifactRef: the report is often published.
 function preferenceCases(readout: PreferenceReadout | undefined): string {
   if (readout === undefined) return "";
-  if (readout.status === "not_measured") return PREFERENCE_NOT_MEASURED;
+  if (readout.status === "not_measured") {
+    return PREFERENCE_NOT_MEASURED[readout.reason];
+  }
   if (readout.cases.length === 0) return noneAsked(readout);
   return (
     [
@@ -8866,11 +10853,6 @@ export async function readStatus(options: {
       stderr: () => undefined,
     }),
   });
-  const stepCounts: Record<string, number> = {};
-  for (const key of await context.store.list(stepsPrefix(context.projectId))) {
-    const record = stepRecordSchema.parse(await readJson(context.store, key));
-    stepCounts[record.status] = (stepCounts[record.status] ?? 0) + 1;
-  }
   const ledger = await readPipelineLedger(context);
   const factCounts: Record<string, number> = {
     Execution: ledger.executions.length,
@@ -8891,7 +10873,6 @@ export async function readStatus(options: {
   }
   runs.sort((left, right) => compareText(right.startedAt, left.startedAt));
   return {
-    stepsByStatus: stepCounts,
     factCounts,
     droppedFacts: ledger.droppedRows,
     spend: spendSummary(ledger.spendEvents),

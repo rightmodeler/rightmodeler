@@ -18,6 +18,7 @@ import {
 } from "@rightmodeler/core";
 import {
   candidateNextMove,
+  judgeConversation,
   judgeExecution,
   judgePreference,
   PREFERENCE_RUBRIC_VERSION,
@@ -79,6 +80,26 @@ export interface RecordedCase {
   referenceOutput: JsonValue;
 }
 
+// Every ranked judge is retired: the replay stops before more candidate calls.
+export class NoUsableJudgeError extends Error {
+  readonly retired: readonly {
+    readonly judgeModel: string;
+    readonly cause: string;
+  }[];
+
+  constructor(
+    retired: readonly { readonly judgeModel: string; readonly cause: string }[],
+  ) {
+    super(
+      `No judge is usable: ${retired
+        .map(({ judgeModel, cause }) => `${judgeModel} (${cause})`)
+        .join(", ")}.`,
+    );
+    this.name = "NoUsableJudgeError";
+    this.retired = retired;
+  }
+}
+
 export interface ReplayModeAInput {
   steps: readonly ReplayStep[];
   cases: readonly RecordedCase[];
@@ -91,6 +112,9 @@ export interface ReplayModeAInput {
       supportsStructuredOutput: boolean;
       pricing: ModelPricing;
       maxOutputTokens: number;
+      // The sides of the comparison this judge shares a vendor with, allowed
+      // by the user; absent for a judge from another vendor.
+      sameVendorJudge?: readonly ("candidate" | "recorded")[];
     }[];
     warning?: (code: string, message: string) => void;
     providerId?: string;
@@ -101,6 +125,14 @@ export interface ReplayModeAInput {
   store: Store;
   budget: Budget;
   concurrency: number;
+  // Reasoning room above each case's output limit; DEFAULT_REASONING_OUTPUT_TOKENS when
+  // left out.
+  reasoningOutputTokens?: number;
+  // Called once per cell when it is done, made now or already stored.
+  onCell?: () => void;
+  // Called once per cell whose grade needs no judge call: graded before, no
+  // answer, an invalid answer, or one identical to the accepted answer.
+  onJudgeNotNeeded?: () => void;
 }
 
 type SchemaCheck = Parameters<typeof validateNextMove>[0]["validate"];
@@ -121,6 +153,34 @@ export interface ReplayModeAResult {
   skipped: number;
   blocked: BlockedCell[];
   substituted: SubstitutedResponse[];
+  // Answers that ended at the output limit with nothing in them: the limit was used up
+  // by reasoning. Each is recorded as no answer.
+  outputLimitUsedUp: {
+    stepId: string;
+    caseId: string;
+    candidateId: string;
+  }[];
+}
+
+// Output tokens a candidate the list marks as reasoning gets on top of each case's
+// limit, so its reasoning does not use up the room for the answer.
+export const DEFAULT_REASONING_OUTPUT_TOKENS = 2_048;
+
+// The output limit a candidate is sent and reserved for: the case's limit, plus the
+// reasoning room for a reasoning candidate, within the candidate's own output ceiling.
+export function replayOutputLimit(
+  caseLimit: number,
+  candidate: Pick<ModelCatalogEntry, "reasons" | "maxOutputTokens">,
+  reasoningOutputTokens = DEFAULT_REASONING_OUTPUT_TOKENS,
+): number {
+  if (candidate.reasons !== true) return caseLimit;
+  return Math.max(
+    caseLimit,
+    Math.min(
+      caseLimit + reasoningOutputTokens,
+      candidate.maxOutputTokens ?? Number.POSITIVE_INFINITY,
+    ),
+  );
 }
 
 interface ReplayCell {
@@ -198,8 +258,8 @@ async function replayFactState(
       !Array.isArray(spend.reconcilableTo) &&
       spend.reconcilableTo.judgeStatus === "unusable" &&
       typeof spend.reconcilableTo.judgeModel === "string" &&
-      (spend.reconcilableTo.note !== "rate_limited" ||
-        spend.reconcilableTo.runId === runId)
+      // A retirement holds for the run that made it only, whatever caused it.
+      spend.reconcilableTo.runId === runId
     ) {
       unusableJudges.add(
         JSON.stringify([spend.provider, spend.reconcilableTo.judgeModel]),
@@ -232,6 +292,51 @@ async function replayFactState(
     }
   }
   return { completed, unusableJudges, unassessed };
+}
+
+// What a replay of the stored evidence would reuse, keyed by replayCorrelationKey: the
+// cells the driver skips, those of them still to be graded, and those whose preference
+// was already asked. An estimate leaves these calls out.
+export interface StoredReplayWork {
+  readonly executed: ReadonlySet<string>;
+  readonly ungraded: ReadonlySet<string>;
+  readonly preferenceAsked: ReadonlySet<string>;
+}
+
+export async function storedReplayWork(
+  store: Store,
+  projectId: string,
+): Promise<StoredReplayWork> {
+  const state = await replayFactState(store, projectId);
+  const ledger = await readLedger(store, projectId);
+  const asked = askedPreferences(ledger);
+  return {
+    executed: state.completed,
+    ungraded: new Set(state.unassessed.keys()),
+    preferenceAsked: new Set(
+      ledger.executions
+        .filter(({ executionId }) => asked.has(executionId))
+        .map((execution) =>
+          replayCorrelationKey(
+            execution.evidenceQuestionId,
+            execution.caseId,
+            execution.candidateId,
+          ),
+        ),
+    ),
+  };
+}
+
+function askedPreferences(
+  ledger: Awaited<ReturnType<typeof readLedger>>,
+): Set<string> {
+  return new Set(
+    ledger.preferences
+      .filter(
+        ({ rubricVersion }) => rubricVersion === PREFERENCE_RUBRIC_VERSION,
+      )
+      .map(({ executionId }) => executionId),
+  );
 }
 
 export async function terminalReplayCells(
@@ -646,6 +751,31 @@ export function preferenceAskable(
   }
 }
 
+// The judge's task: the recorded task, and for a step whose input ends with
+// tool results, the conversation since the last user message, so the judge
+// can check the answer against what the tools returned. Every other step's
+// task is unchanged.
+export function judgeTask(recordedCase: {
+  readonly task: string;
+  readonly messages: readonly JsonValue[];
+  readonly system?: string;
+  readonly tools?: unknown;
+  readonly responseFormat?: unknown;
+}): string {
+  if (
+    recordedCase.tools === undefined &&
+    recordedCase.responseFormat === undefined
+  ) {
+    return recordedCase.task;
+  }
+  const conversation = judgeConversation(
+    toToolWireMessages(recordedCase.messages, recordedCase.system),
+  );
+  return conversation === undefined
+    ? recordedCase.task
+    : `${recordedCase.task}\n\n${conversation}`;
+}
+
 // A tool case (the step recorded tool definitions) or a JSON case (it recorded
 // a response format). Every other case takes the text path unchanged.
 function hasRequestExtras(recordedCase: RecordedCase): boolean {
@@ -772,11 +902,18 @@ export async function replayModeA(
   );
   const existing = replayState.completed;
   const cells = cellsFor(input);
+  const outputLimit = (cell: ReplayCell) =>
+    replayOutputLimit(
+      cell.recordedCase.maxOutputTokens,
+      cell.candidate,
+      input.reasoningOutputTokens,
+    );
   const result: ReplayModeAResult = {
     completed: 0,
     skipped: 0,
     blocked: [],
     substituted: [],
+    outputLimitUsedUp: [],
   };
   const activeRefunds = new Set<Promise<void>>();
   let nextCell = 0;
@@ -800,6 +937,28 @@ export async function replayModeA(
   );
   let activeJudgeIndex =
     firstUsableJudge === -1 ? judges.length : firstUsableJudge;
+  // Why each ranked judge was retired, for the stop when none is left.
+  const retiredBecause = new Map<string, string>(
+    judges.flatMap(({ judgeModel }) =>
+      unusableJudges.has(JSON.stringify([judgeProviderId, judgeModel]))
+        ? [[judgeModel, "retired earlier in this run"] as const]
+        : [],
+    ),
+  );
+  // With no usable judge left, no more candidate calls are paid for: the
+  // replay stops, and a rerun keeps every completed call.
+  function stopWhenNoJudge(): boolean {
+    if (input.judge === undefined || activeJudgeIndex < judges.length) {
+      return false;
+    }
+    failure ??= new NoUsableJudgeError(
+      judges.map(({ judgeModel }) => ({
+        judgeModel,
+        cause: retiredBecause.get(judgeModel) ?? "retired",
+      })),
+    );
+    return true;
+  }
   let consecutiveJudgeFailures = 0;
   let judgeStreakRateLimited = false;
   let judgeFailurePending: JudgeCell[] = [];
@@ -836,9 +995,21 @@ export async function replayModeA(
           judgeModel: judged.judgeModel,
           judgeProvider: judgeProviderId,
           orderConsistent: judged.orderConsistent,
+          ...sameVendorMarker(judged.judgeModel),
         },
       }),
     );
+  }
+
+  // Written only when the judge shares a vendor with the candidate or the
+  // recorded model, so every other grade keeps its shape.
+  function sameVendorMarker(judgeModel: string) {
+    const sides = judges.find(
+      (judge) => judge.judgeModel === judgeModel,
+    )?.sameVendorJudge;
+    return sides === undefined || sides.length === 0
+      ? {}
+      : { sameVendorJudge: [...sides] };
   }
 
   // Invalid output fails without a judge call, so it writes no judge spend.
@@ -869,6 +1040,26 @@ export async function replayModeA(
     );
   }
 
+  // No judge call, so no judge spend and no order to disagree with.
+  async function completeAsIdentical(job: JudgeCell): Promise<void> {
+    const assessmentId = mintAssessmentId();
+    await writeReplayFact(
+      input.store,
+      input.budget.projectId,
+      assessmentId,
+      assessmentSchema.parse({
+        assessmentId,
+        executionId: job.executionId,
+        evaluatorId: "identical-answer",
+        metricName: "replacement-quality",
+        score: 1,
+        passed: true,
+        rubricVersion: "identical-answer-v1",
+        artifactRef: { identicalAnswer: true, verdict: "equivalent" },
+      }),
+    );
+  }
+
   // The validity check comes first; everything it does not fail goes to the
   // judge. It runs here rather than in the judge queue so that it never
   // depends on a usable judge.
@@ -880,6 +1071,16 @@ export async function replayModeA(
     );
     if (invalid !== undefined) {
       await completeAsInvalid(job, invalid);
+      input.onJudgeNotNeeded?.();
+      return;
+    }
+    // An answer the judge would be shown exactly as the accepted one counts
+    // as equivalent without a judge call; its grade says it was not judged.
+    // Two empty answers are not taken as the same answer: the judge sees them.
+    const shown = judgedAnswers(job.cell.recordedCase, job.candidateOutput);
+    if (shown.candidate.trim() !== "" && shown.reference === shown.candidate) {
+      await completeAsIdentical(job);
+      input.onJudgeNotNeeded?.();
       return;
     }
     judgeQueue.push(job);
@@ -1034,7 +1235,7 @@ export async function replayModeA(
         },
         judgeModel: judge.judgeModel,
         supportsStructuredOutput: judge.supportsStructuredOutput,
-        task: job.cell.recordedCase.task,
+        task: judgeTask(job.cell.recordedCase),
         ...judgedAnswers(job.cell.recordedCase, job.candidateOutput),
       });
       return { status: "success", assessment };
@@ -1053,6 +1254,15 @@ export async function replayModeA(
         return { status: "failure", rateLimited: false };
       }
       await recordJudgeFailure(job, judge.judgeModel, judgeFailureKind, error);
+      input.judge!.warning?.(
+        "judge_call_failed",
+        `Judge ${judge.judgeModel} failed a call: ${(error instanceof Error
+          ? error.message
+          : String(error)
+        )
+          .split("\n")[0]!
+          .slice(0, 200)}`,
+      );
       return {
         status: "failure",
         rateLimited:
@@ -1070,9 +1280,11 @@ export async function replayModeA(
     rateLimited: boolean,
   ): Promise<void> {
     const cause =
-      substitution === undefined
-        ? " after three consecutive terminal failures"
-        : `: it answered as another model (${substitution})`;
+      substitution !== undefined
+        ? `: it answered as another model (${substitution})`
+        : rateLimited
+          ? " after three rate-limited calls"
+          : " after three consecutive terminal failures";
     input.judge!.warning?.(
       "judge_unusable",
       nextJudge === undefined
@@ -1102,9 +1314,14 @@ export async function replayModeA(
                 }
               : {
                   note: "three_consecutive_terminal_failures",
+                  runId: input.budget.runId,
                   consecutiveAssessments,
                 }
-            : { note: "model_substituted", substitution }),
+            : {
+                note: "model_substituted",
+                runId: input.budget.runId,
+                substitution,
+              }),
         },
       }),
     );
@@ -1113,7 +1330,17 @@ export async function replayModeA(
   async function processJudgeCell(job: JudgeCell): Promise<void> {
     const judge = judges[activeJudgeIndex];
     if (judge === undefined) return;
-    const outcome = await attemptJudge(job, judge);
+    let outcome = await attemptJudge(job, judge);
+    // A failure that is not a rate limit is asked once more of the same judge
+    // before it counts toward retiring it.
+    if (
+      outcome.status === "failure" &&
+      !outcome.rateLimited &&
+      judgeSwitchTrigger === null &&
+      judges[activeJudgeIndex] === judge
+    ) {
+      outcome = await attemptJudge(job, judge);
+    }
     if (outcome.status === "success") {
       if (judgeSwitchTrigger === null) {
         judgeFailurePending = [];
@@ -1165,6 +1392,14 @@ export async function replayModeA(
       const judge = judges[activeJudgeIndex]!;
       const nextJudge = judges[activeJudgeIndex + 1];
       const consecutiveAssessments = consecutiveJudgeFailures;
+      retiredBecause.set(
+        judge.judgeModel,
+        substitution !== undefined
+          ? "answered as another model"
+          : rateLimited
+            ? "rate limited"
+            : "three failed calls",
+      );
       judgeSwitchTrigger = null;
       activeJudgeIndex += 1;
       judgeRetirement = new AbortController();
@@ -1182,6 +1417,7 @@ export async function replayModeA(
           rateLimited,
         ),
       );
+      stopWhenNoJudge();
       return;
     }
     while (judgeJobs.size < JUDGE_CONCURRENCY) {
@@ -1265,7 +1501,11 @@ export async function replayModeA(
     if (existing.has(key)) {
       result.skipped += 1;
       const pending = replayState.unassessed.get(key);
+      if (pending === undefined && input.judge !== undefined) {
+        input.onJudgeNotNeeded?.();
+      }
       if (pending !== undefined && input.judge !== undefined) {
+        if (stopWhenNoJudge()) return;
         await settle({
           cell,
           executionId: pending.executionId,
@@ -1282,13 +1522,14 @@ export async function replayModeA(
         `Candidate has no pricing: ${cell.candidate.id}`,
       );
     }
+    if (stopWhenNoJudge()) return;
     let reservation: BudgetReservation;
     try {
       reservation = await reserveWhenFree(
         input.budget,
         {
           contextTokens: cell.recordedCase.contextTokens,
-          maxOutputTokens: cell.recordedCase.maxOutputTokens,
+          maxOutputTokens: outputLimit(cell),
           pricing: cell.candidate.pricing,
         },
         activeRefunds,
@@ -1335,7 +1576,7 @@ export async function replayModeA(
             cell.recordedCase.system,
           ),
           temperature: cell.recordedCase.temperature,
-          maxOutputTokens: cell.recordedCase.maxOutputTokens,
+          maxOutputTokens: outputLimit(cell),
           estimatedInputTokens: cell.recordedCase.contextTokens,
           tools: cell.recordedCase.tools,
           toolChoice: cell.recordedCase.toolChoice,
@@ -1412,9 +1653,23 @@ export async function replayModeA(
         result.completed += 1;
         return;
       }
+      // An answer that ended at the output limit with nothing in it is no answer: the
+      // limit was used up by reasoning. It is not judged or sent to an evaluator.
+      const usedUp =
+        response.finishReason === "length" &&
+        response.content.trim().length === 0 &&
+        response.toolCalls === undefined;
+      if (usedUp) {
+        result.outputLimitUsedUp.push({
+          stepId: cell.step.stepId,
+          caseId: cell.recordedCase.caseId,
+          candidateId: cell.candidate.id,
+        });
+      }
       // A tool or JSON answer cut off at the output limit is no answer: its
       // arguments or object are incomplete, so it is not judged.
       const silentFailure =
+        usedUp ||
         (extras && response.finishReason === "length") ||
         (response.content.trim().length === 0 &&
           response.toolCalls === undefined &&
@@ -1440,7 +1695,11 @@ export async function replayModeA(
         execution,
       );
       result.completed += 1;
-      if (silentFailure || input.judge === undefined) return;
+      if (input.judge === undefined) return;
+      if (silentFailure) {
+        input.onJudgeNotNeeded?.();
+        return;
+      }
       await settle({
         cell,
         executionId,
@@ -1467,6 +1726,7 @@ export async function replayModeA(
       if (cell === undefined) return;
       try {
         await runCell(cell);
+        input.onCell?.();
       } catch (error) {
         failure ??= error;
         return;
@@ -1549,13 +1809,7 @@ export async function replayPreferences(
       recordedCase,
     ]),
   );
-  const asked = new Set(
-    ledger.preferences
-      .filter(
-        ({ rubricVersion }) => rubricVersion === PREFERENCE_RUBRIC_VERSION,
-      )
-      .map(({ executionId }) => executionId),
-  );
+  const asked = askedPreferences(ledger);
   const gateByExecution = new Map(
     ledger.assessments
       .filter(

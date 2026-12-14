@@ -1,14 +1,21 @@
-import { compareText } from "@rightmodeler/core";
+import { compareText, type JsonValue } from "@rightmodeler/core";
+import { judgeMessages } from "@rightmodeler/kernel";
 import {
   estimateInputTokens,
+  isPlanRouteKind,
+  judgeTask,
+  replayCorrelationKey,
+  replayOutputLimit,
   type ModelCatalogEntry,
   type ModelPricing,
   type StepShortlist,
+  type StoredReplayWork,
 } from "@rightmodeler/replay";
 
 export interface ReplayCostStep {
   readonly family: string;
   readonly stepId: string;
+  readonly evidenceQuestionId?: string;
 }
 
 export interface ReplayCostCase {
@@ -16,8 +23,13 @@ export interface ReplayCostCase {
   readonly contextTokens: number;
   readonly maxOutputTokens: number;
   readonly stepId: string;
+  readonly caseId?: string;
   readonly task?: string;
   readonly tools?: readonly unknown[];
+  readonly referenceOutput?: unknown;
+  readonly messages?: readonly JsonValue[];
+  readonly system?: string;
+  readonly responseFormat?: unknown;
 }
 
 export interface ReplayCostEstimate {
@@ -36,8 +48,11 @@ export interface ReplayCostEstimate {
   readonly exclusions: readonly string[];
   readonly shortlist: readonly {
     readonly stepId: string;
-    // Only on a step derived from a call that takes its functionId from the caller.
     readonly family?: string;
+    // The call site as path:line, when the step has one.
+    readonly callSite?: string;
+    readonly currentModel?: string | null;
+    // Only on a step derived from a call that takes its functionId from the caller.
     readonly binding?: "caller_key";
     readonly candidateIds: readonly string[];
     readonly resolvedCurrentModelId?: string;
@@ -49,6 +64,49 @@ export interface ReplayCostEstimate {
 
 export const PREFERENCE_BASIS =
   " Judge preference calls for candidates that cost more than the recorded model are priced at two calls per replayed case, as if every answer differed.";
+
+export const REUSED_BASIS =
+  " Answers, grades and preferences already stored for this evidence are reused by the replay and left out.";
+
+// What of an estimate is billed in dollars (calls through the API route) and what is
+// plan usage priced at list price (calls through a plan login). Display only: the cap
+// counts both, as projectedCostUsd does.
+export function costSplit(
+  estimate: Pick<
+    ReplayCostEstimate,
+    | "projectedCostUsd"
+    | "shortlistCostUsd"
+    | "holdoutCostUsd"
+    | "judgeCostUsd"
+    | "preferenceCostUsd"
+  >,
+  routes: { readonly candidates: string; readonly judge: string },
+): { cashCostUsd: number; planEquivalentUsd: number; billing: string } {
+  const candidateUsd = estimate.shortlistCostUsd + estimate.holdoutCostUsd;
+  const judgeUsd = estimate.judgeCostUsd + (estimate.preferenceCostUsd ?? 0);
+  // Each part summed from the calls on its own route, so a part with no calls is exactly 0.
+  const planEquivalentUsd =
+    (isPlanRouteKind(routes.candidates) ? candidateUsd : 0) +
+    (isPlanRouteKind(routes.judge) ? judgeUsd : 0);
+  const cashCostUsd =
+    (isPlanRouteKind(routes.candidates) ? 0 : candidateUsd) +
+    (isPlanRouteKind(routes.judge) ? 0 : judgeUsd);
+  const total = usd(estimate.projectedCostUsd);
+  return {
+    cashCostUsd,
+    planEquivalentUsd,
+    billing:
+      planEquivalentUsd === 0
+        ? `All ${total} is billed in dollars through the API route.`
+        : cashCostUsd === 0
+          ? `None of the ${total} is billed: it is plan usage priced at list price, charged to your plan's usage allowance.`
+          : `${usd(cashCostUsd)} of the ${total} is billed in dollars through the API route; ${usd(planEquivalentUsd)} is plan usage priced at list price, charged to your plan's usage allowance and not billed.`,
+  };
+}
+
+function usd(value: number): string {
+  return `$${value.toFixed(value === 0 || value >= 0.01 ? 2 : 6)}`;
+}
 
 export interface ReplayCostJudge {
   readonly modelId: string;
@@ -65,6 +123,10 @@ export function estimateReplayCost(input: {
     | undefined;
   // Per family, the candidates that cost more than the recorded model.
   readonly pricier: ReadonlyMap<string, ReadonlySet<string>>;
+  // Calls a replay of the stored evidence reuses, which the estimate leaves out.
+  readonly stored?: StoredReplayWork;
+  // Reasoning room above each case's output limit, as replay sends it.
+  readonly reasoningOutputTokens?: number;
 }): ReplayCostEstimate {
   const stepsById = new Map(input.steps.map((step) => [step.stepId, step]));
   const candidatesByStep = new Map(
@@ -85,22 +147,71 @@ export function estimateReplayCost(input: {
   // more; the worst case treats every answer as differing.
   const asksPreference = (stepId: string, candidateId: string): boolean =>
     input.judge !== undefined && costsMore(stepId, candidateId);
+  // What the driver would still call for one cell, judged by the same stored facts it
+  // skips on.
+  let reused = 0;
+  const pending = (replayCase: ReplayCostCase, candidateId: string) => {
+    const evidenceQuestionId = stepsById.get(
+      replayCase.stepId,
+    )?.evidenceQuestionId;
+    const key =
+      input.stored === undefined ||
+      evidenceQuestionId === undefined ||
+      replayCase.caseId === undefined
+        ? undefined
+        : replayCorrelationKey(
+            evidenceQuestionId,
+            replayCase.caseId,
+            candidateId,
+          );
+    const executed = key !== undefined && input.stored!.executed.has(key);
+    const cell = {
+      replay: !executed,
+      grade: !executed || input.stored!.ungraded.has(key!),
+      prefer: key === undefined || !input.stored!.preferenceAsked.has(key),
+    };
+    if (!cell.replay || !cell.grade || !cell.prefer) reused += 1;
+    return cell;
+  };
+  let judgeCalls = 0;
 
   for (const replayCase of input.cases) {
     requireStep(stepsById, replayCase.stepId);
     if (replayCase.corpusSplit !== "shortlist") continue;
     for (const candidate of candidatesByStep.get(replayCase.stepId) ?? []) {
-      shortlistCostUsd += reservationCost(replayCase, candidate);
-      shortlistExecutions += 1;
-      if (input.judge !== undefined) {
+      const cell = pending(replayCase, candidate.id);
+      if (cell.replay) {
+        shortlistCostUsd += reservationCost(
+          replayCase,
+          candidate,
+          input.reasoningOutputTokens,
+        );
+        shortlistExecutions += 1;
+      }
+      if (input.judge !== undefined && cell.grade) {
         judgeCostUsd +=
           2 *
-          judgeCallCost(replayCase, input.judge(replayCase.stepId, candidate));
+          judgeCallCost(
+            judgeInputTokens(
+              replayCase,
+              candidate,
+              input.reasoningOutputTokens,
+            ),
+            input.judge(replayCase.stepId, candidate),
+          );
+        judgeCalls += 2;
       }
-      if (asksPreference(replayCase.stepId, candidate.id)) {
+      if (cell.prefer && asksPreference(replayCase.stepId, candidate.id)) {
         preferenceCostUsd +=
           2 *
-          judgeCallCost(replayCase, input.judge!(replayCase.stepId, candidate));
+          judgeCallCost(
+            preferenceInputTokens(
+              replayCase,
+              candidate,
+              input.reasoningOutputTokens,
+            ),
+            input.judge!(replayCase.stepId, candidate),
+          );
         preferenceCalls += 2;
       }
     }
@@ -129,6 +240,7 @@ export function estimateReplayCost(input: {
           readonly cost: number;
           readonly executions: number;
           readonly judgeCost: number;
+          readonly judgeCalls: number;
         }
       | undefined;
     let maximumPreference:
@@ -137,6 +249,7 @@ export function estimateReplayCost(input: {
       let candidateCost = 0;
       let candidateExecutions = 0;
       let candidateJudgeCost = 0;
+      let candidateJudgeCalls = 0;
       let candidatePreferenceCost = 0;
       let candidatePreferenceCalls = 0;
       for (const replayCase of input.cases) {
@@ -150,21 +263,37 @@ export function estimateReplayCost(input: {
           ({ id }) => id === candidateId,
         );
         if (candidate === undefined) continue;
-        candidateCost += reservationCost(replayCase, candidate);
-        candidateExecutions += 1;
-        if (input.judge !== undefined) {
+        const cell = pending(replayCase, candidateId);
+        if (cell.replay) {
+          candidateCost += reservationCost(
+            replayCase,
+            candidate,
+            input.reasoningOutputTokens,
+          );
+          candidateExecutions += 1;
+        }
+        if (input.judge !== undefined && cell.grade) {
           candidateJudgeCost +=
             2 *
             judgeCallCost(
-              replayCase,
+              judgeInputTokens(
+                replayCase,
+                candidate,
+                input.reasoningOutputTokens,
+              ),
               input.judge(replayCase.stepId, candidate),
             );
+          candidateJudgeCalls += 2;
         }
-        if (asksPreference(replayCase.stepId, candidateId)) {
+        if (cell.prefer && asksPreference(replayCase.stepId, candidateId)) {
           candidatePreferenceCost +=
             2 *
             judgeCallCost(
-              replayCase,
+              preferenceInputTokens(
+                replayCase,
+                candidate,
+                input.reasoningOutputTokens,
+              ),
               input.judge!(replayCase.stepId, candidate),
             );
           candidatePreferenceCalls += 2;
@@ -185,20 +314,17 @@ export function estimateReplayCost(input: {
           cost: candidateCost,
           executions: candidateExecutions,
           judgeCost: candidateJudgeCost,
+          judgeCalls: candidateJudgeCalls,
         };
       }
     }
     holdoutCostUsd += maximumFamily?.cost ?? 0;
     holdoutExecutions += maximumFamily?.executions ?? 0;
     judgeCostUsd += maximumFamily?.judgeCost ?? 0;
+    judgeCalls += maximumFamily?.judgeCalls ?? 0;
     preferenceCostUsd += maximumPreference?.cost ?? 0;
     preferenceCalls += maximumPreference?.calls ?? 0;
   }
-
-  const judgeCalls =
-    input.judge === undefined
-      ? 0
-      : 2 * (shortlistExecutions + holdoutExecutions);
 
   return {
     projectedCostUsd:
@@ -218,7 +344,7 @@ export function estimateReplayCost(input: {
     holdoutCases: input.cases.filter(
       ({ corpusSplit }) => corpusSplit === "holdout",
     ).length,
-    basis: `Worst-case candidate reservation from corpus token bounds and current provider catalog pricing; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell.${preferenceCalls === 0 ? "" : PREFERENCE_BASIS}`,
+    basis: `Worst-case candidate reservation from corpus token bounds and current provider catalog pricing; holdout uses the most expensive possible family winner. Judge calls are priced at two calls per replayed cell, the most there can be: an answer identical to the accepted one is not sent to the judge.${preferenceCalls === 0 ? "" : PREFERENCE_BASIS}${reused === 0 ? "" : REUSED_BASIS}`,
     exclusions: [
       "External evaluator charges, which are not present in the provider catalog.",
     ],
@@ -253,36 +379,91 @@ export function estimateReplayCost(input: {
 }
 
 function judgeCallCost(
-  replayCase: ReplayCostCase,
+  inputTokens: number,
   judge: {
     readonly pricing: ModelPricing;
     readonly maxOutputTokens: number;
   },
 ): number {
   return (
-    judgeInputTokens(replayCase) * judge.pricing.input +
+    inputTokens * judge.pricing.input +
     judge.maxOutputTokens * judge.pricing.output
   );
 }
 
-// A tool case's judge task carries the tool definitions, so its judge calls
-// also price the task's own length. A text case keeps today's figure.
-function judgeInputTokens(replayCase: ReplayCostCase): number {
-  return replayCase.tools === undefined || replayCase.task === undefined
-    ? replayCase.contextTokens
-    : replayCase.contextTokens + estimateInputTokens(replayCase.task);
+// A gate judge call is sent the task (which carries a tool step's
+// definitions), the recorded answer and the candidate's answer, never the
+// recorded conversation; it is priced on the same messages the driver
+// reserves, with the candidate's answer at the output limit its replay is
+// sent with.
+function judgeInputTokens(
+  replayCase: ReplayCostCase,
+  candidate: ModelCatalogEntry,
+  reasoningOutputTokens: number | undefined,
+): number {
+  const reference = replayCase.referenceOutput;
+  return (
+    estimateInputTokens(
+      judgeMessages(
+        replayCase.task === undefined || replayCase.messages === undefined
+          ? (replayCase.task ?? "")
+          : judgeTask({
+              ...replayCase,
+              task: replayCase.task,
+              messages: replayCase.messages,
+            }),
+        typeof reference === "string"
+          ? reference
+          : JSON.stringify(reference ?? ""),
+        "",
+        ["REFERENCE", "CANDIDATE"],
+        false,
+      ),
+    ) +
+    Math.min(
+      replayOutputLimit(
+        replayCase.maxOutputTokens,
+        candidate,
+        reasoningOutputTokens,
+      ),
+      CANDIDATE_ANSWER_TOKEN_CAP,
+    )
+  );
+}
+
+// The judge sees at most this many characters of an answer, about this many
+// tokens.
+const CANDIDATE_ANSWER_TOKEN_CAP = 6_100;
+
+// A preference call is also sent the recorded request, so it adds the case's
+// recorded input to a gate call's figure.
+function preferenceInputTokens(
+  replayCase: ReplayCostCase,
+  candidate: ModelCatalogEntry,
+  reasoningOutputTokens: number | undefined,
+): number {
+  return (
+    replayCase.contextTokens +
+    judgeInputTokens(replayCase, candidate, reasoningOutputTokens)
+  );
 }
 
 function reservationCost(
   replayCase: ReplayCostCase,
   candidate: ModelCatalogEntry,
+  reasoningOutputTokens: number | undefined,
 ): number {
   if (candidate.pricing === null) {
     throw new Error(`Shortlisted candidate has no pricing: ${candidate.id}`);
   }
   return (
     replayCase.contextTokens * candidate.pricing.input +
-    replayCase.maxOutputTokens * candidate.pricing.output
+    replayOutputLimit(
+      replayCase.maxOutputTokens,
+      candidate,
+      reasoningOutputTokens,
+    ) *
+      candidate.pricing.output
   );
 }
 

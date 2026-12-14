@@ -1,6 +1,6 @@
 # Reference cases
 
-rightmodeler validates a swap on recorded model calls: the prompts your app sent and the outputs you accepted. If your app does not record prompts and outputs, for example because telemetry runs with `recordInputs` and `recordOutputs` off, write reference cases instead: a file of inputs, the prompts your app builds from them, and the outputs you accepted for them. rightmodeler reads the file like any other trace file, replays each case on cheaper or newer candidate models, and has a judge grade every answer against the output you accepted.
+rightmodeler validates a swap on recorded model calls: the prompts your app sent and the outputs you accepted. If your app does not record prompts and outputs, for example because telemetry runs with `recordInputs` and `recordOutputs` off, write reference cases instead: a file of inputs, the prompts your app builds from them, and the outputs you accepted for them. rightmodeler reads the file like any other trace file, replays each case on cheaper or newer candidate models, and has a judge grade every answer against the output you accepted (an answer identical to the accepted one counts as equivalent with no judge call).
 
 A verdict on reference cases measures agreement with the outputs in that file, so it is only as good as the inputs you chose and the outputs you accepted.
 
@@ -76,7 +76,7 @@ A candidate is recommended only when the statistical lower bound of its agreemen
 | 3                | 33             |
 | 6                | 40             |
 
-The default shortlist tries up to 3 candidates. Because about half of the cases are held out, write at least twice the number in the table for each family, and more for a family where you expect a candidate to miss now and then: each failed held-out case raises the number needed.
+The default shortlist tries up to 3 candidates. Because about half of the cases are held out, write at least twice the number in the table for each family, and more for a family where you expect a candidate to miss now and then: each failed held-out case raises the number needed. When the held-out half is too small for every shortlisted model, the run keeps only as many as it can support and warns `shortlist_cut_for_holdout`.
 
 ## Tool and JSON cases
 
@@ -244,7 +244,7 @@ Planning warns with `caller_key_binding`, once per such call, when the shortlist
 src/lib/llm.ts:12 takes its functionId from the caller. Families enrich-keywords, enrich-summary, router are replayed on it by the functionId in their traces, not by a literal in the code. apply will not edit this call.
 ```
 
-The report adds the section `Call sites that take their functionId from the caller`, with each call and its families, and each `estimate` entry for such a step names its `family` and `binding: caller_key`. A family that abstains at planning has no step on the call and is named in neither place.
+The report adds the section `Call sites that take their functionId from the caller`, with each call and its families, and each `estimate` entry for such a step names `binding: caller_key` beside its `family`, call site and current model. A family that abstains at planning has no step on the call and is named in neither place.
 
 `apply` never edits such a call, because a model change there applies to every family it serves. When the call writes the model itself as a literal, as in `model: gateway("acme/large-1")`, it refuses with `shared_call_site`:
 

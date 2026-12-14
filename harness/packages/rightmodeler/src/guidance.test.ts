@@ -229,6 +229,9 @@ async function chooseRoute(
     readonly statuses?: readonly PlanLoginStatus[] | "hidden";
     readonly saved?: { readonly route: ModelRoute; readonly flags: string };
     readonly hasEnv?: (name: string) => boolean;
+    readonly publishesPrices?: (
+      api: NonNullable<ModelRoute["api"]>,
+    ) => Promise<boolean | undefined>;
   } = {},
 ): Promise<{
   route: ModelRoute | undefined;
@@ -259,6 +262,7 @@ async function chooseRoute(
     saved: options.saved,
     hasEnv: options.hasEnv ?? (() => true),
     priceList,
+    publishesPrices: options.publishesPrices,
   });
   return { route, output, detections };
 }
@@ -399,6 +403,48 @@ describe("model route question", () => {
       expect(checked).toEqual([route.api!.apiKeyEnv]);
     },
   );
+
+  // Exhaustive over endpoint prices {published, none, unknown} x answer
+  // {default, path, URL} x preset {another endpoint, OpenRouter}: only another
+  // endpoint that lists no prices is asked for a price list, which is saved.
+  it("exhaustive: asks another endpoint that lists no prices for a price list and saves it", async () => {
+    const answers = {
+      default: ["", priceList],
+      path: [" ./prices.json ", resolve("./prices.json")],
+      URL: ["https://x.example/models", "https://x.example/models"],
+    } as const;
+    const presets = {
+      other: ["5", "https://litellm.example.com/v1", "LITELLM_KEY"],
+      openrouter: ["1", ""],
+    } as const;
+    for (const [preset, presetAnswers] of Object.entries(presets)) {
+      for (const prices of [true, false, undefined]) {
+        for (const [answer, [typed, saved]] of Object.entries(answers)) {
+          const cell = `${preset} x ${String(prices)} x ${answer}`;
+          const asked: string[] = [];
+          const chosen = await chooseRoute(["2", ...presetAnswers, typed], {
+            publishesPrices: async (api) => {
+              asked.push(api.baseUrl);
+              return prices;
+            },
+          });
+          const listsNoPrices = preset === "other" && prices === false;
+          expect(asked, cell).toEqual(
+            preset === "other" ? ["https://litellm.example.com/v1"] : [],
+          );
+          expect(chosen.route?.api?.catalogReference, cell).toBe(
+            listsNoPrices ? saved : undefined,
+          );
+          expect(
+            chosen.output.endsWith(
+              `This endpoint publishes no prices. Price list URL or file [${priceList}]: `,
+            ),
+            cell,
+          ).toBe(listsNoPrices);
+        }
+      }
+    }
+  });
 
   it.each([
     {

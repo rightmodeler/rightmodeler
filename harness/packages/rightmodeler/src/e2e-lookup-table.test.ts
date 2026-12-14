@@ -39,8 +39,9 @@ interface ScannedRecord {
 afterAll(removeTemporaryDirectories);
 
 describe("lookup-table app on reference cases", () => {
-  it("recommends the text families and names the abstention for tools and structured output", async () => {
-    const { repo } = await lookupTableFixtureCopy("lookup-table");
+  // The scan, reconcile and shortlist stages, which the replay does not change.
+  it("binds the text families by trace key and leaves the tool and structured-output families unreplayable", async () => {
+    const { repo } = await lookupTableFixtureCopy("lookup-table-shortlist");
     const stub = await startStub();
     const apiKeyEnv = "RIGHTMODELER_LOOKUP_TABLE_API_KEY";
     let result;
@@ -49,7 +50,7 @@ describe("lookup-table app on reference cases", () => {
         [
           "init",
           "--through",
-          "report",
+          "shortlist",
           "--traces",
           casesPath,
           "--base-url",
@@ -67,31 +68,7 @@ describe("lookup-table app on reference cases", () => {
       await stub.close();
     }
 
-    // A complete init that finds a recommendation exits 1.
-    expect(result.code, result.stderr).toBe(1);
-    const output = JSON.parse(result.stdout) as {
-      recommendationExists: boolean;
-      reportPath: string;
-      verdicts: Array<{
-        familyId: string;
-        decision: string;
-        abstainReason?: { reason: string };
-      }>;
-    };
-    expect(output.recommendationExists).toBe(true);
-
-    const warnings = result.stderr
-      .split("\n")
-      .filter(Boolean)
-      .map(
-        (line) =>
-          JSON.parse(line) as { event?: string; code: string; message: string },
-      )
-      .filter(({ event }) => event === "warning");
-    expect(warnings.map(({ code }) => code)).toEqual(["call_sites_collapsed"]);
-    expect(warnings[0]!.message).toContain("src/lib/enrich.ts lines 34 and 42");
-    expect(warnings[0]!.message).toContain("functionId");
-
+    expect(result.code, result.stderr).toBe(0);
     const storeRoot = join(repo, ".rightmodeler");
     const scan = (await readStageArtifact(storeRoot, "scan")) as {
       records: ScannedRecord[];
@@ -204,7 +181,62 @@ describe("lookup-table app on reference cases", () => {
         "bound_call_sites_not_replayable",
       );
     }
+  });
 
+  it("recommends the text families and names the abstention for tools and structured output", async () => {
+    const { repo } = await lookupTableFixtureCopy("lookup-table");
+    const stub = await startStub();
+    const apiKeyEnv = "RIGHTMODELER_LOOKUP_TABLE_API_KEY";
+    let result;
+    try {
+      result = await runCli(
+        [
+          "init",
+          "--through",
+          "report",
+          "--traces",
+          casesPath,
+          "--base-url",
+          `http://127.0.0.1:${stub.port}/v1`,
+          "--api-key-env",
+          apiKeyEnv,
+          "--output",
+          "json",
+          "--repo",
+          repo,
+        ],
+        { env: { [apiKeyEnv]: secret } },
+      );
+    } finally {
+      await stub.close();
+    }
+
+    // A complete init that finds a recommendation exits 1.
+    expect(result.code, result.stderr).toBe(1);
+    const output = JSON.parse(result.stdout) as {
+      recommendationExists: boolean;
+      reportPath: string;
+      verdicts: Array<{
+        familyId: string;
+        decision: string;
+        abstainReason?: { reason: string };
+      }>;
+    };
+    expect(output.recommendationExists).toBe(true);
+
+    const warnings = result.stderr
+      .split("\n")
+      .filter(Boolean)
+      .map(
+        (line) =>
+          JSON.parse(line) as { event?: string; code: string; message: string },
+      )
+      .filter(({ event }) => event === "warning");
+    expect(warnings.map(({ code }) => code)).toEqual(["call_sites_collapsed"]);
+    expect(warnings[0]!.message).toContain("src/lib/enrich.ts lines 34 and 42");
+    expect(warnings[0]!.message).toContain("functionId");
+
+    const storeRoot = join(repo, ".rightmodeler");
     const verdict = (familyId: string) =>
       output.verdicts.find((entry) => entry.familyId === familyId);
     for (const familyId of textFamilies) {
@@ -259,7 +291,7 @@ describe("lookup-table app on reference cases", () => {
     expect(await allFileText(storeRoot)).not.toContain(secret);
   });
 
-  it("estimate names no family or binding on a step a literal functionId binds", async () => {
+  it("estimate names the family, call site and current model, and no binding, on a step a literal functionId binds", async () => {
     const { repo } = await lookupTableFixtureCopy("lookup-table-estimate");
     const stub = await startStub();
     const apiKeyEnv = "RIGHTMODELER_LOOKUP_TABLE_API_KEY";
@@ -295,6 +327,9 @@ describe("lookup-table app on reference cases", () => {
     for (const entry of shortlist) {
       expect(Object.keys(entry)).toEqual([
         "stepId",
+        "family",
+        "callSite",
+        "currentModel",
         "candidateIds",
         "droppedByReleaseWindow",
       ]);

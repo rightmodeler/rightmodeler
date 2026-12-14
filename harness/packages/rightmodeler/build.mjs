@@ -101,6 +101,12 @@ await writeFile(metafilePath, JSON.stringify(metafile));
 
 await chmod(resolve(stagingRoot, "cli.js"), 0o755);
 await mkdir(resolve(stagingRoot, "proxy"), { recursive: true });
+// `rightmodeler docs skill` prints the skill, copied from its one source.
+await mkdir(resolve(stagingRoot, "skill"), { recursive: true });
+await cp(
+  resolve(packageRoot, "../../../skills/rightmodeler/SKILL.md"),
+  resolve(stagingRoot, "skill/SKILL.md"),
+);
 await mkdir(resolve(stagingRoot, "transport"), { recursive: true });
 await Promise.all([
   cp(

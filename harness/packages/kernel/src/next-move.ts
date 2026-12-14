@@ -291,6 +291,62 @@ export function toolJudgeTask(
   return [task, "", "Tools offered at this step:", ...definitions].join("\n");
 }
 
+type WireMessage = {
+  readonly role: string;
+  readonly content: string | null;
+  readonly tool_calls?: readonly {
+    readonly id: string;
+    readonly function: { readonly name: string; readonly arguments: string };
+  }[];
+  readonly tool_call_id?: string;
+};
+
+const JUDGE_CONVERSATION_CHARACTER_CAP = 12_000;
+
+// For a step whose input ends with tool results, the conversation since the
+// last user message, so the judge can check an answer against what the tools
+// returned. Tool calls are rendered as the judge sees them in answers. The
+// oldest part is cut first when it is long. Undefined for any other step, whose
+// judge task stays as it was.
+export function judgeConversation(
+  messages: readonly WireMessage[],
+): string | undefined {
+  if (messages.at(-1)?.role !== "tool") return undefined;
+  let lastUser = messages.length - 1;
+  while (lastUser > 0 && messages[lastUser]!.role !== "user") lastUser -= 1;
+  const names = new Map(
+    messages.flatMap(({ tool_calls }) =>
+      (tool_calls ?? []).map(({ id, function: call }) => [id, call.name]),
+    ),
+  );
+  const lines = messages.slice(lastUser).flatMap((message) => {
+    if (message.role === "tool") {
+      const name = names.get(message.tool_call_id ?? "");
+      return [
+        `tool result${name === undefined ? "" : ` (${name})`}: ${message.content ?? ""}`,
+      ];
+    }
+    const calls = (message.tool_calls ?? [])
+      .map(({ function: call }) => {
+        const parsed = parsedJson(call.arguments);
+        return `tool call: ${call.name} ${parsed === undefined ? call.arguments : canonicalJson(parsed)}`;
+      })
+      .sort(compareText);
+    return [
+      ...(message.content === null || message.content === ""
+        ? []
+        : [`${message.role}: ${message.content}`]),
+      ...calls,
+    ];
+  });
+  let body = lines.join("\n");
+  if (body.length > JUDGE_CONVERSATION_CHARACTER_CAP) {
+    const cut = body.length - JUDGE_CONVERSATION_CHARACTER_CAP;
+    body = `[earlier part cut: ${cut} characters]\n${body.slice(cut)}`;
+  }
+  return `Conversation since the last user message, with the tool results the answer can rely on:\n${body}`;
+}
+
 // True when the recorded conversation holds a tool call the model made earlier, in the OpenAI
 // shape or the parts shape.
 export function hasModelToolHistory(messages: readonly JsonValue[]): boolean {

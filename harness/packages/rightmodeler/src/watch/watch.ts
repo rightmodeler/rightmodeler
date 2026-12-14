@@ -38,6 +38,7 @@ import {
 } from "../github/index.js";
 import { escapeCell, percent } from "../report/format.js";
 import { putContractArtifact } from "../contract-validation.js";
+import { sameVendorGrading } from "../protocol.js";
 import {
   derivePrState,
   readPrLifecycleEvents,
@@ -80,6 +81,7 @@ interface CiCheckFact {
 export type WatchActionType =
   | "evidence_replied"
   | "reproof_requested"
+  | "reproof_reported"
   | "ci_failure_observed"
   | "pr_closed_rejected"
   | "pr_merged"
@@ -113,6 +115,8 @@ export interface WatchOnceInput {
   readonly prNumber: number;
   readonly verdicts: readonly ApplyVerdict[];
   readonly conventions: CapturedConventions;
+  // When the latest completed init run started: its result is posted once after a re-proof.
+  readonly latestRun?: { readonly startedAt: string };
   readonly warning?: (code: string, message: string) => void;
 }
 
@@ -193,9 +197,22 @@ async function appendLifecycleEvent(
   return event;
 }
 
-function evidenceReply(verdicts: readonly ApplyVerdict[]): string {
+function evidenceReply(
+  verdicts: readonly ApplyVerdict[],
+  toModels: Map<string, string[]> | undefined,
+): string {
   return verdicts
-    .map(({ verdict, caps }) => {
+    .map((applied) => {
+      const { verdict, caps, sameVendorJudge } = applied;
+      const change = verdictChange(applied, toModels);
+      const heading = [
+        ...(change === undefined ? [] : [change, ""]),
+        `### ${verdict.familyId}`,
+        "",
+      ];
+      if (verdict.evaluatorKinds.length === 0) {
+        return [...heading, "No graded cases in the latest run."].join("\n");
+      }
       const cases = verdict.caseIds.filter((caseId) =>
         caseIdPattern.test(caseId),
       );
@@ -207,8 +224,7 @@ function evidenceReply(verdicts: readonly ApplyVerdict[]): string {
         );
       }
       const table = [
-        `### ${verdict.familyId}`,
-        "",
+        ...heading,
         "| Decision | Evaluator | Passes | Trials | Pass rate | Worst-case bound | Case IDs |",
         "| --- | --- | --- | --- | --- | --- | --- |",
         ...verdict.evaluatorKinds.map(
@@ -217,10 +233,90 @@ function evidenceReply(verdicts: readonly ApplyVerdict[]): string {
         ),
         "",
         `Caps: ${caps.map(({ name, value }) => `${name} ${value}`).join(", ") || "none"}`,
+        ...(sameVendorJudge === undefined
+          ? []
+          : [
+              "",
+              `This decision was ${sameVendorGrading(sameVendorJudge)}. That judge is never one of the two models compared.`,
+            ]),
       ];
       return table.join("\n");
     })
     .join("\n\n");
+}
+
+// The models the pull request swapped to, by family, when apply recorded them.
+function openedToModels(
+  events: readonly LifecycleEvent[],
+): Map<string, string[]> | undefined {
+  const opened = events.find(({ kind }) => kind === "pr_opened");
+  const swaps =
+    opened === undefined ? undefined : detailRecord(opened.detail)?.swaps;
+  if (!Array.isArray(swaps)) return undefined;
+  const models = new Map<string, string[]>();
+  for (const swap of swaps) {
+    const record = detailRecord(swap);
+    if (
+      typeof record?.familyId !== "string" ||
+      typeof record.toModel !== "string"
+    ) {
+      continue;
+    }
+    models.set(record.familyId, [
+      ...(models.get(record.familyId) ?? []),
+      record.toModel,
+    ]);
+  }
+  return models;
+}
+
+// One sentence when the latest verdict no longer matches what the pull request swaps.
+function verdictChange(
+  { verdict }: ApplyVerdict,
+  toModels: Map<string, string[]> | undefined,
+): string | undefined {
+  if (verdict.decision !== "recommend") {
+    return `The latest run no longer recommends a swap for ${verdict.familyId}: its decision is ${verdict.decision}.`;
+  }
+  const opened = toModels?.get(verdict.familyId);
+  if (
+    opened !== undefined &&
+    verdict.candidateId !== undefined &&
+    !opened.includes(verdict.candidateId)
+  ) {
+    return `The latest run recommends \`${verdict.candidateId}\` for ${verdict.familyId}, not ${opened.map((model) => `\`${model}\``).join(", ")} as in this pull request.`;
+  }
+  return undefined;
+}
+
+function reproofResult(
+  verdicts: readonly ApplyVerdict[],
+  toModels: Map<string, string[]> | undefined,
+): string {
+  return [
+    "The `init` run after the re-proof request finished.",
+    "",
+    ...verdicts.map((applied) => {
+      const { verdict } = applied;
+      const weakest = verdict.evaluatorKinds.find(
+        ({ evaluatorKind }) => evaluatorKind === verdict.weakestEvaluatorKind,
+      );
+      const model =
+        verdict.decision === "recommend" && verdict.candidateId !== undefined
+          ? ` \`${verdict.candidateId}\``
+          : "";
+      const cases =
+        weakest === undefined
+          ? "no graded cases"
+          : `${weakest.passes} of ${weakest.trials} ${weakest.evaluatorKind} trials passed`;
+      const outcome =
+        verdictChange(applied, toModels) ??
+        (toModels === undefined
+          ? "Still recommended."
+          : "Same as when this pull request was opened.");
+      return `- ${verdict.familyId}: ${verdict.decision}${model}, ${cases}. ${outcome}`;
+    }),
+  ].join("\n");
 }
 
 function affectedVerdicts(
@@ -599,11 +695,51 @@ export async function watchOnce(input: WatchOnceInput): Promise<WatchResult> {
       return posted.id;
     }
 
+    // apply records when a later draft of its own replaced this pull request.
+    // The latest such record counts, unless apply later made this pull request replace it.
+    const supersede = events
+      .filter((event) => {
+        const detail = detailRecord(event.detail);
+        return (
+          detail?.category === "superseded" || detail?.reason === "superseded"
+        );
+      })
+      .at(-1);
+    const supersededBy = detailRecord(supersede?.detail ?? null)?.supersededBy;
+    const replacedBack =
+      typeof supersededBy === "number" &&
+      (
+        await readPrLifecycleEvents({
+          store: input.store,
+          prNumber: supersededBy,
+        })
+      ).some(
+        (event) =>
+          event.createdAt > supersede!.createdAt &&
+          detailRecord(event.detail)?.supersededBy === input.prNumber,
+      );
+    if (typeof supersededBy === "number" && !replacedBack) {
+      input.warning?.(
+        "pull_request_superseded",
+        `Pull request #${input.prNumber} is superseded by #${supersededBy}, which a later rightmodeler run opened for the same families.`,
+      );
+    }
+
     async function endRecordedTerminal(
-      reason: "merged" | "closed_rejected",
+      terminal: "merged" | "closed_rejected",
     ): Promise<WatchResult> {
-      const ended = await record("watch_ended", { reason });
-      actions.push(action("watch_ended", { reason }));
+      const detail: Record<string, JsonValue> =
+        terminal === "closed_rejected" &&
+        typeof supersededBy === "number" &&
+        events.some(
+          (event) =>
+            event.kind === "pr_closed_rejected" &&
+            detailRecord(event.detail)?.reason === "superseded",
+        )
+          ? { reason: "superseded", supersededBy }
+          : { reason: terminal };
+      const ended = await record("watch_ended", detail);
+      actions.push(action("watch_ended", detail));
       return {
         status: "actions_taken",
         phase: "ended",
@@ -745,7 +881,10 @@ export async function watchOnce(input: WatchOnceInput): Promise<WatchResult> {
         [question.body],
         question.path === undefined ? [] : [question.path],
       );
-      const postedCommentId = await comment(key, evidenceReply(selected));
+      const postedCommentId = await comment(
+        key,
+        evidenceReply(selected, openedToModels(events)),
+      );
       const event = await record("comment_posted", {
         handledEventKey: key,
         source: question.source,
@@ -784,19 +923,18 @@ export async function watchOnce(input: WatchOnceInput): Promise<WatchResult> {
         [review.body, ...attached.map(({ body }) => body)],
         attached.map(({ path }) => path),
       );
-      await renew();
-      await markForReproof(input.store, selected, key);
+      // Review text is not read, so the next run replays only what changed.
       const familyIds = selected.map(({ verdict }) => verdict.familyId);
       const postedCommentId = await comment(
         key,
-        `Acknowledged. The following model families will be re-proven against the requested changes: ${familyIds.join(", ")}.`,
+        `Noted. rightmodeler does not read review text. The next \`init\` run checks ${familyIds.join(", ")} again: it replays them only if the code, the traces or the candidates changed, and otherwise reuses the stored evidence. Its result will be posted here. To validate another model, run \`init --candidate <model>\`.`,
       );
       const event = await record("reproof_started", {
         handledEventKey: key,
         reason: "changes_requested",
         reviewId: review.id,
         familyIds,
-        reproof_requested: true,
+        reproof_requested: false,
         postedCommentId,
       });
       handled.add(key);
@@ -874,6 +1012,38 @@ export async function watchOnce(input: WatchOnceInput): Promise<WatchResult> {
       }
     }
 
+    // After a re-proof, the first init run that started later reports once.
+    const lastReproof = events
+      .filter(({ kind }) => kind === "reproof_started")
+      .at(-1);
+    if (
+      state.phase === "reproving" &&
+      lastReproof !== undefined &&
+      input.latestRun !== undefined &&
+      input.latestRun.startedAt > lastReproof.createdAt
+    ) {
+      const key = `reproof-result:${lastReproof.eventId}`;
+      const postedCommentId = await comment(
+        key,
+        reproofResult(prVerdicts, openedToModels(events)),
+      );
+      const familyIds = prVerdicts.map(({ verdict }) => verdict.familyId);
+      const event = await record("comment_posted", {
+        handledEventKey: key,
+        category: "reproof_result",
+        familyIds,
+        postedCommentId,
+      });
+      handled.add(key);
+      state = {
+        ...state,
+        phase: "open",
+        lastEventId: event.eventId,
+        handledEventKeys: handled,
+      };
+      actions.push(action("reproof_reported", { familyIds }));
+    }
+
     const relevantChecks = [
       ...checkRuns.checkRuns
         .filter((c) => c.headSha === pull.head.sha && c.status === "completed")
@@ -896,11 +1066,13 @@ export async function watchOnce(input: WatchOnceInput): Promise<WatchResult> {
             }))
         : []),
     ]
+      // A cancelled run is not a result: it neither comments nor counts toward closing.
       .filter(
         ({ conclusion }) =>
           conclusion !== null &&
           conclusion !== "neutral" &&
-          conclusion !== "skipped",
+          conclusion !== "skipped" &&
+          conclusion !== "cancelled",
       )
       .sort(
         (left, right) =>

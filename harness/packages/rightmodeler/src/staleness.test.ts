@@ -495,6 +495,10 @@ describe("pipeline staleness", { timeout: 120_000 }, () => {
         approvedRunSpecDigest: null,
       }),
     );
+    // The selection replay was planned against is kept beside the digest, not in it.
+    expect(stages.replay!.selectedCandidates).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^[0-9a-f]+ acme\//u)]),
+    );
   });
 
   it("keeps a default store's shortlist checkpoint digest", async () => {

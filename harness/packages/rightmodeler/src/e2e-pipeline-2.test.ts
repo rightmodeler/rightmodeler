@@ -86,8 +86,15 @@ describe("built CLI pipeline", () => {
         corpusCases: expect.any(Number),
         candidateExecutions: expect.any(Number),
         projectedCostUsd: expect.any(Number),
+        planEquivalentUsd: 0,
+        billing: expect.stringMatching(
+          /^All \$[0-9.]+ is billed in dollars through the API route\.$/u,
+        ),
         shortlist: expect.any(Array),
       });
+      expect(jsonOutput(estimate).cashCostUsd).toBeCloseTo(
+        jsonOutput(estimate).projectedCostUsd as number,
+      );
       expect(jsonOutput(estimate).candidateExecutions).not.toBe(0);
       expect(
         (
@@ -431,8 +438,10 @@ describe("built CLI pipeline", () => {
       expect(reportJson.blockedFamilies).toContainEqual(
         expect.objectContaining({
           familyId: "support",
+          // Its traced cases are there but tie to no one call site.
           diagnosis: expect.objectContaining({
-            issueClass: "insufficient-evidence",
+            issueClass: "ingestion",
+            nextAction: "fix-ingestion",
           }),
         }),
       );

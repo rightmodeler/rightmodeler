@@ -30,6 +30,7 @@ import {
   readRunStatus,
   readSavedModelRoute,
   readStatus,
+  replayWouldRestart,
   runAuditTabulate,
   runCorpusImport,
   runPipeline,
@@ -73,7 +74,7 @@ import {
   type RollbackResult,
   type RollbackSwapsOptions,
 } from "./rollback.js";
-import { DEFAULT_PLAN_PRICE_LIST, type RouteKind } from "./routes.js";
+import { apiRoute, DEFAULT_PLAN_PRICE_LIST, type RouteKind } from "./routes.js";
 import { version } from "./version.js";
 import { docNames, readDoc } from "./cli-docs.js";
 import { warnStaleSkills } from "./skill-check.js";
@@ -92,6 +93,9 @@ interface PipelineCommandOptions {
   route?: RouteKind;
   judgeRoute?: RouteKind;
   judge?: keyof typeof judgeSources;
+  // false with --no-same-vendor-judge
+  sameVendorJudge?: boolean;
+  judgeModel?: string;
   evaluator?: "braintrust" | "langfuse" | "langsmith" | "promptfoo";
   evaluatorBaseUrl?: string;
   evaluatorApiKeyEnv?: string;
@@ -104,6 +108,7 @@ interface PipelineCommandOptions {
   evaluatorGateThreshold?: string;
   maxCostUsd?: string;
   maxConcurrency?: string;
+  judgeConcurrency?: string;
   pricingFile?: string;
   header?: string[];
   catalogReference?: string;
@@ -113,6 +118,7 @@ interface PipelineCommandOptions {
   releasedSince?: string;
   releasedUntil?: string;
   candidate?: string[];
+  excludeModel?: string[];
   modebConfig?: string;
   through?: PipelineStage;
   plan?: boolean;
@@ -149,6 +155,7 @@ interface ApplyCommandOptions {
   githubBaseUrl: string;
   githubTokenEnv: string;
   dryRun?: boolean;
+  keepOpenDrafts?: boolean;
   codeGraph?: string;
 }
 
@@ -238,7 +245,7 @@ export function createProgram(
   const program = new Command()
     .name("rightmodeler")
     .description(
-      "Validate swaps to cheaper or newer models on your own traces.",
+      "Validate swaps to cheaper or newer models on your own traces.\nCoding agents: run rightmodeler docs skill for the runbook to drive it.",
     )
     .addHelpText(
       "after",
@@ -280,19 +287,24 @@ export function createProgram(
       try {
         code = await action(reporter, global);
       } catch (error) {
-        code = reporter.error(error);
+        code = reporter.error(
+          await namingSavedRoute(error, command, global, runtime, reporter),
+        );
       }
     });
   };
 
   const init = addPipelineOptions(
-    program.command("init").description("run the resumable Phase A pipeline"),
+    program
+      .command("init")
+      .description("scan, replay and judge your traces (resumable)"),
     true,
     pathArg,
   );
   run(init, async (reporter, global) => {
     const local = init.opts<PipelineCommandOptions>();
     const prepared = await guidedPipelineOptions(
+      "init",
       global,
       local,
       reporter,
@@ -331,6 +343,7 @@ export function createProgram(
   run(estimate, async (reporter, global) => {
     const local = estimate.opts<PipelineCommandOptions>();
     const prepared = await guidedPipelineOptions(
+      "estimate",
       global,
       local,
       reporter,
@@ -538,6 +551,10 @@ export function createProgram(
     )
     .option("--dry-run", "run all machine gates without writing GitHub state")
     .option(
+      "--keep-open-drafts",
+      "leave open the earlier draft pull requests that this one replaces, instead of closing them",
+    )
+    .option(
       "--code-graph <path>",
       "Graphify graph.json for static code context in the pull request body; never evidence",
       pathArg,
@@ -554,6 +571,7 @@ export function createProgram(
       githubBaseUrl: local.githubBaseUrl,
       githubTokenEnv: local.githubTokenEnv,
       dryRun: local.dryRun ?? false,
+      ...(local.keepOpenDrafts === true ? { keepOpenDrafts: true } : {}),
       ...(local.codeGraph === undefined
         ? {}
         : { codeGraphPath: local.codeGraph }),
@@ -706,7 +724,9 @@ export function createProgram(
 
   const report = program
     .command("report")
-    .description("write report.md and report.json")
+    .description(
+      "write report.md; with --output json, also print the report data",
+    )
     .option(
       "--code-graph <path>",
       "Graphify graph.json for static code context in the report; never evidence",
@@ -789,6 +809,11 @@ function addPipelineOptions(
       collectOption,
     )
     .option(
+      "--exclude-model <id>",
+      "leave this catalog model out of every family's shortlist (repeatable)",
+      collectOption,
+    )
+    .option(
       "--modeb-config <path>",
       "versioned Mode B runtime configuration JSON file",
       pathArg,
@@ -819,10 +844,25 @@ function addPipelineOptions(
         ).choices(Object.keys(judgeSources)),
       )
       .option(
-        "--max-cost-usd <amount>",
-        "optional hard spend cap in USD; omit to run uncapped so every case and judge cell completes",
+        "--no-same-vendor-judge",
+        "keep a judge on your Codex or Claude Code login, or one named with --judge-model, from grading candidates and recorded models of its own vendor: those candidates and families are left out by name, and the other families run. Without it, such a judge grades them, is never one of the two models compared, and its results are labelled",
       )
-      .option("--max-concurrency <n>", "maximum concurrent provider requests")
+      .option(
+        "--judge-model <id>",
+        "choose the judge model: an id the judge's route lists (vendor/model, or the model alone); it alone judges, and the run stops when a judge rule excludes it. Without it, a judge on your Codex or Claude Code login is the model you have set up as that CLI's default, and an API judge is the top of rightmodeler's ranking",
+      )
+      .option(
+        "--max-cost-usd <amount>",
+        "optional hard spend cap in USD; omit to run uncapped so every case and judge cell completes. It counts dollars billed through the API route and plan usage priced at list price together",
+      )
+      .option(
+        "--max-concurrency <n>",
+        "maximum concurrent provider requests on the candidates' route, and on the judge's when it is an API route",
+      )
+      .option(
+        "--judge-concurrency <n>",
+        "maximum concurrent calls of a judge on a login (default 2: each call starts a CLI process)",
+      )
       .option(
         "--pricing-file <path>",
         "JSON map from model id to per-token input and output USD, for catalogs without pricing",
@@ -978,6 +1018,9 @@ function pipelineOptions(
   if (local.candidate?.some((id) => id.trim() === "")) {
     throw invalidOption("--candidate needs a model id");
   }
+  if (local.excludeModel?.some((id) => id.trim() === "")) {
+    throw invalidOption("--exclude-model needs a model id");
+  }
   const releaseWindowFlags =
     local.releasedSince !== undefined || local.releasedUntil !== undefined;
   if (
@@ -1017,6 +1060,16 @@ function pipelineOptions(
     (!Number.isSafeInteger(maxConcurrency) || maxConcurrency < 1)
   ) {
     throw invalidOption("--max-concurrency must be a positive integer");
+  }
+  const judgeConcurrency =
+    local.judgeConcurrency === undefined
+      ? undefined
+      : Number(local.judgeConcurrency);
+  if (
+    judgeConcurrency !== undefined &&
+    (!Number.isSafeInteger(judgeConcurrency) || judgeConcurrency < 1)
+  ) {
+    throw invalidOption("--judge-concurrency must be a positive integer");
   }
   const evaluatorGateThreshold =
     local.evaluatorGateThreshold === undefined
@@ -1088,6 +1141,13 @@ function pipelineOptions(
     }
     requestHeaders.set(name, value);
   }
+  // A repository variable left unset in CI gives an empty value; refuse it
+  // before any stage instead of failing at the first model list request.
+  if (local.baseUrl !== undefined && !URL.canParse(local.baseUrl.trim())) {
+    throw invalidOption(
+      "--base-url is empty or not a URL; set it to the provider's OpenAI-compatible base URL (in GitHub Actions, the RIGHTMODELER_PROVIDER_BASE_URL variable).",
+    );
+  }
   const planCandidates =
     local.route !== undefined && isPlanRouteKind(local.route);
   const planJudge =
@@ -1103,7 +1163,7 @@ function pipelineOptions(
     local.baseUrl === undefined
   ) {
     throw invalidOption(
-      `${judgeFlag} needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use in a terminal (run init in a terminal without route flags once to choose and save one)`,
+      `${judgeFlag} needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use (run init in a terminal without route flags once to choose and save one)`,
     );
   }
   if (
@@ -1136,8 +1196,11 @@ function pipelineOptions(
     apiKeyEnv: local.apiKeyEnv,
     route: local.route,
     judgeRoute: local.judgeRoute,
+    ...(local.sameVendorJudge === false ? { noSameVendorJudge: true } : {}),
+    ...(local.judgeModel === undefined ? {} : { judgeModel: local.judgeModel }),
     maxCostUsd,
     maxConcurrency,
+    ...(judgeConcurrency === undefined ? {} : { judgeConcurrency }),
     pricingFilePath: local.pricingFile,
     ...(requestHeaders.size === 0
       ? {}
@@ -1149,6 +1212,7 @@ function pipelineOptions(
     releasedSince: local.releasedSince,
     releasedUntil: local.releasedUntil,
     namedCandidates: local.candidate,
+    excludedModels: local.excludeModel,
     ...(local.evaluator === undefined
       ? {}
       : {
@@ -1164,6 +1228,7 @@ function pipelineOptions(
 }
 
 async function guidedPipelineOptions(
+  command: "init" | "estimate",
   global: GlobalOptions,
   local: PipelineCommandOptions,
   reporter: Reporter,
@@ -1179,9 +1244,10 @@ async function guidedPipelineOptions(
     global.output === "human" &&
     runtime.stdin.isTTY === true &&
     runtime.stdout.isTTY === true;
+  // Only a person at a terminal is asked; a plan, --yes and a run without a
+  // terminal (an agent) use the saved route as it is.
+  const asks = interactive && !local.plan && !local.yes;
   const readsSaved =
-    interactive &&
-    !local.plan &&
     (local.through === undefined ||
       PIPELINE_STAGES.indexOf(local.through) >=
         PIPELINE_STAGES.indexOf("replay")) &&
@@ -1195,6 +1261,22 @@ async function guidedPipelineOptions(
     readsSaved ? { ...local, judgeRoute: undefined } : given,
     reporter,
   );
+  if (
+    local.route !== undefined ||
+    local.baseUrl !== undefined ||
+    local.apiKeyEnv !== undefined ||
+    local.header !== undefined
+  ) {
+    const stored = await readSavedModelRoute(options);
+    if (stored !== undefined) {
+      const text = `Not using the saved model route (${routeFlags(routeOptions(stored, {}))}): route flags were given.`;
+      if (interactive) {
+        reporter.io.stdout(`${text}\n`);
+      } else {
+        reporter.warning("saved_model_route_not_used", text);
+      }
+    }
+  }
   if (readsSaved) {
     const stored = await readSavedModelRoute(options);
     const usable =
@@ -1202,17 +1284,57 @@ async function guidedPipelineOptions(
       (stored?.route !== "api" || stored.judgeRoute !== "api")
         ? undefined
         : stored;
-    const saved =
+    const found =
       usable === undefined || local.judgeRoute === undefined
         ? usable
         : savedWithJudge(usable, local.judgeRoute);
-    if (local.yes && saved !== undefined) {
-      reporter.io.stdout(
-        `Using the saved model route: ${routeFlags(routeOptions(saved, local))}\n`,
+    // Without a terminal, init on a store whose replay was made with other
+    // options keeps that replay, as before the saved route was read here:
+    // the saved route would start a new paid replay nobody was shown. A
+    // replay made on the saved route resumes on it, and a judge flag alone
+    // then changes the judge as asked. estimate spends nothing, so it
+    // projects the saved route.
+    const keepsReplay =
+      command === "init" &&
+      !interactive &&
+      usable !== undefined &&
+      found !== undefined &&
+      (await keepsStoredReplay(global, usable, local, reporter));
+    const saved = keepsReplay ? undefined : found;
+    if (keepsReplay) {
+      reporter.warning(
+        "saved_model_route_not_used",
+        `The model route saved for this repository was not used: the replay this store holds was made with other options, and the saved route would start a new paid replay, so the stored one is resumed as it is. To replay on the saved route, pass its flags: ${routeFlags(routeOptions(found, {}))}`,
       );
+    } else if (!asks && saved !== undefined) {
+      const flags = routeFlags(routeOptions(saved, {}));
+      // A judge flag given here replaces the saved judge, and the run says so.
+      const judgeFlags = [
+        ...(given.judge === undefined ? [] : [`--judge ${given.judge}`]),
+        ...(given.judgeRoute === undefined
+          ? []
+          : [`--judge-route ${given.judgeRoute}`]),
+        ...(given.judgeModel === undefined
+          ? []
+          : [`--judge-model ${given.judgeModel}`]),
+      ];
+      const judgeNote =
+        judgeFlags.length === 0
+          ? ""
+          : ` The judge comes from ${judgeFlags.join(" ")}, not from the saved route (its judge route is ${usable!.judgeRoute}).`;
+      if (interactive) {
+        reporter.io.stdout(
+          `Using the saved model route: ${flags}${judgeNote === "" ? "" : `.${judgeNote}`}\n`,
+        );
+      } else {
+        reporter.warning(
+          "saved_model_route",
+          `Using the model route saved for this repository: ${flags}. --route, --base-url, --api-key-env or --header replace it; --judge-route changes only the judge.${judgeNote}`,
+        );
+      }
     }
     const route =
-      local.yes || (local.judgeRoute !== undefined && saved === undefined)
+      !asks || (local.judgeRoute !== undefined && saved === undefined)
         ? saved
         : await promptForModelRoute({
             input: runtime.stdin,
@@ -1229,10 +1351,24 @@ async function guidedPipelineOptions(
                 : undefined,
             saved: saved && {
               route: saved,
-              flags: routeFlags(routeOptions(saved, local)),
+              flags: routeFlags(routeOptions(saved, {})),
             },
             hasEnv: (name) => (runtime.env[name] ?? "") !== "",
             priceList: DEFAULT_PLAN_PRICE_LIST,
+            publishesPrices: async ({ baseUrl, apiKeyEnv }) => {
+              if ((runtime.env[apiKeyEnv] ?? "") === "") return undefined;
+              try {
+                const models = await apiRoute({
+                  baseUrl,
+                  apiKeyEnv,
+                }).provider.listModels();
+                return models.length === 0
+                  ? undefined
+                  : models.some(({ pricing }) => pricing !== null);
+              } catch {
+                return undefined;
+              }
+            },
           });
     if (route !== undefined) {
       const chosen = routeOptions(route, local);
@@ -1288,6 +1424,95 @@ async function guidedPipelineOptions(
 
 // The saved candidates' route with another judge. The API settings stay only
 // while a role still uses the API route.
+// A refusal for a missing route names the route saved for this repository,
+// when there is one, and why this run did not read it.
+// Whether init without a terminal keeps the stored replay instead of using
+// the saved route: the replay was made with other options, so the saved
+// route, with a judge flag alone or without it, would start a new paid replay.
+async function keepsStoredReplay(
+  global: GlobalOptions,
+  saved: ModelRoute,
+  local: PipelineCommandOptions,
+  reporter: Reporter,
+): Promise<boolean> {
+  const restartsOn = (route: ModelRoute, options: PipelineCommandOptions) =>
+    replayWouldRestart(
+      pipelineOptions(global, routeOptions(route, options), reporter),
+    );
+  if (local.judgeRoute === undefined) return restartsOn(saved, local);
+  // Left out, not set to undefined, so the saved judge stays.
+  const {
+    judgeRoute,
+    judgeModel: _model,
+    sameVendorJudge: _sameVendor,
+    ...asSaved
+  } = local;
+  return (
+    (await restartsOn(savedWithJudge(saved, judgeRoute), local)) &&
+    (await restartsOn(saved, asSaved))
+  );
+}
+
+async function namingSavedRoute(
+  error: unknown,
+  command: Command,
+  global: GlobalOptions,
+  runtime: CliRuntime,
+  reporter: Reporter,
+): Promise<unknown> {
+  if (!(error instanceof ProtocolError)) return error;
+  const judgeAlone = /^(--judge(?:-route)?) needs --route or --base-url/u.exec(
+    error.message,
+  );
+  if (error.code !== "missing_provider_configuration" && judgeAlone === null) {
+    return error;
+  }
+  const options = { repo: resolve(global.repo), store: global.store };
+  const saved = await readSavedModelRoute(options).catch(() => undefined);
+  if (saved === undefined) return error;
+  const local = command.opts<PipelineCommandOptions>();
+  const name = command.name();
+  const interactive =
+    global.output === "human" &&
+    runtime.stdin.isTTY === true &&
+    runtime.stdout.isTTY === true;
+  const reason =
+    name !== "init" && name !== "estimate"
+      ? `by ${name}, only by init and estimate`
+      : local.through !== undefined &&
+          PIPELINE_STAGES.indexOf(local.through) <
+            PIPELINE_STAGES.indexOf("replay")
+        ? "with --through before replay"
+        : local.route !== undefined ||
+            local.baseUrl !== undefined ||
+            local.apiKeyEnv !== undefined ||
+            local.header !== undefined
+          ? "when route flags are given"
+          : local.modebConfig !== undefined &&
+              (saved.route !== "api" || saved.judgeRoute !== "api")
+            ? "with --modeb-config, which confirms only through an API key"
+            : name === "init" &&
+                !interactive &&
+                (await keepsStoredReplay(
+                  global,
+                  saved,
+                  withJudgeRoute(local),
+                  reporter,
+                ))
+              ? "by init without a terminal when the replay this store holds was made with other options"
+              : "in this run";
+  const flags = routeFlags(routeOptions(saved, {}));
+  return new ProtocolError({
+    exitCode: error.exitCode,
+    code: error.code,
+    message:
+      judgeAlone === null
+        ? `${error.message} A model route is saved for this repository (${flags}); it is not read ${reason}. Pass those flags here.`
+        : `${judgeAlone[1]} needs --route or --base-url to say where candidates replay. The saved model route is not read ${reason}; pass its flags: ${flags}`,
+    remedy: error.remedy,
+  });
+}
+
 function savedWithJudge(saved: ModelRoute, judgeRoute: RouteKind): ModelRoute {
   return {
     route: saved.route,
@@ -1578,8 +1803,11 @@ const PIPELINE_ARG_OPTIONS = [
   { flag: "--route", key: "route", kind: "value" },
   { flag: "--judge-route", key: "judgeRoute", kind: "value" },
   { flag: "--judge", key: "judge", kind: "value" },
+  { flag: "--no-same-vendor-judge", key: "sameVendorJudge", kind: "off" },
+  { flag: "--judge-model", key: "judgeModel", kind: "value" },
   { flag: "--max-cost-usd", key: "maxCostUsd", kind: "value" },
   { flag: "--max-concurrency", key: "maxConcurrency", kind: "value" },
+  { flag: "--judge-concurrency", key: "judgeConcurrency", kind: "value" },
   { flag: "--pricing-file", key: "pricingFile", kind: "path" },
   { flag: "--header", key: "header", kind: "repeated" },
   { flag: "--catalog-reference", key: "catalogReference", kind: "reference" },
@@ -1589,6 +1817,7 @@ const PIPELINE_ARG_OPTIONS = [
   { flag: "--released-since", key: "releasedSince", kind: "value" },
   { flag: "--released-until", key: "releasedUntil", kind: "value" },
   { flag: "--candidate", key: "candidate", kind: "repeated" },
+  { flag: "--exclude-model", key: "excludeModel", kind: "repeated" },
   { flag: "--approved-run", key: "approvedRun", kind: "value" },
   { flag: "--evaluator", key: "evaluator", kind: "value" },
   {
@@ -1639,7 +1868,8 @@ const PIPELINE_ARG_OPTIONS = [
 ] as const satisfies readonly {
   flag: string;
   key: keyof PipelineCommandOptions;
-  kind: "value" | "path" | "reference" | "command" | "flag" | "repeated";
+  kind:
+    "value" | "path" | "reference" | "command" | "flag" | "off" | "repeated";
 }[];
 
 export function pipelineArgv(options: PipelineCommandOptions): string[] {
@@ -1648,6 +1878,10 @@ export function pipelineArgv(options: PipelineCommandOptions): string[] {
     const value = options[key];
     if (kind === "flag") {
       if (value === true) args.push(flag);
+      continue;
+    }
+    if (kind === "off") {
+      if (value === false) args.push(flag);
       continue;
     }
     if (kind === "repeated") {
@@ -1740,6 +1974,17 @@ export async function executeCli(
     if (error instanceof CommanderError) {
       if (error.exitCode === 0) return 0;
       const usage = handle.usageOutput();
+      // No command at all is missing input, not a broken command line.
+      if (error.code === "commander.help") {
+        if (reporter.mode === "human") {
+          io.stderr(usage);
+        } else {
+          io.stderr(
+            `${JSON.stringify({ code: "missing_command", message: usage.trim(), remedy: "Pass a command, for example rightmodeler init; rightmodeler --help lists them." })}\n`,
+          );
+        }
+        return 2;
+      }
       if (reporter.mode === "human") {
         io.stderr(usage);
       } else {

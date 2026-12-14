@@ -552,8 +552,11 @@ describe("helper apps on reference cases", () => {
 
     expect(human.code, human.stderr).toBe(0);
     for (const { stepId, traceKey } of derived) {
-      expect(human.stdout).toContain(
-        `stepId=${stepId}, family=${traceKey}, binding=caller_key, candidateIds=acme/small-1`,
+      expect(human.stdout).toMatch(
+        new RegExp(
+          `stepId=${stepId}, family=${traceKey}, callSite=src/lib/llm\\.ts:\\d+, currentModel=acme/large-1, binding=caller_key, candidateIds=acme/small-1`,
+          "u",
+        ),
       );
     }
   });
@@ -655,13 +658,29 @@ describe("helper apps on reference cases", () => {
       });
     }
 
-    // apply has no confirmed recommendation to act on, so it never reaches the helper.
+    // apply has no confirmed recommendation to act on, so it never reaches the helper,
+    // and names each family it left out with the run's blocker.
+    const callerKeyBlocker =
+      "Sandbox confirmation cannot target a call site that takes its functionId from the caller. Give each call its own literal functionId to confirm this family.";
+    const unconfirmedFamilies = [
+      "enrich-keywords",
+      "enrich-summary",
+      "router",
+    ].map((familyId) => ({
+      familyId,
+      blocker: callerKeyBlocker,
+    }));
     expect(await refusedDryRun(repo, "two-helpers", storeRoot)).toEqual([
       {
         code: "no_confirmed_recommendation",
-        message:
-          "No recommended family has confirmed or not-required cascade evidence.",
-        detail: null,
+        message: `No recommended family has confirmed or not-required cascade evidence. Left out: ${unconfirmedFamilies
+          .map(
+            ({ familyId }) => `${familyId}: ${callerKeyBlocker.slice(0, -1)}`,
+          )
+          .join(
+            "; ",
+          )}. To confirm a family, resolve its blocker; Mode B confirmation runs with init --modeb-config, and \`rightmodeler docs modeb\` explains it.`,
+        detail: { unconfirmedFamilies },
       },
     ]);
   });

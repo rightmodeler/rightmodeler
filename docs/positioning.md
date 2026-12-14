@@ -54,8 +54,10 @@ Text that states the mechanism stays exact.
 - **rightmodeler CLI** (on npm as `rightmodeler`, MIT). Reads the model calls your app already
   recorded, replays the recorded steps on candidate models from your provider's live catalog
   (cheaper ones by default, up to three released in the last 90 days; newer ones at any price
-  with `--include-newer`; or models you name with `--candidate`), and has a judge from a
-  different vendor, or your own evaluator, grade every answer against the output you accepted.
+  with `--include-newer`; or models you name with `--candidate`), and has a judge, or your own
+  evaluator, grade every answer against the output you accepted (an answer identical to the accepted one counts as equivalent with no judge call). By default the judge comes from
+  a different vendor; a judge on your login, or one you name, may share a vendor with a model it
+  grades, is never one of the two compared, and those results are labelled.
   Replay sends each recorded step on its own: the conversation up to that step, with the tool
   definitions and the response schema the trace recorded. The candidate's next move (text, tool
   calls or a JSON object) is graded against the one you accepted, and no tool is run. Cases with
@@ -221,8 +223,8 @@ post title, a card or a meta title.
 
 Use: the work in the loop; takes the work out of the loop, not the judgment; the final yes;
 validate, validation, validation framework for model swaps; release gate, quality floor,
-statistical lower bound, held-out cases; abstain; cheaper or newer candidate models; a judge from a
-different vendor, or your own evaluator; agreement with the outputs you accepted; draft pull
+statistical lower bound, held-out cases; abstain; cheaper or newer candidate models; a judge, or your own
+evaluator (results from a judge that shares a vendor are labelled); agreement with the outputs you accepted; draft pull
 request that changes only model identifiers; production traces; offline, never in the request
 path; confirmed end to end in a sandbox; one pinned model per step; the maintenance
 loop, on a schedule (the agent); on your word (the agent, for new candidates).

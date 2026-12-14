@@ -128,7 +128,9 @@ describe("built CLI pipeline", () => {
         candidateExecutions: 105,
         judgeCalls: 210,
       });
-      expect(projection.judgeCostUsd).toBeCloseTo(0.947028, 6);
+      // Each judge call is priced on what the judge is sent, not on the
+      // recorded conversation.
+      expect(projection.judgeCostUsd).toBeCloseTo(1.320288, 6);
       expect(stub.getHitCount()).toBe(0);
 
       const result = await runCli(["init", ...args], {

@@ -32,6 +32,14 @@ function alive(pid: number): boolean {
   }
 }
 
+// The fake claude lists Fable models, which every claude-login listing
+// names in one plan_model_excluded warning (claude-route.test.ts).
+function withoutExcluded<T extends { code: string }>(
+  warnings: readonly T[],
+): T[] {
+  return warnings.filter(({ code }) => code !== "plan_model_excluded");
+}
+
 describe("plan route runtime", () => {
   it("accepts only system or developer messages followed by one user message", () => {
     const system: ChatMessage = { role: "system", content: "s" };
@@ -110,7 +118,7 @@ describe("plan route runtime", () => {
         expect(envNames).not.toContain(name);
       }
     }
-    expect(harness.warnings).toEqual([
+    expect(withoutExcluded(harness.warnings)).toEqual([
       {
         code: "plan_route_key_withheld",
         message:
@@ -146,7 +154,7 @@ describe("plan route runtime", () => {
         envNames?.filter((name) => withheld.includes(name.toUpperCase())),
       ).toEqual([]);
     }
-    expect(harness.warnings).toEqual([
+    expect(withoutExcluded(harness.warnings)).toEqual([
       {
         code: "plan_route_key_withheld",
         message:
@@ -176,7 +184,7 @@ describe("plan route runtime", () => {
         "MAX_THINKING_TOKENS",
       ]),
     );
-    expect(harness.warnings).toEqual([]);
+    expect(withoutExcluded(harness.warnings)).toEqual([]);
   });
 
   it("books list-price cost from the recorded input tokens and the reported output tokens, as an estimate", async () => {

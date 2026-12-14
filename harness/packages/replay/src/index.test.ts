@@ -30,12 +30,14 @@ import {
   AdaptiveLimiter,
   BlockedError,
   BudgetRefusalError,
+  DEFAULT_REASONING_OUTPUT_TOKENS,
   CatalogReferenceError,
   DEFAULT_RESERVATION_STALENESS_WINDOW_MS,
   createBudget,
   createProvider,
   estimateInputTokens,
   isUsageLimit,
+  NoUsableJudgeError,
   ProviderRequestError,
   ProviderResponseError,
   releaseDateCount,
@@ -58,6 +60,7 @@ interface StubProvider {
 
 interface StubOptions {
   catalogPageSize?: number;
+  reasoningModels?: Record<string, { tokens: number; marker?: string }>;
   malformedJudgeModels?: string[];
   servedModels?: Record<string, string>;
   responseHeaders?: Record<string, string>;
@@ -117,6 +120,11 @@ const unpricedJudgeLimits = {
 async function startStub(options: StubOptions = {}): Promise<StubProvider> {
   const fixture = (await import(stubModuleUrl)) as StubProviderModule;
   return fixture.startStubProvider({ port: 0, ...options });
+}
+
+// The warnings other than the line each failed judge call adds.
+function retirements(warning: ReturnType<typeof vi.fn>): unknown[][] {
+  return warning.mock.calls.filter(([code]) => code !== "judge_call_failed");
 }
 
 function baseUrl(stub: StubProvider): string {
@@ -602,6 +610,43 @@ describe("AI Gateway catalog", () => {
       outputModalities: ["text"],
       requiresReasoning: true,
     });
+  });
+
+  it("marks a model as reasoning from any marker the list carries, and no other", async () => {
+    const catalog = await listFixtureModels();
+    expect(
+      catalog.filter((model) => model.reasons === true).map(({ id }) => id),
+    ).toEqual([
+      "alibaba/qwen-3-235b",
+      "sakana/namazu",
+      "anthropic/claude-opus-4.5",
+    ]);
+    const marked = await listFixtureModels(
+      JSON.stringify({
+        data: [
+          { id: "acme/tagged", tags: ["tool-use", "reasoning"] },
+          { id: "acme/options", reasoning_options: { effort: ["low"] } },
+          { id: "acme/parameter", supported_parameters: ["reasoning"] },
+          { id: "acme/mandatory", reasoning: { mandatory: true } },
+          { id: "acme/plain", tags: ["tool-use"], supported_parameters: [] },
+        ],
+      }),
+    );
+    expect(marked.map(({ id, reasons }) => [id, reasons])).toEqual([
+      ["acme/tagged", true],
+      ["acme/options", true],
+      ["acme/parameter", true],
+      ["acme/mandatory", true],
+      ["acme/plain", undefined],
+    ]);
+    // Only a reasoning model that cannot answer without it moves down the judge ranking.
+    expect(marked.map(({ requiresReasoning }) => requiresReasoning)).toEqual([
+      false,
+      false,
+      false,
+      true,
+      false,
+    ]);
   });
 
   it("marks variable-priced router models as unpriceable", async () => {
@@ -2486,6 +2531,83 @@ describe("budget reservation", () => {
     });
   });
 
+  it("carries only what a run on the same inputs spent without reporting, until a run on them completes or stops at its cap", async () => {
+    const spend = async (
+      id: string,
+      scope: string,
+      usd: number,
+      startedAt: string,
+      finish?: "completed",
+    ) => {
+      await createRun(store, {
+        projectId,
+        runId: id,
+        type: "init",
+        phase: "replay",
+        now: new Date(startedAt),
+      });
+      const reservation = await createBudget({
+        store,
+        projectId,
+        runId: id,
+        authorizedTotalUsd: 1,
+        scope,
+      }).reserveExecution({
+        contextTokens: 1,
+        maxOutputTokens: 0,
+        pricing: { input: usd, output: 0 },
+      });
+      await reservation.refund(usd);
+      if (finish === "completed") await completeRun(store, projectId, id);
+    };
+    const refusal = async (id: string, scope: string, startedAt: string) => {
+      await createRun(store, {
+        projectId,
+        runId: id,
+        type: "init",
+        phase: "replay",
+        now: new Date(startedAt),
+      });
+      try {
+        await createBudget({
+          store,
+          projectId,
+          runId: id,
+          authorizedTotalUsd: 0.1,
+          scope,
+        }).reserveExecution({
+          contextTokens: 1,
+          maxOutputTokens: 0,
+          pricing: { input: 0.05, output: 0 },
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof BudgetRefusalError) return error;
+        throw error;
+      }
+    };
+
+    await spend("killed", "same", 0.07, "2026-01-01T00:00:00Z");
+    await spend("other-inputs", "other", 0.09, "2026-01-01T00:01:00Z");
+    const resumed = await refusal("resumed", "same", "2026-01-01T00:02:00Z");
+    expect(resumed?.message).toBe(
+      "Budget cap is $0.1; $0.07 of it was already spent on these inputs by an earlier run that did not finish; raise it to at least $0.12 to start this execution",
+    );
+    expect(
+      await refusal("fresh", "new", "2026-01-01T00:03:00Z"),
+    ).toBeUndefined();
+    // The resumed run stopped at its cap and said so: the next run starts its own cap.
+    expect(
+      await refusal("after-cap", "same", "2026-01-01T00:04:00Z"),
+    ).toBeUndefined();
+
+    await spend("killed-again", "same", 0.07, "2026-01-01T00:05:00Z");
+    await spend("finished", "same", 0.01, "2026-01-01T00:06:00Z", "completed");
+    expect(
+      await refusal("next", "same", "2026-01-01T00:07:00Z"),
+    ).toBeUndefined();
+  });
+
   it("adopts a raised cap when a stored ledger resumes", async () => {
     const initial = createBudget({
       store,
@@ -3529,13 +3651,14 @@ describe("shortlist", () => {
         { top: 2, releasedWithin: { since }, includeNewer: true },
       );
 
+      // vendor/cheap-new is the recorded model's newer sibling, first.
       expect(without[0]?.candidates.map(({ id }) => id)).toEqual([
-        "vendor/cheap-old",
         "vendor/cheap-new",
+        "vendor/cheap-old",
       ]);
       expect(result[0]?.candidates.map(({ id }) => id)).toEqual([
-        "vendor/cheap-old",
         "vendor/cheap-new",
+        "vendor/cheap-old",
         "vendor/same-new",
         "vendor/pricier-new",
       ]);
@@ -3856,8 +3979,11 @@ describe("Mode A replay", () => {
       store,
       budget,
       concurrency,
+      ...(onJudgeNotNeeded === undefined ? {} : { onJudgeNotNeeded }),
     });
   }
+  // Set by a test that counts the cells graded with no judge call.
+  let onJudgeNotNeeded: (() => void) | undefined;
 
   const providerJudge: JudgeChat = async (request) =>
     provider.chat({
@@ -4257,14 +4383,16 @@ describe("Mode A replay", () => {
     expect(
       requests.filter(({ model }) => model === "acme/small-1"),
     ).toHaveLength(4);
-    expect([6, 8]).toContain(
+    // Each failed assessment is asked once more before it counts; a cell
+    // under way when the judge is retired is not asked again.
+    expect([12, 14, 16]).toContain(
       requests.filter(({ model }) => model === "zeta/judge-1").length,
     );
     expect(
       requests.filter(({ model }) => model === "yotta/judge-2"),
     ).toHaveLength(8);
-    expect(warning).toHaveBeenCalledOnce();
-    expect(warning.mock.calls[0]?.[1]).toContain("zeta/judge-1");
+    expect(retirements(warning)).toHaveLength(1);
+    expect(retirements(warning)[0]?.[1]).toContain("zeta/judge-1");
     expect(notes).toHaveLength(1);
     expect(notes[0]).toMatchObject({
       reconcilableTo: {
@@ -4333,13 +4461,15 @@ describe("Mode A replay", () => {
         .filter((fact) => "assessmentId" in fact)
         .every((fact) => fact.evaluatorId === "yotta/judge-2"),
     ).toBe(true);
-    expect([6, 8]).toContain(
+    // Each failed assessment is asked once more before it counts; a cell
+    // under way when the judge is retired is not asked again.
+    expect([12, 14, 16]).toContain(
       judgeModels.filter((model) => model === "zeta/judge-1").length,
     );
     expect(
       judgeModels.filter((model) => model === "yotta/judge-2"),
     ).toHaveLength(8);
-    expect(warning).toHaveBeenCalledOnce();
+    expect(retirements(warning)).toHaveLength(1);
   });
 
   it("fails over from a judge whose responses name another model", async () => {
@@ -4424,7 +4554,7 @@ describe("Mode A replay", () => {
       }),
     );
 
-    const result = await run(
+    const outcome = await run(
       cases,
       async (request) => {
         judgeModels.push(request.model);
@@ -4460,26 +4590,33 @@ describe("Mode A replay", () => {
         },
       ],
       warning,
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
     );
     const facts = await readFacts(store);
 
-    expect(result).toMatchObject({ completed: 4, blocked: [] });
+    // With the fourth judge retired no judge is usable, so the replay stops.
+    expect(outcome).toBeInstanceOf(NoUsableJudgeError);
+    expect((outcome as Error).message).toBe(
+      "No judge is usable: zeta/judge-1 (three failed calls), yotta/judge-2 (three failed calls), xray/judge-3 (three failed calls), whiskey/judge-4 (three failed calls).",
+    );
     expect(facts.filter((fact) => "assessmentId" in fact)).toHaveLength(0);
     expect(
       facts.filter((fact) => "executionId" in fact && "caseId" in fact),
     ).toHaveLength(4);
-    expect([6, 8]).toContain(
-      judgeModels.filter((model) => model === "zeta/judge-1").length,
-    );
-    expect([6, 8]).toContain(
-      judgeModels.filter((model) => model === "yotta/judge-2").length,
-    );
-    expect([6, 8]).toContain(
-      judgeModels.filter((model) => model === "xray/judge-3").length,
-    );
-    expect([6, 8]).toContain(
-      judgeModels.filter((model) => model === "whiskey/judge-4").length,
-    );
+    // Each failed assessment is asked once more before it counts; a cell
+    // under way when the judge is retired is not asked again.
+    for (const model of [
+      "zeta/judge-1",
+      "yotta/judge-2",
+      "xray/judge-3",
+      "whiskey/judge-4",
+    ]) {
+      expect([12, 14, 16]).toContain(
+        judgeModels.filter((judgeModel) => judgeModel === model).length,
+      );
+    }
     expect(judgeModels).not.toContain("unused/judge-5");
     expect(Array.from(new Set(judgeModels))).toEqual([
       "zeta/judge-1",
@@ -4487,12 +4624,11 @@ describe("Mode A replay", () => {
       "xray/judge-3",
       "whiskey/judge-4",
     ]);
-    expect(warning).toHaveBeenCalledTimes(4);
-    expect(warning).toHaveBeenNthCalledWith(
-      4,
+    expect(retirements(warning)).toHaveLength(4);
+    expect(retirements(warning)[3]).toEqual([
       "judge_unusable",
       "Judge whiskey/judge-4 is unusable after three consecutive terminal failures; no eligible fallback judge remains.",
-    );
+    ]);
   });
 
   it("bounds judge failure forensics to 300 characters", async () => {
@@ -5373,7 +5509,7 @@ describe("Mode A replay", () => {
     expect(
       assessments.every((fact) => fact.evaluatorId === "yotta/judge-2"),
     ).toBe(true);
-    expect(warning).toHaveBeenCalledTimes(1);
+    expect(retirements(warning)).toHaveLength(1);
     expect(warning).toHaveBeenCalledWith(
       "judge_unusable",
       "Judge zeta/judge-1 is unusable: it answered as another model (served zeta/judge-1-base for requested zeta/judge-1); switching to yotta/judge-2.",
@@ -5506,11 +5642,109 @@ describe("Mode A replay", () => {
       warning,
     );
 
-    expect(warning).not.toHaveBeenCalled();
+    // The failed call is named; the judge is not retired.
+    expect(warning.mock.calls.map(([code]) => code)).toEqual([
+      "judge_call_failed",
+    ]);
     expect(judgeModels).not.toContain("yotta/judge-2");
+    // The cell whose answer came from the cache is asked once more, of the
+    // same judge.
     expect(
       judgeModels.filter((model) => model === "zeta/judge-1"),
-    ).toHaveLength(8);
+    ).toHaveLength(10);
+  });
+
+  it("counts an answer identical to the accepted one as equivalent with no judge call, and judges the rest", async () => {
+    const delegate = provider;
+    // The candidate repeats the accepted answer on case-1 only.
+    provider = {
+      providerId: delegate.providerId,
+      listModels: () => delegate.listModels(),
+      chat: async (request) => {
+        const response = await delegate.chat(request);
+        const user = JSON.stringify(request.messages);
+        return user.includes("identical please")
+          ? { ...response, content: "Accepted summary" }
+          : response;
+      },
+    };
+    const counter = { calls: 0 };
+    const cases = [
+      recordedCase({
+        caseId: "case-1",
+        messages: [{ role: "user", content: "identical please" }],
+      }),
+      recordedCase({ caseId: "case-2", trajectoryId: "trajectory-2" }),
+    ];
+
+    let notNeeded = 0;
+    onJudgeNotNeeded = () => {
+      notNeeded += 1;
+    };
+    const result = await run(cases, judge(counter)).finally(() => {
+      onJudgeNotNeeded = undefined;
+    });
+
+    expect(result).toMatchObject({ completed: 2, blocked: [] });
+    // Two calls (both orders) for case-2 only.
+    expect(counter.calls).toBe(2);
+    // The identical cell is counted as graded with no judge call.
+    expect(notNeeded).toBe(1);
+    const assessments = (await readFacts(store)).filter(
+      (fact) => "assessmentId" in fact,
+    );
+    expect(assessments).toHaveLength(2);
+    const identical = assessments.filter(
+      (fact) =>
+        (fact.artifactRef as Record<string, unknown>).identicalAnswer === true,
+    );
+    expect(identical).toEqual([
+      expect.objectContaining({
+        evaluatorId: "identical-answer",
+        metricName: "replacement-quality",
+        score: 1,
+        passed: true,
+        rubricVersion: "identical-answer-v1",
+        artifactRef: { identicalAnswer: true, verdict: "equivalent" },
+      }),
+    ]);
+  });
+
+  it("sends an empty answer to the judge when the accepted answer is empty too", async () => {
+    const delegate = provider;
+    // A finished, empty answer: not cut off at the limit, so it is graded.
+    provider = {
+      providerId: delegate.providerId,
+      listModels: () => delegate.listModels(),
+      chat: async (request) => {
+        const response = await delegate.chat(request);
+        return {
+          ...response,
+          content: "",
+          finishReason: "stop",
+          usage: { ...response.usage, outputTokens: 5 },
+        };
+      },
+    };
+    const counter = { calls: 0 };
+
+    const result = await run(
+      [recordedCase({ referenceOutput: "" })],
+      judge(counter),
+    );
+
+    expect(result).toMatchObject({ completed: 1, blocked: [] });
+    expect(counter.calls).toBe(2);
+    const assessments = (await readFacts(store)).filter(
+      (fact) => "assessmentId" in fact,
+    );
+    expect(
+      assessments.filter(
+        (fact) =>
+          (fact.artifactRef as Record<string, unknown>).identicalAnswer ===
+          true,
+      ),
+    ).toEqual([]);
   });
 
   it("converts the recorded request to provider wire messages with only the model swapped", async () => {
@@ -5575,6 +5809,107 @@ describe("Mode A replay", () => {
     });
     expect(judgeCounter.calls).toBe(0);
     expect(facts.some((fact) => "assessmentId" in fact)).toBe(false);
+  });
+
+  it("gives a candidate the list marks as reasoning room above the case's output limit", async () => {
+    await stub.close();
+    stub = await startStub({
+      reasoningModels: { "acme/small-1": { tokens: 1_000, marker: "tags" } },
+    });
+    provider = createProvider({
+      providerId: "stub-provider",
+      baseUrl: baseUrl(stub),
+      apiKeyEnv: "REPLAY_TEST_API_KEY",
+      maxConcurrency: 4,
+    });
+    const delegate = provider;
+    const requests: Parameters<ProviderClient["chat"]>[0][] = [];
+    provider = {
+      providerId: delegate.providerId,
+      listModels: () => delegate.listModels(),
+      chat: (request) => {
+        requests.push(request);
+        return delegate.chat(request);
+      },
+    };
+    const inputCase = recordedCase();
+
+    const result = await run([inputCase]);
+
+    expect(requests[0]?.maxOutputTokens).toBe(
+      inputCase.maxOutputTokens + DEFAULT_REASONING_OUTPUT_TOKENS,
+    );
+    expect(result.outputLimitUsedUp).toEqual([]);
+    expect(await readFacts(store)).toContainEqual(
+      expect.objectContaining({
+        terminalOutcome: "success",
+        attribution: "ok",
+      }),
+    );
+  });
+
+  it("records a text answer that ends at the output limit with nothing in it as no answer, and does not judge it", async () => {
+    await stub.close();
+    stub = await startStub({
+      reasoningModels: { "acme/small-1": { tokens: 100_000, marker: "tags" } },
+    });
+    provider = createProvider({
+      providerId: "stub-provider",
+      baseUrl: baseUrl(stub),
+      apiKeyEnv: "REPLAY_TEST_API_KEY",
+      maxConcurrency: 4,
+    });
+    const judgeCounter = { calls: 0 };
+    const inputCase = recordedCase();
+
+    const result = await run([inputCase], judge(judgeCounter));
+
+    expect(result.outputLimitUsedUp).toEqual([
+      {
+        stepId: "step-1",
+        caseId: inputCase.caseId,
+        candidateId: "acme/small-1",
+      },
+    ]);
+    expect(await readFacts(store)).toContainEqual(
+      expect.objectContaining({
+        terminalOutcome: "failure",
+        finalOutput: "",
+        attribution: "silent-failure",
+      }),
+    );
+    expect(judgeCounter.calls).toBe(0);
+  });
+
+  it("records an empty text answer cut off at the limit as no answer when the list marks no reasoning", async () => {
+    const delegate = provider;
+    provider = {
+      providerId: delegate.providerId,
+      listModels: () => delegate.listModels(),
+      chat: async (request) => {
+        const response = {
+          content: "",
+          usage: {
+            inputTokens: 64,
+            outputTokens: request.maxOutputTokens ?? 0,
+          },
+          costUsd: 0.0001,
+          costIsEstimate: false,
+          finishReason: "length",
+        };
+        await request.onAttempt?.({ outcome: "completed", ...response });
+        return response;
+      },
+    };
+    const judgeCounter = { calls: 0 };
+
+    const result = await run([recordedCase()], judge(judgeCounter));
+
+    expect(result.outputLimitUsedUp).toHaveLength(1);
+    expect(await readFacts(store)).toContainEqual(
+      expect.objectContaining({ attribution: "silent-failure" }),
+    );
+    expect(judgeCounter.calls).toBe(0);
   });
 
   it("classifies whitespace output with zero usage as silent failure", async () => {
@@ -6140,11 +6475,161 @@ describe("Mode A replay", () => {
       return judgeReply('{"verdict":');
     };
 
-    await run(numberedCases(3), chat, 1, "zeta/judge-1", rankedJudges);
+    // Both judges are then retired, so the replay stops.
+    await expect(
+      run(numberedCases(3), chat, 1, "zeta/judge-1", rankedJudges),
+    ).rejects.toThrow(
+      "No judge is usable: zeta/judge-1 (rate limited), yotta/judge-2 (three failed calls).",
+    );
 
     expect(await retirementNotes()).toEqual({
       "zeta/judge-1": "rate_limited",
       "yotta/judge-2": "three_consecutive_terminal_failures",
+    });
+  });
+
+  // Exhaustive over judges {1, 2} x cause {rate limited, unparsable answer}:
+  // with no usable judge the replay stops before more candidate calls, and
+  // the next run, once the cause is gone, grades every cell, keeping the calls
+  // already made. No retirement outlives its run.
+  describe("when no judge is usable (exhaustive)", () => {
+    const causes = ["rate limited", "unparsable"] as const;
+    const failing: JudgeChat = async (request) => {
+      if (currentCause === "rate limited") {
+        throw new BlockedError({
+          kind: "rate-limit",
+          status: 429,
+          observedCeiling: 1,
+        });
+      }
+      return judgeReply(`{"verdict": "${request.model}`);
+    };
+    let currentCause: (typeof causes)[number] = "rate limited";
+
+    async function replay(
+      count: 1 | 2,
+      chat: JudgeChat,
+      run: string,
+      cases: RecordedCase[],
+      warning?: (code: string, message: string) => void,
+    ) {
+      const catalog = await provider.listModels();
+      const candidate = catalog.find((model) => model.id === "acme/small-1")!;
+      return replayModeA({
+        steps: [step()],
+        cases,
+        candidates: [
+          {
+            stepId: "step-1",
+            candidates: [candidate],
+            droppedByTop: 0,
+            droppedFreeModels: 0,
+            droppedByOutputCeiling: 0,
+            droppedByReleaseWindow: 0,
+          },
+        ],
+        provider,
+        judge: {
+          chat,
+          rankedModels: rankedJudges.slice(0, count),
+          ...(warning === undefined ? {} : { warning }),
+        },
+        store,
+        budget: createBudget({
+          store,
+          projectId,
+          runId: run,
+          authorizedTotalUsd: 1,
+        }),
+        concurrency: 1,
+      });
+    }
+
+    const candidateCalls = () =>
+      stub.getRequests().filter(({ model }) => model === "acme/small-1").length;
+
+    for (const count of [1, 2] as const) {
+      for (const cause of causes) {
+        it(`${count} judge(s), ${cause}: stops with no_usable_judge, and the next run recovers`, async () => {
+          currentCause = cause;
+          const cases = numberedCases(12);
+          const before = candidateCalls();
+          let atLastRetirement: number | undefined;
+
+          const error = await replay(
+            count,
+            failing,
+            "run-1",
+            cases,
+            (_code, message) => {
+              if (message.includes("no eligible fallback judge remains")) {
+                atLastRetirement = candidateCalls();
+              }
+            },
+          ).then(
+            () => undefined,
+            (reason: unknown) => reason,
+          );
+
+          expect(error).toBeInstanceOf(NoUsableJudgeError);
+          const reason =
+            cause === "rate limited" ? "rate limited" : "three failed calls";
+          expect((error as Error).message).toBe(
+            `No judge is usable: ${rankedJudges
+              .slice(0, count)
+              .map(({ judgeModel }) => `${judgeModel} (${reason})`)
+              .join(", ")}.`,
+          );
+          // After the last judge is retired, at most the one candidate call
+          // already under way finishes.
+          expect(atLastRetirement).toBeDefined();
+          expect(candidateCalls() - atLastRetirement!).toBeLessThanOrEqual(1);
+
+          // Every retirement holds for its own run only: the next run grades
+          // every cell and asks no candidate call again for the cells made.
+          const rerun = await replay(count, judge(), "run-2", cases);
+          expect(rerun.blocked).toEqual([]);
+          expect(candidateCalls() - before).toBe(cases.length);
+          const graded = (await readFacts(store)).filter(
+            (fact) => "assessmentId" in fact && fact.passed === true,
+          );
+          expect(graded).toHaveLength(cases.length);
+        });
+      }
+    }
+
+    it("uses a judge retired in an earlier run again, whatever retired it", async () => {
+      currentCause = "unparsable";
+      await replay(2, failing, "run-0", numberedCases(12, 100)).then(
+        () => undefined,
+        () => undefined,
+      );
+      const cases = numberedCases(12);
+
+      const result = await replay(2, judge(), "run-1", cases);
+
+      expect(result.blocked).toEqual([]);
+      const graded = (await readFacts(store)).filter(
+        (fact) => "assessmentId" in fact && fact.passed === true,
+      );
+      expect(graded).toHaveLength(cases.length);
+    });
+
+    it("grades a cell whose judge answer fails once and then parses", async () => {
+      let calls = 0;
+      const equivalent = judge();
+      const once: JudgeChat = async (request) => {
+        calls += 1;
+        return calls <= 2 ? judgeReply("not json") : equivalent(request);
+      };
+
+      const result = await replay(1, once, "run-1", numberedCases(1));
+
+      expect(result.blocked).toEqual([]);
+      expect(
+        (await readFacts(store)).filter((fact) => "assessmentId" in fact),
+      ).toHaveLength(1);
+      expect(calls).toBe(4);
     });
   });
 

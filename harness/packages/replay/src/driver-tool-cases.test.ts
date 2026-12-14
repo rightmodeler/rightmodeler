@@ -362,7 +362,7 @@ async function judgeSpend() {
 const RENDERED_CALL = 'tool call: lookup_order {"orderId":"ORD-1"}';
 
 describe("Mode A replay of tool and JSON cases", () => {
-  it("sends the tool history with the recorded tools and judges a matching call in both orders", async () => {
+  it("sends the tool history with the recorded tools and counts a call that renders as the accepted one as identical, with no judge call", async () => {
     const provider = fakeProvider({
       toolCalls: calls(["lookup_order", '{ "orderId": "ORD-1" }']),
     });
@@ -411,6 +411,98 @@ describe("Mode A replay of tool and JSON cases", () => {
         },
       }),
     ]);
+    // The candidate's arguments are spaced differently and its call id
+    // differs, but the judge would be shown the same line: no judge call.
+    expect(judge.requests).toHaveLength(0);
+    expect(facts.assessments).toEqual([
+      expect.objectContaining({
+        passed: true,
+        evaluatorId: "identical-answer",
+        artifactRef: { identicalAnswer: true, verdict: "equivalent" },
+      }),
+    ]);
+    expect(await judgeSpend()).toHaveLength(0);
+  });
+
+  it("shows the judge the conversation since the last user message when the step follows a tool result, and only then", async () => {
+    const afterResult = toolCase({
+      caseId: "after-result",
+      trajectoryId: "t-after",
+      messages: [
+        { role: "user", content: "Where is ORD-2?" },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "call_1",
+              type: "function",
+              function: {
+                name: "lookup_order",
+                arguments: '{"orderId":"ORD-2"}',
+              },
+            },
+          ],
+        },
+        {
+          role: "tool",
+          tool_call_id: "call_1",
+          content: '{"orderId":"ORD-2","status":"shipped"}',
+        },
+      ],
+      referenceOutput: { role: "assistant", content: "ORD-2 has shipped." },
+    });
+    const judge = fakeJudge();
+
+    await run(
+      [afterResult],
+      fakeProvider({ content: "ORD-2 shipped; no tracking number was given." }),
+      judge,
+      { validate: schemaCheck },
+    );
+
+    expect(judge.requests).toHaveLength(2);
+    for (const judgeRequest of judge.requests) {
+      expect(fenced(judgeRequest, "TASK")).toBe(
+        [
+          afterResult.task,
+          "",
+          "Conversation since the last user message, with the tool results the answer can rely on:",
+          "user: Where is ORD-2?",
+          'tool call: lookup_order {"orderId":"ORD-2"}',
+          'tool result (lookup_order): {"orderId":"ORD-2","status":"shipped"}',
+        ].join("\n"),
+      );
+    }
+
+    // A first step, with no tool result yet, keeps its task as it was.
+    const first = fakeJudge();
+    await run(
+      [toolCase({ caseId: "first", trajectoryId: "t-first" })],
+      fakeProvider({
+        toolCalls: calls(["lookup_order", '{"orderId":"ORD-3"}']),
+      }),
+      first,
+      { validate: schemaCheck },
+    );
+    expect(first.requests).toHaveLength(2);
+    for (const judgeRequest of first.requests) {
+      expect(fenced(judgeRequest, "TASK")).toBe(toolCase().task);
+    }
+  });
+
+  it("judges a call that differs from the accepted one in both orders", async () => {
+    const judge = fakeJudge();
+
+    await run(
+      [toolCase()],
+      fakeProvider({
+        toolCalls: calls(["lookup_order", '{ "orderId": "ORD-2" }']),
+      }),
+      judge,
+      { validate: schemaCheck },
+    );
+
     expect(judge.requests).toHaveLength(2);
     // Both orders, which the judge sends in parallel.
     expect(
@@ -427,12 +519,13 @@ describe("Mode A replay of tool and JSON cases", () => {
         .sort(),
     ).toEqual([false, true]);
     for (const judgeRequest of judge.requests) {
-      expect(fenced(judgeRequest, "TASK")).toBe(recorded.task);
       expect(fenced(judgeRequest, "REFERENCE")).toBe(RENDERED_CALL);
-      expect(fenced(judgeRequest, "CANDIDATE")).toBe(RENDERED_CALL);
+      expect(fenced(judgeRequest, "CANDIDATE")).toBe(
+        'tool call: lookup_order {"orderId":"ORD-2"}',
+      );
     }
-    expect(facts.assessments).toEqual([
-      expect.objectContaining({ passed: true, evaluatorId: "neutral/judge" }),
+    expect((await ledger()).assessments).toEqual([
+      expect.objectContaining({ evaluatorId: "neutral/judge" }),
     ]);
     expect(await judgeSpend()).toHaveLength(2);
   });
@@ -514,17 +607,28 @@ describe("Mode A replay of tool and JSON cases", () => {
   it("judges JSON that fits the schema, with both answers as canonical JSON", async () => {
     const judge = fakeJudge();
 
-    await run([jsonCase()], fakeProvider({ content: '{"total": 12}' }), judge, {
+    await run([jsonCase()], fakeProvider({ content: '{"total": 13}' }), judge, {
       validate: schemaCheck,
     });
 
     const facts = await ledger();
-    expect(facts.executions[0]!.finalOutput).toBe('{"total": 12}');
+    expect(facts.executions[0]!.finalOutput).toBe('{"total": 13}');
     expect(judge.requests).toHaveLength(2);
     for (const judgeRequest of judge.requests) {
       expect(fenced(judgeRequest, "REFERENCE")).toBe('{"total":12}');
-      expect(fenced(judgeRequest, "CANDIDATE")).toBe('{"total":12}');
+      expect(fenced(judgeRequest, "CANDIDATE")).toBe('{"total":13}');
     }
+
+    // The same JSON in another spacing renders as the accepted one: no
+    // judge call.
+    const identical = fakeJudge();
+    await run(
+      [jsonCase({ caseId: "same", trajectoryId: "t-same" })],
+      fakeProvider({ content: '{"total": 12}' }),
+      identical,
+      { validate: schemaCheck },
+    );
+    expect(identical.requests).toHaveLength(0);
   });
 
   it.each([
@@ -621,7 +725,10 @@ describe("Mode A replay of tool and JSON cases", () => {
             {
               id: "call_1",
               type: "function",
-              function: { name: "cancel_order", arguments: "{}" },
+              function: {
+                name: "cancel_order",
+                arguments: '{"orderId":"ORD-9"}',
+              },
             },
           ],
         },
@@ -702,10 +809,10 @@ describe("Mode A replay of tool and JSON cases", () => {
         const asked = request.messages.at(-1)!.content;
         const response: ChatResponse = {
           content: "",
-          toolCalls: calls([
-            asked === "Where is ORD-1?" ? "lookup_order" : "cancel_order",
-            '{"orderId":"ORD-1"}',
-          ]),
+          toolCalls:
+            asked === "Where is ORD-1?"
+              ? calls(["lookup_order", '{"orderId":"ORD-2"}'])
+              : calls(["cancel_order", '{"orderId":"ORD-1"}']),
           usage: { inputTokens: 10, outputTokens: 5 },
           costUsd: 0.000_01,
           costIsEstimate: false,
@@ -743,7 +850,9 @@ describe("Mode A replay of tool and JSON cases", () => {
       ].sort(),
     );
     expect(judge.requests).toHaveLength(2);
-    expect(fenced(judge.requests[0]!, "CANDIDATE")).toBe(RENDERED_CALL);
+    expect(fenced(judge.requests[0]!, "CANDIDATE")).toBe(
+      'tool call: lookup_order {"orderId":"ORD-2"}',
+    );
   });
 
   it("without a judge, writes no assessment for invalid output and still counts a cut-off answer as no answer", async () => {
@@ -847,7 +956,7 @@ describe("Mode A replay of tool and JSON cases", () => {
     await run(
       [recorded],
       fakeProvider({
-        toolCalls: calls(["file_ticket", '{"field_0":"refund"}']),
+        toolCalls: calls(["file_ticket", '{"field_0":"refund later"}']),
       }),
       judge,
       { validate: schemaCheck, budget },

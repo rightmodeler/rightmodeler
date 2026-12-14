@@ -467,6 +467,16 @@ export async function startGithubStub({
       return true;
     }
 
+    if (pathname === "/__test/ready") {
+      if (pull === undefined) {
+        json(response, 404, { message: "Pull request not found" });
+        return true;
+      }
+      pull.draft = false;
+      json(response, 200, pullResponse(repo, pull));
+      return true;
+    }
+
     if (pathname === "/__test/merge" || pathname === "/__test/close") {
       if (pull === undefined) {
         json(response, 404, { message: "Pull request not found" });

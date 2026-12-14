@@ -46,7 +46,7 @@ Reviewers:
 - Team reviewers need a repository owned by an organization, and every reviewer needs access to the repository.
 - GitHub does not request code owners on draft pull requests by itself, so every review request on the draft comes from `apply`.
 
-The branch is `<prefix>swap-<family>-<digest prefix>`, where the prefix is the one most common among the repository's recent branches, or `rightmodeler/` when no branch has one. The title is `perf(models): swap <families>` when the repository uses conventional commits, and `Swap <families> models` otherwise. The body is the repository's pull request template, if it has one, followed by the `## Rightmodeler evidence` table: revision, corpus version, and per family the decision, evaluators, cascade status, worst-case bound, models, cost per case, latency, caps and case IDs. Case IDs are SHA-256 digests of the replayed cases, never prompts. With `--code-graph <path>`, a `## Code context (Graphify)` section for the swapped call sites follows the table; the owners it lists are never requested as reviewers.
+The branch is `<prefix>swap-<family>-<digest prefix>`, where the prefix is the one most common among the repository's recent branches, or `rightmodeler/` when no branch has one. The title is `perf(models): swap <families>` when the repository uses conventional commits, and `Swap <families> models` otherwise. The body is the repository's pull request template, if it has one, followed by the `## Rightmodeler evidence` table: revision, corpus version, and per family the decision, evaluators, cascade status, worst-case bound, models (when a family's call sites record different models, the From cell names each with its number of call sites), cost per case, latency, caps and case IDs. Case IDs are SHA-256 digests of the replayed cases, never prompts. With `--code-graph <path>`, a `## Code context (Graphify)` section for the swapped call sites follows the table; the owners it lists are never requested as reviewers.
 
 A family shown as `recommend (report only)` cleared every release gate with a candidate whose list price is above the recorded model's, so `apply` leaves it out: when every recommended family is report only, it refuses with `candidate_costs_more`; otherwise the other families proceed, and the `dry_run`, `applied` and `existing` results name the ones left out in `reportOnlyFamilies`. To make such a change, edit the model identifier by hand.
 
@@ -56,7 +56,9 @@ A family shown as `recommend (report only)` cleared every release gate with a ca
 - A key into a lookup table of yours that is written exactly as a catalog id, as in `model: modelFor("acme/large-1")` with a table keyed by model ids, looks the same as a helper that passes the id on, so `apply` replaces the key with the candidate's id, which the table may not hold. Check the table in the draft pull request.
 - A provider method, as in `openai.chat("...")` or `gateway.languageModel("...")`, and a template literal are not edited (`model_outside_call`).
 
-Rerunning `apply` for the same evidence returns the same open pull request with `status: "existing"` and requests reviewers again only if the first attempt left no record of them.
+Rerunning `apply` for the same swap set (the same families, recorded models and candidates) on the same traces returns the same pull request with `status: "existing"`, even after a new commit or after `main` moves, and requests reviewers again only if the first attempt left no record of them. A store written before 0.8.2 matches its earlier pull requests only on the same commit.
+
+When `apply` opens a pull request while another draft that it opened for any of the same families is still open, for example because the recommendation moved to another model, moved back, or new traces were measured, it comments on that draft with a link to the pull request it now proposes and closes it. A pull request that a person marked ready for review stays open and gets the comment only. A merged or closed pull request is left alone, and a pull request that rightmodeler did not open is never touched. The `applied` and `existing` results list those pull requests in `supersededPullRequests` (`action` is `closed` or `commented`), and each one prints a `pull_request_superseded` warning; a dry run lists what it would do (`close` or `comment`) and writes nothing. A rerun of `apply` finishes a close that an earlier run did not. Pass `--keep-open-drafts` to leave earlier drafts open. A draft closed this way is not a rejection: if a later run recommends its swap set again, `apply` proposes it again.
 
 ## Refusal codes
 
@@ -66,10 +68,11 @@ Apply:
 
 - `candidate_price_unknown`: the stored evidence does not carry the list price of a validated candidate, or of the recorded model at any call site of its family, so rightmodeler cannot show that the swap does not cost more. Run `init` again to refresh the evidence. A call site with no recorded price does not refuse on its own: the candidate is compared with the call sites that record one.
 - `candidate_costs_more`: every validated candidate costs more than the recorded model at a call site that records a price, so the result is report only and no pull request is opened. `detail.families` gives each family's candidate and both list prices in USD per million tokens.
-- `no_confirmed_recommendation`: no recommended family has confirmed or not-required cascade evidence. A family whose replayed steps follow the model's own earlier tool calls needs confirmation, so it shows `recommend (unconfirmed)` and is left out until `confirm` runs with `--modeb-config` (see [Mode B](modeb.md)).
+- `no_confirmed_recommendation`: no recommended family has confirmed or not-required cascade evidence. A family whose replayed steps follow the model's own earlier tool calls needs confirmation, so it shows `recommend (unconfirmed)` and is left out until `confirm` runs with `--modeb-config` (see [Mode B](modeb.md)). The message and `detail.unconfirmedFamilies` name each such family with its blocker. When other families proceed, the `dry_run`, `applied` and `existing` results name the unconfirmed ones the same way in `unconfirmedFamilies`, present only when there is one.
 - `release_gate_failed`: at least one release gate is not green.
 - `inconsistent_evidence`: the selected families do not share one evidence revision, corpus and gate policy.
-- `previously_rejected`: this evidence and swap set was previously rejected and needs new evidence before it can be proposed again.
+- `previously_rejected`: an earlier pull request, named in the message and in `detail.prNumber`, proposed this swap set on the same traces and was closed without merging. Run `init` with new traces, or name another model with `--candidate`.
+- `previously_rolled_back`: an earlier pull request merged this swap set and `rollback` restored the files (`detail.prNumber` and `detail.rollbackPrNumber`). Run `init` with new traces, or name another model with `--candidate`.
 - `stale_evidence`: the evidence revision does not match the repository `HEAD`, or the remote base moved beyond it; re-prove before applying.
 - `detached_head`: the repository has no current branch to use as the pull request base.
 - `dirty_worktree`: a file the swap touches has uncommitted changes; commit or stash them before applying.
@@ -103,10 +106,13 @@ Rollback:
 Each `watch` run makes one pass over one pull request under a lock kept in the store, so overlapping runs do not act twice. Run it on a schedule or from repository events. A pass:
 
 - records a merge and ends watching;
-- records a close without merge as a rejection and ends watching, after which `apply` refuses that swap with `previously_rejected`;
-- answers each human review and comment once with the stored evidence for the families it names, else for the families in the file it comments on, else for every family in the pull request;
-- marks families for re-proof when a reviewer requests changes, or when the base branch changes a swapped file, and says so in a comment; the re-proof itself happens on the next pipeline run;
-- on a failing check run or commit status, comments once, and if a check with the same name fails again under a new run on the same head commit, closes the pull request.
+- records a close without merge as a rejection and ends watching, after which `apply` refuses that swap with `previously_rejected`; a draft that `apply` closed because a later draft replaced it ends watching with the reason `superseded` instead;
+- prints a `pull_request_superseded` warning on every pass over a pull request that a later draft replaced, naming the new pull request;
+- answers each human review and comment once with the stored evidence for the families it names, else for the families in the file it comments on, else for every family in the pull request; when the latest run no longer recommends a family's swap, or recommends another model than the pull request, the reply says so in one line before that family's table, and a family with no graded cases says so instead of an empty table;
+- when a reviewer requests changes, says in a comment that rightmodeler does not read review text and that the next `init` run checks the families again, replaying them only if the code, the traces or the candidates changed and otherwise reusing the stored evidence;
+- when the base branch changes a swapped file, marks the families for re-proof and says so in a comment; the re-proof itself happens on the next `init` run;
+- after either, posts the result of the first `init` run that finished after it once, for each family: its decision, the trials that passed, and whether it still matches the pull request;
+- on a failing check run or commit status, comments once, and if a check with the same name fails again under a new run on the same head commit, closes the pull request. A cancelled check run is ignored, like a neutral or skipped one.
 
 Exit codes:
 

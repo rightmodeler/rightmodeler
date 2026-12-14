@@ -518,6 +518,15 @@ function normalizeModel(
     maxOutputTokens,
     outputModalities,
     requiresReasoning: reasoning.mandatory === true,
+    // Any reasoning marker the list carries: a reasoning field, a "reasoning" tag,
+    // reasoning options, or a "reasoning" parameter.
+    ...((model.reasoning !== undefined && model.reasoning !== null) ||
+    (Array.isArray(model.tags) && model.tags.includes("reasoning")) ||
+    (model.reasoning_options !== undefined &&
+      model.reasoning_options !== null) ||
+    supported.includes("reasoning")
+      ? { reasons: true }
+      : {}),
   };
   return {
     entry,
@@ -664,6 +673,9 @@ function joinCatalogReference(
       requiresReasoning: declaresReasoning
         ? entry.requiresReasoning
         : match.requiresReasoning,
+      ...(entry.reasons === true || match.reasons === true
+        ? { reasons: true }
+        : {}),
       releasedAt: match.releasedAt ?? entry.releasedAt,
     });
   }

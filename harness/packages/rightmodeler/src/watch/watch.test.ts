@@ -273,9 +273,16 @@ async function remediationEvidenceArtifacts(
 async function createHarness({
   tokenLogin,
   tokenKind,
+  openedSwaps,
 }: {
   tokenLogin?: string;
   tokenKind?: "classic" | "installation" | "fine-grained";
+  // What apply 0.8.2 and later records on the opened fact; 0.8.1 recorded none.
+  openedSwaps?: readonly {
+    familyId: string;
+    fromModel: string;
+    toModel: string;
+  }[];
 } = {}): Promise<Harness> {
   const root = await mkdtemp(join(tmpdir(), "rightmodeler-watch-"));
   temporaryDirectories.push(root);
@@ -353,7 +360,12 @@ async function createHarness({
     },
     runSpecDigest,
     createdAt: "2026-01-01T00:00:00.000Z",
-    detail: { branch: "rightmodeler/swap", title: "Swap model", remediation },
+    detail: {
+      branch: "rightmodeler/swap",
+      title: "Swap model",
+      remediation,
+      ...(openedSwaps === undefined ? {} : { swaps: [...openedSwaps] }),
+    },
   });
   return {
     root,
@@ -462,6 +474,38 @@ describe("watchOnce", () => {
     expect((await watchOnce(watchInput(harness))).status).toBe("quiet");
   });
 
+  it("keeps the same-vendor label in its evidence reply, and only where the verdict carries it", async () => {
+    for (const sameVendorJudge of [undefined, ["candidate"] as const]) {
+      const harness = await createHarness();
+      await control(harness.stub, "/__test/reviews", {
+        ...repository,
+        pullNumber: harness.prNumber,
+        user: "owner",
+        state: "COMMENTED",
+        body: "Open question: what evidence supports summarize?",
+      });
+      await watchOnce({
+        ...watchInput(harness),
+        verdicts: harness.verdicts.map((verdict) =>
+          sameVendorJudge === undefined
+            ? verdict
+            : { ...verdict, sameVendorJudge },
+        ),
+      });
+      const [comment] = postedComments(harness.stub, harness.prNumber);
+      const body = String(
+        (comment?.body as Record<string, unknown> | undefined)?.body,
+      );
+      if (sameVendorJudge === undefined) {
+        expect(body).not.toContain("same vendor");
+      } else {
+        expect(body).toContain(
+          "This decision was graded by a judge from the same vendor as the candidate. That judge is never one of the two models compared.",
+        );
+      }
+    }
+  });
+
   it("answers an unhandled human issue comment without magic wording", async () => {
     const harness = await createHarness();
     await control(harness.stub, "/__test/issue-comments", {
@@ -540,7 +584,112 @@ describe("watchOnce", () => {
     ).toHaveLength(1);
   });
 
-  it("marks affected verdicts and acknowledges changes requested once", async () => {
+  // Exhaustive over how the latest verdict relates to the pull request's own evidence.
+  it.each([
+    {
+      case: "same model",
+      openedTo: "acme/small-1",
+      decision: "recommend",
+      graded: true,
+      line: undefined,
+    },
+    {
+      case: "0.8.1 fact, still recommended",
+      openedTo: undefined,
+      decision: "recommend",
+      graded: true,
+      line: undefined,
+    },
+    {
+      case: "model moved",
+      openedTo: "acme/max-2",
+      decision: "recommend",
+      graded: true,
+      line: "The latest run recommends `acme/small-1` for summarize, not `acme/max-2` as in this pull request.",
+    },
+    {
+      case: "no longer recommended",
+      openedTo: "acme/small-1",
+      decision: "reject",
+      graded: true,
+      line: "The latest run no longer recommends a swap for summarize: its decision is reject.",
+    },
+    {
+      case: "0.8.1 fact, no longer recommended",
+      openedTo: undefined,
+      decision: "reject",
+      graded: true,
+      line: "The latest run no longer recommends a swap for summarize: its decision is reject.",
+    },
+    {
+      case: "no graded cases",
+      openedTo: "acme/small-1",
+      decision: "recommend",
+      graded: false,
+      line: undefined,
+    },
+  ] as const)(
+    "exhaustive: an evidence reply when $case",
+    async ({ openedTo, decision, graded, line }) => {
+      const harness = await createHarness(
+        openedTo === undefined
+          ? {}
+          : {
+              openedSwaps: [
+                { familyId, fromModel: "acme/max-1", toModel: openedTo },
+              ],
+            },
+      );
+      const base = harness.verdicts[0]!;
+      const latest: ApplyVerdict = {
+        ...base,
+        verdict: {
+          ...base.verdict,
+          decision,
+          ...(graded ? {} : { evaluatorKinds: [] }),
+        } as FamilyVerdict,
+      };
+      const stored = await harness.store.get(verdictKey("project", familyId));
+      await harness.store.compareAndSwap(
+        verdictKey("project", familyId),
+        stored!.version,
+        Buffer.from(JSON.stringify(latest.verdict), "utf8"),
+        stored!.fenceToken,
+      );
+      await control(harness.stub, "/__test/issue-comments", {
+        ...repository,
+        pullNumber: harness.prNumber,
+        author: "owner",
+        body: "why this model?",
+      });
+
+      await watchOnce({ ...watchInput(harness), verdicts: [latest] });
+
+      const body = String(
+        (
+          postedComments(harness.stub, harness.prNumber)[0]!.body as Record<
+            string,
+            unknown
+          >
+        ).body,
+      );
+      const [first] = body.split("\n");
+      if (line === undefined) {
+        expect(first).toBe("### summarize");
+      } else {
+        expect(first).toBe(line);
+        expect(body).toContain("\n\n### summarize");
+      }
+      if (graded) {
+        expect(body).toContain("| Decision | Evaluator |");
+      } else {
+        expect(body).not.toContain("| Decision | Evaluator |");
+        expect(body).toContain("No graded cases in the latest run.");
+      }
+    },
+  );
+
+  it("acknowledges changes requested once, saying what the next run does, without forcing a new replay", async () => {
     const harness = await createHarness();
     await control(harness.stub, "/__test/reviews", {
       ...repository,
@@ -558,14 +707,15 @@ describe("watchOnce", () => {
 
     const stored = await harness.store.get(verdictKey("project", familyId));
     expect(stored).not.toBeNull();
+    // Only a change to the code, the traces or the candidates replays again.
     expect(
       JSON.parse(Buffer.from(stored!.body).toString("utf8")),
-    ).toMatchObject({
-      familyId,
-      reproof_requested: true,
-      reproof_request_ids: [`review:${harness.prNumber}:1`],
-    });
-    expect(postedComments(harness.stub, harness.prNumber)).toHaveLength(1);
+    ).not.toHaveProperty("reproof_request_ids");
+    const comments = postedComments(harness.stub, harness.prNumber);
+    expect(comments).toHaveLength(1);
+    expect(String((comments[0]!.body as Record<string, unknown>).body)).toMatch(
+      /^Noted\. rightmodeler does not read review text\. The next `init` run checks summarize again: .* Its result will be posted here\./u,
+    );
     expect(
       (await lifecycleEvents(harness.store)).filter(
         ({ kind }) => kind === "reproof_started",
@@ -573,25 +723,68 @@ describe("watchOnce", () => {
     ).toHaveLength(1);
   });
 
-  it.each(["changes_requested", "base_branch_advanced"] as const)(
+  it("posts the result of the run after changes requested once and leaves reproving", async () => {
+    const harness = await createHarness();
+    await control(harness.stub, "/__test/reviews", {
+      ...repository,
+      pullNumber: harness.prNumber,
+      user: "owner",
+      state: "CHANGES_REQUESTED",
+      body: "Please try another model.",
+    });
+    const before = new Date(Date.now() - 60_000).toISOString();
+    const earlierRun = {
+      ...watchInput(harness),
+      latestRun: { startedAt: before },
+    };
+    await expect(watchOnce(earlierRun)).resolves.toMatchObject({
+      phase: "reproving",
+    });
+    await expect(watchOnce(earlierRun)).resolves.toMatchObject({
+      status: "quiet",
+      phase: "reproving",
+    });
+
+    const laterRun = {
+      ...watchInput(harness),
+      latestRun: { startedAt: new Date(Date.now() + 60_000).toISOString() },
+    };
+    await expect(watchOnce(laterRun)).resolves.toMatchObject({
+      status: "actions_taken",
+      phase: "open",
+      actions: [
+        {
+          type: "reproof_reported",
+          detail: { familyIds: [familyId] },
+        },
+      ],
+    });
+    const comments = postedComments(harness.stub, harness.prNumber);
+    expect(comments).toHaveLength(2);
+    expect(
+      String((comments[1]!.body as Record<string, unknown>).body),
+    ).toContain(
+      `- summarize: recommend \`acme/small-1\`, 2 of 2 deterministic trials passed. Still recommended.`,
+    );
+
+    await expect(watchOnce(laterRun)).resolves.toMatchObject({
+      status: "quiet",
+      phase: "open",
+      actions: [],
+    });
+    expect(postedComments(harness.stub, harness.prNumber)).toHaveLength(2);
+  });
+
+  // changes_requested no longer writes the verdict, so only a base branch change does.
+  it.each(["base_branch_advanced"] as const)(
     "renews its fence before a %s verdict mutation",
-    async (reason) => {
+    async () => {
       const harness = await createHarness();
-      if (reason === "changes_requested") {
-        await control(harness.stub, "/__test/reviews", {
-          ...repository,
-          pullNumber: harness.prNumber,
-          user: "owner",
-          state: "CHANGES_REQUESTED",
-          body: "Please re-prove this result.",
-        });
-      } else {
-        await control(harness.stub, "/__test/advance-base", {
-          ...repository,
-          branch: "main",
-          tree: { src: { "model.ts": 'export const model = "acme/max-2";\n' } },
-        });
-      }
+      await control(harness.stub, "/__test/advance-base", {
+        ...repository,
+        branch: "main",
+        tree: { src: { "model.ts": 'export const model = "acme/max-2";\n' } },
+      });
       const fencedStore = fenceOutBeforeVerdictMutation(harness.store);
 
       await expect(
@@ -827,9 +1020,13 @@ describe("watchOnce", () => {
     },
   );
 
-  it.each(["cancelled", "timed_out", "action_required"])(
-    "closes after a completed %s rerun of a failing check",
-    async (conclusion) => {
+  it.each([
+    { conclusion: "cancelled", state: "open" },
+    { conclusion: "timed_out", state: "closed" },
+    { conclusion: "action_required", state: "closed" },
+  ])(
+    "after a completed $conclusion rerun of a failing check the pull request is $state",
+    async ({ conclusion, state }) => {
       const harness = await createHarness();
       await control(harness.stub, "/__test/check-runs", {
         ...repository,
@@ -853,7 +1050,7 @@ describe("watchOnce", () => {
           ...repository,
           pullNumber: harness.prNumber,
         }),
-      ).resolves.toMatchObject({ state: "closed", merged: false });
+      ).resolves.toMatchObject({ state, merged: false });
     },
   );
 
@@ -895,6 +1092,51 @@ describe("watchOnce", () => {
     ).resolves.toMatchObject({ state: "open" });
     expect(postedComments(harness.stub, harness.prNumber)).toHaveLength(1);
   });
+
+  // Exhaustive over a check run's conclusion and how many runs of it one head saw.
+  it.each([
+    { conclusion: "success", once: [], twice: [] },
+    { conclusion: "neutral", once: [], twice: [] },
+    { conclusion: "skipped", once: [], twice: [] },
+    { conclusion: "cancelled", once: [], twice: [] },
+    {
+      conclusion: "failure",
+      once: ["ci_failure_observed"],
+      twice: ["pr_closed_rejected", "watch_ended"],
+    },
+    {
+      conclusion: "timed_out",
+      once: ["ci_failure_observed"],
+      twice: ["pr_closed_rejected", "watch_ended"],
+    },
+  ])(
+    "exhaustive: a $conclusion check run seen once and then twice on one head",
+    async ({ conclusion, once, twice }) => {
+      const harness = await createHarness();
+      const actions = async () => {
+        await control(harness.stub, "/__test/check-runs", {
+          ...repository,
+          ref: harness.head,
+          append: true,
+          runs: [{ name: "test", conclusion }],
+        });
+        return (await watchOnce(watchInput(harness))).actions.map(
+          ({ type }) => type,
+        );
+      };
+
+      expect(await actions()).toEqual(once);
+      expect(await actions()).toEqual(twice);
+      await expect(
+        harness.githubClient.getPullRequest({
+          ...repository,
+          pullNumber: harness.prNumber,
+        }),
+      ).resolves.toMatchObject({
+        state: twice.length === 0 ? "open" : "closed",
+      });
+    },
+  );
 
   it("stays open when a second distinct check fails for the first time", async () => {
     const harness = await createHarness();

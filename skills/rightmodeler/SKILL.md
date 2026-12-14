@@ -127,7 +127,8 @@ fi
 ```
 
 Both help commands must exit 0. If either exits 10 or greater, stop and report the
-installation or command-line failure. There is no fallback engine.
+installation or command-line failure. Running `rightmodeler` with no command prints the help and
+exits 2 (`missing_command`), which is not a failure. There is no fallback engine.
 
 Compare the version the CLI prints with the version this runbook is for:
 
@@ -187,8 +188,9 @@ Previewing is read-only and needs neither traces nor provider credentials:
 
 Require exit 0. Parse stdout as one JSON object. Its `stages` array names each stage
 and marks it `pending`, `stale`, or `complete`; `executedStages` must be empty.
-Present the stage plan before starting the run. A parse failure is a runtime failure,
-not an empty plan.
+This first look shows the store as it is, for the options it was given. A parse failure is
+a runtime failure, not an empty plan. Before the run, section 5 previews the plan of the
+exact command it will run; present that plan, not this one.
 
 ## 5. Run through the agreed stage
 
@@ -210,13 +212,16 @@ publishes none; `--catalog-reference <url-or-path>` for an upstream model list t
 a catalog lacks, which on a plan route is the price list (by default Vercel AI Gateway's
 public list); `--header 'name: value'`, repeatable, for a gateway that routes on request
 headers, never for a secret; `--max-concurrency <n>` for the maximum concurrent provider
-requests, or on a plan route the maximum CLI processes at once, not a limit on calls;
+requests on the candidates' route (and an API judge's), or on a plan route the maximum CLI
+processes at once, not a limit on calls; `--judge-concurrency <n>` for a judge on a login,
+which runs 2 calls at a time by default whatever `--max-concurrency` says;
 `--matchers <path>` for a declarative matcher definitions JSON file; `--candidate <id>`,
 repeatable, to replay exactly the models the user names, in each family where each one fits
 every call site, at any price and whatever its release date (an installed CLI without
 `--include-newer` takes only named models that cost less, as section 3 says);
 `--include-newer` to also shortlist models released after the recorded model, at any price
-(not with `--candidate`);
+(not with `--candidate`); `--exclude-model <id>`, repeatable, to leave a model out of every
+family's shortlist without a policy file;
 `--released-since <date-or-days>` (a date such as `2026-01-01`, or `365d`) and
 `--released-until <date>` to move the release window from its default of the 90 days before
 the shortlist is planned; and
@@ -226,8 +231,7 @@ the shortlist is planned; and
 
 Leave `ROUTE_ARGS` empty for an API route. Set it only after the user agrees to a plan route
 (section 1), and then always name both roles: a plan `--route` is refused without a
-`--judge-route`, and the judge must come from a vendor other than both the candidates' and
-the recorded model's. `--judge codex` is the same as `--judge-route codex-login`, and
+`--judge-route`. `--judge codex` is the same as `--judge-route codex-login`, and
 `--judge claude-code` the same as `--judge-route claude-login`; when the user asks to judge
 through their Codex or Claude Code login, either form works. Pass one of them, not both.
 
@@ -237,13 +241,27 @@ through their Codex or Claude Code login, either form works. Pass one of them, n
 - Plan candidates judged through a multi-vendor gateway, keeping `PROVIDER_BASE_URL` and
   `API_KEY_ENV`: for example `ROUTE_ARGS=(--route claude-login --judge-route api)`.
 - API candidates judged through a plan, keeping `PROVIDER_BASE_URL` and `API_KEY_ENV`: for
-  example `ROUTE_ARGS=(--route api --judge-route claude-login)`. Candidates from the judge's
-  vendor are left out. A direct OpenAI or Anthropic key serves one vendor and lists no prices:
+  example `ROUTE_ARGS=(--route api --judge-route claude-login)`. A judge on a login, or one
+  named with `--judge-model`, also grades candidates and recorded models of its own vendor; it
+  is never one of the two models compared, and those results are labelled. When the
+  `same_vendor_judge` warning appears, tell the user which results a judge from the same vendor
+  graded. `--no-same-vendor-judge` leaves those candidates and families out by name instead;
+  add it when the user asks for a judge from another vendor only. A direct OpenAI or Anthropic key serves one vendor and lists no prices:
   judge through the other vendor's CLI and add
   `--catalog-reference https://ai-gateway.vercel.sh/v1/models` to `ROUTE_ARGS`.
 
-This run never reads a route saved by an interactive `init` or `estimate`. To reuse one, ask
-the user for the flags that run printed.
+You may choose the judge model with `--judge-model <id>` (a model the judge's route lists) in
+`ROUTE_ARGS`. Without it, a judge on a login is the model the user has set up as that CLI's
+default, and on an API route rightmodeler ranks the judge. When you are unsure which model
+should judge, ask the user.
+
+Without a route flag (`--route`, `--base-url`, `--api-key-env` or `--header`), `init` and
+`estimate` use the model route saved for this repository and say so with a `saved_model_route`
+warning that gives it as flags. So before asking the user for a provider, run `estimate`
+without route flags: when it prints `saved_model_route`, leave `PROVIDER_BASE_URL` empty and
+`ROUTE_ARGS` empty and tell the user which route will be used. On a store whose replay was
+made with other options, `init` keeps that replay instead and prints `saved_model_route_not_used`
+with the flags that replay on the saved route; pass them only after the user agrees to the new replay's spend.
 
 Leave `CANDIDATE_ARGS` empty unless the user named models to try, asked for newer models, or
 asked for older or specific release dates, for example
@@ -273,7 +291,27 @@ CAP_ARGS=()
 if [ -n "$MAX_COST_USD" ]; then
   CAP_ARGS=(--max-cost-usd "$MAX_COST_USD")
 fi
+```
 
+Preview the plan of the exact run with the same arguments. Route, candidate and API options
+change which stages are stale, so a preview without them can show complete stages that the
+run will replay and pay for:
+
+```bash
+"${RIGHTMODELER[@]}" init --plan \
+  --through "$THROUGH" \
+  --traces "$TRACES" \
+  "${ROUTE_ARGS[@]}" \
+  "${CANDIDATE_ARGS[@]}" \
+  "${API_ARGS[@]}" \
+  "${CAP_ARGS[@]}" \
+  --output json \
+  --repo "$REPO"
+```
+
+Read it as in section 4 and present its stage plan, then run:
+
+```bash
 if "${RIGHTMODELER[@]}" init \
   --yes \
   --through "$THROUGH" \
@@ -293,7 +331,10 @@ fi
 
 Parse every nonblank stdout line as one JSON object. Fail loudly with the line
 number if any line is invalid. Events are `stage_started`, `stage_completed`,
-`stage_skipped`, `warning`, and a final `result`. Preserve their order. Do not infer
+`stage_skipped`, `warning`, `progress`, and a final `result`. Preserve their order. During
+replay, `progress` arrives at most every 30 seconds with `cells` and `judgeCalls` (each `done` and
+`total`; the judge total assumes two calls per cell), `spentUsd` so far and `judgeFailures` so far;
+relay it to the user on a long run. A run shorter than 30 seconds sends none. Do not infer
 success from the presence of output; branch on `EXIT_CODE` first.
 
 This copy-pasteable parser validates the stream and prints each event:
@@ -366,10 +407,15 @@ Model routes add these exit-2 codes. Report the `message` and `remedy`, then:
   route.
 - `judge_family_unknown`: model ids name no vendor, so the judge's vendor cannot be checked.
   Replay checks it before any model call. Relay the remedy and ask the user which fix to use.
-- `no_neutral_judge`: no judge is available from a vendor other than the candidates' and the
-  recorded model's. Replay checks it before any model call. Relay the remedy and ask the user
-  for a third-vendor catalog, another judge route (a plan route only after their yes), or an
-  evaluator.
+- `no_neutral_judge`: the ranking found no judge from a vendor other than the candidates' and
+  the recorded model's, for the family the message names, or no candidate is left under
+  `--no-same-vendor-judge`. Replay checks it before any model call. Relay the remedy. You may
+  name the judge with `--judge-model` yourself; another judge route (a plan route only after
+  the user's yes), a third-vendor catalog or an evaluator need the user.
+- `no_usable_judge`: every ranked judge was retired in this run (rate limited, three failed
+  calls, or answering as another model), so replay stopped before more candidate calls. Relay
+  the message and the remedy; completed calls are kept and a judge is retired for one run only,
+  so rerunning resumes.
 
 Candidate selection adds these exit-2 codes. Each fires before any model call. Report the
 `message` and `remedy`, and ask the user before widening the window or naming models, because
@@ -415,14 +461,32 @@ If a plan route ran, name the route that replayed candidates and the route that 
 relay the report's `## Model routes` section, and say that spend on a plan route is a
 list-price equivalent drawn from the plan's allowance, not a bill. Report every `warning`
 event with its `code` and `message`; on a plan route these include `plan_route_key_withheld`,
-`plan_usage_warning`, `codex_global_instructions`, `judge_vendor_candidates_dropped`, and
-`plan_route_cases_left_out`. Any command can add `skill_outdated` when an installed copy of
+`plan_usage_warning`, `codex_global_instructions`, `judge_vendor_candidates_dropped`,
+`same_vendor_judge`, `judge_vendor_family_left_out`, `same_vendor_grades_unused`,
+`judge_default_model_unused`, `judge_model_unused`, `login_judge_concurrency`, `judge_call_failed`,
+`plan_model_excluded` (the Claude models the login route leaves out), and
+`plan_route_cases_left_out`. `init` and `estimate` can add `saved_model_route` and
+`saved_model_route_not_used` (section 5). Any command can add `skill_outdated` when an installed copy of
 this skill is older than the CLI. Candidate selection can add `release_window_skipped`,
-`shortlist_no_recent_candidates`, `shortlist_candidate_left_out`,
-`shortlist_no_capable_candidates`, `newer_release_date_unknown`, `report_only_candidate`, and
+`shortlist_no_recent_candidates`, `shortlist_no_cheaper_candidates`,
+`family_holdout_below_minimum`, `shortlist_newer_sibling`, `shortlist_kept_with_results`,
+`shortlist_cut_for_holdout`, `shortlist_candidate_left_out`,
+`shortlist_no_capable_candidates`, `newer_release_date_unknown`, `report_only_candidate`,
+`scrub_in_expected_output` (scrubbing put a placeholder in accepted outputs, so a family whose
+answer is an email address or phone number is graded against the placeholder), and
 `scanned_model_not_in_catalog` (the model written in the code is not in the catalog, so the model
-the recorded cases ran is used, and `apply` will not edit that call). Planning can add
-`family_cases_left_out` and `recorded_messages_not_replayable`, which say how many cases were left
+the recorded cases ran is used, and `apply` will not edit that call). A rerun can add
+`models_listed_since_last_run`, which names the newly listed models that qualify as candidates
+(only they are replayed, capped by `--max-cost-usd`); `new_candidates_not_tried`, which means the
+judge's login could not be used, so those models were not tried: relay its fix; and `model_list_unavailable`: the
+provider's model list could not be read, so the stored result was kept and a newly listed model
+was not tried. Replay can add `output_limit_used_by_reasoning`: answers that ended at the output
+limit with nothing in them count as no answer and are not graded; relay that the release policy's
+`reasoningOutputTokens` gives a reasoning candidate more room. Planning can add
+`unbound_family`, when no family has a call site to replay on, for each family none of whose
+traced cases is tied to one call site (it names the call sites found and the model read at each); `over_budget`, when the estimate is above
+`--max-cost-usd`; `long_run`, when a login judge's grading is projected past 30 minutes (a rough
+figure, given as `judgeMinutes`); `family_cases_left_out` and `recorded_messages_not_replayable`, which say how many cases were left
 out of the replay sample and why; `traces_read_by_earlier_version`, which means the stored traces
 were read before rightmodeler kept tool definitions and response schemas: offer to run `init` again
 with the same `--traces`; and `caller_key_binding` for each call site that takes its functionId
@@ -432,8 +496,12 @@ Replay sends each recorded step on its own: the conversation up to that step, wi
 definitions and the response schema the trace recorded. The candidate's next move (text, tool calls
 or a JSON object) is graded against the one the user accepted, and no tool is run. For a family
 with such steps, relay the report's `Tool and JSON steps (held-out half)` table: per candidate, the
-answers judged equivalent, judged not equivalent, invalid output (failed without a judge call), and
-no answer within the limit. Never say that replay ran the user's tools or validated the whole
+answers judged equivalent (including answers identical to the accepted one, which pass with no
+judge call; the report's judge line counts them), judged not equivalent, invalid output (failed
+without a judge call), and no answer within the limit. When the report lists a family under Blocked
+families as `answers-cut-off`, say that the candidate's answers were cut off at the replay output
+limit and that more cases will not help; relay its action (another candidate, or for a reasoning
+candidate more room with the release policy's `reasoningOutputTokens`). Never say that replay ran the user's tools or validated the whole
 agent; only sandbox confirmation runs the app. A family whose steps follow the model's own earlier
 tool calls shows `recommend (unconfirmed)` until `confirm` runs with `--modeb-config`. When such a
 family is replayed on a call site that takes its functionId from the caller, sandbox confirmation
@@ -462,7 +530,9 @@ Only proceed when the complete result has an effective recommendation. `apply`
 runs the machine gates and opens a draft pull request. It does not merge. Never run `apply`
 for a family shown as `recommend (report only)`: rightmodeler does not open a pull request for a
 candidate that costs more. When a run mixes both, `apply` opens the pull request for the other
-families and names the report-only ones in `reportOnlyFamilies`.
+families and names the report-only ones in `reportOnlyFamilies`. It also leaves out a
+`recommend (unconfirmed)` family and names it with its blocker in `unconfirmedFamilies`; tell
+the user, and offer to confirm it with `--modeb-config` (see `docs modeb`).
 
 `GITHUB_TOKEN_ENV` below names the environment variable that holds the GitHub token;
 never pass the token itself. A GitHub App installation token or a classic token with the
@@ -503,7 +573,10 @@ the call yourself to get past the gate. On
 exit 2, read the JSON error on stderr,
 such as `stage_not_completed`, and handle it as in section 7. If the dry run exits 0,
 run the same command without `--dry-run` to open the draft pull request and request
-review from the resolved owners.
+review from the resolved owners. When an earlier draft that rightmodeler opened for the same
+families is still open, `apply` closes it with a comment that links the new one (one a person
+marked ready stays open with the comment) and prints a `pull_request_superseded` warning: report
+it to the user. Pass `--keep-open-drafts` only when the user wants earlier drafts left open.
 
 After the command returns the pull request number, watch one reconciliation pass:
 

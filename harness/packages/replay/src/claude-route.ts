@@ -1,4 +1,5 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 import type { Substitution } from "@rightmodeler/core";
@@ -76,6 +77,57 @@ function count(usage: JsonObject | undefined, key: string): number {
   return typeof value === "number" ? value : 0;
 }
 
+// The model the user has set up for Claude Code, in its own order: the
+// ANTHROPIC_MODEL variable, the model setting in the user settings file, the
+// ANTHROPIC_DEFAULT_MODEL variable, else the account's default. Calls run
+// with --setting-sources "" and without ANTHROPIC_* variables, so claude
+// itself never reads these there.
+async function configuredModel(env: NodeJS.ProcessEnv): Promise<string> {
+  const settingsFile = join(
+    env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"),
+    "settings.json",
+  );
+  // A settings file that cannot be read or parsed sets up nothing here; it is
+  // never a reason to stop the route.
+  let settings: JsonObject | undefined;
+  try {
+    settings = object(
+      JSON.parse(
+        (await readFile(settingsFile, "utf8")).replace(/^﻿/u, ""),
+      ) as unknown,
+    );
+  } catch {
+    settings = undefined;
+  }
+  return (
+    [env.ANTHROPIC_MODEL, settings?.model, env.ANTHROPIC_DEFAULT_MODEL].find(
+      (value): value is string => typeof value === "string" && value !== "",
+    ) ?? "default"
+  );
+}
+
+// Why the route leaves a model of the initialize answer out: in non-interactive
+// mode Claude Code can bill these to usage credits without asking.
+function excludedKind(
+  value: unknown,
+  resolvedModel: string,
+): "fable" | "1m" | undefined {
+  if (resolvedModel.startsWith("claude-fable")) return "fable";
+  if (
+    resolvedModel.includes("[1m]") ||
+    (typeof value === "string" && value.includes("[1m]"))
+  ) {
+    return "1m";
+  }
+  return undefined;
+}
+
+const excludedReasons = {
+  fable:
+    "Claude Code can bill a Fable model to usage credits without asking in non-interactive mode",
+  "1m": "Claude Code can bill a 1M-context variant to usage credits without asking in non-interactive mode",
+} as const;
+
 function unreportedPayment(): PlanRouteUnavailableError {
   return new PlanRouteUnavailableError(
     "claude did not report how the call was paid for, so this claude version changed a shape rightmodeler relies on.",
@@ -149,7 +201,7 @@ export const claudeAdapter: PlanAdapter = {
     }
   },
 
-  async listModels(run) {
+  async listModels(run, env) {
     const result = await run(
       [
         "-p",
@@ -183,22 +235,69 @@ export const claudeAdapter: PlanAdapter = {
         updateRemedy,
       );
     }
-    const cliModels = new Set<string>();
+    const setting = await configuredModel(env);
+    const chosen = models
+      .map((model) => object(model))
+      .find(
+        (model) => model?.value === setting || model?.resolvedModel === setting,
+      );
+    const kept = new Set<string>();
+    const leftOut = new Map<string, "fable" | "1m">();
     for (const model of models) {
       const value = object(model)?.value;
       const resolvedModel = object(model)?.resolvedModel;
-      if (
-        typeof resolvedModel !== "string" ||
-        resolvedModel.length === 0 ||
-        (typeof value === "string" && value.includes("[1m]")) ||
-        resolvedModel.includes("[1m]") ||
-        resolvedModel.startsWith("claude-fable")
-      ) {
+      if (typeof resolvedModel !== "string" || resolvedModel.length === 0) {
         continue;
       }
-      cliModels.add(resolvedModel);
+      const kind = excludedKind(value, resolvedModel);
+      if (kind === undefined) kept.add(resolvedModel);
+      else leftOut.set(resolvedModel, kind);
     }
-    return [...cliModels].map((cliModel) => ({ cliModel }));
+    const chosenModel =
+      typeof chosen?.resolvedModel === "string"
+        ? chosen.resolvedModel
+        : undefined;
+    const chosenKind =
+      chosen === undefined
+        ? undefined
+        : excludedKind(chosen.value, chosenModel ?? "");
+    const chosenReason =
+      chosen === undefined
+        ? "claude does not list it"
+        : chosenKind === undefined
+          ? undefined
+          : excludedReasons[chosenKind];
+    // A model left out here but listed through another entry is kept.
+    return [
+      ...[...kept].map((cliModel) => ({
+        cliModel,
+        ...(cliModel === chosenModel && chosenReason === undefined
+          ? { isDefault: true }
+          : {}),
+      })),
+      ...[...leftOut]
+        .filter(([cliModel]) => !kept.has(cliModel))
+        .map(([cliModel, kind]) => ({
+          cliModel,
+          excluded: kind,
+          leftOut: excludedReasons[kind],
+          ...(cliModel === chosenModel && chosenReason !== undefined
+            ? { isDefault: true }
+            : {}),
+        })),
+      ...(chosenReason === undefined ||
+      (chosenModel !== undefined &&
+        leftOut.has(chosenModel) &&
+        !kept.has(chosenModel))
+        ? []
+        : [
+            {
+              cliModel: chosenModel ?? setting,
+              isDefault: true,
+              leftOut: chosenReason,
+            },
+          ]),
+    ];
   },
 
   async call(run, input): Promise<PlanCallResult> {

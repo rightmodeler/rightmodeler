@@ -88,6 +88,9 @@ The exported `ABSTAIN_REASONS` values are:
   whose traces were not ingested in this run. Replay is skipped before any spend. Point `--repo` at
   the code that produced the traces and `--traces` at the traces the corpus was built from, or give
   the call site a trace key as above.
+  When no family has a call site to replay on, `estimate` warns `unbound_family` for each family
+  abstaining for either binding reason, with the call sites found and the model read at each; the
+  report's next action for these reasons is `fix-ingestion`.
 - `insufficient_distinct_trajectories`: a kind covers fewer than 5 distinct trajectory IDs.
 - `holdout_below_floor_minimum`: the family's holdout split has fewer cases than the smallest
   all-pass holdout that can clear the quality floor, so replay is skipped before any spend. Supply
@@ -181,10 +184,17 @@ a blended per-token price (input weighted three to one over output), support the
 context, and output length it needs, and pass the release policy's allow and deny lists;
 zero-priced models need `--include-free`. By default only models released on or after the UTC
 day 90 days before the shortlist is planned qualify, both window ends are inclusive UTC days, and
-a model with no release date is left out while a window applies. `--released-since` and
-`--released-until` move the window. Inside the window, models are ranked cheapest first, a model
-placed behind any model that costs no more and is no older, and `shortlistTop` keeps the first
-ones. When the catalog's priced models carry fewer than two distinct release dates, the default
+a model with no release date is left out while a window applies, and the run says how many. A
+model the family already has results for stays a candidate whatever the window of a later plan
+says, with no new call for those results (`shortlist_kept_with_results`).
+`--released-since` and `--released-until` move the window. Inside the window, models are ranked
+cheapest first, a model placed behind any model that costs no more and is no older, and
+`shortlistTop` keeps the first ones per family, among models that serve every call site of the
+family. While a window applies, the first place goes to the recorded model's newer sibling when
+the list has one: the dearest model from its vendor that costs less, was released after it inside
+the window, reads at least as much context and serves every call site, and is not the recorded
+model under another name; `shortlist_newer_sibling` names it when that puts it ahead of cheaper
+models. When the catalog's priced models carry fewer than two distinct release dates, the default
 window is not applied (`release_window_skipped`) and models are ranked by price. `--include-newer`
 adds a second list after that one: models priced above zero, at or above the recorded model's
 blended price, released strictly after it and inside the same window, ranked the same way and cut
@@ -192,13 +202,23 @@ to `shortlistTop` on its own. A recorded model with no release date adds nothing
 (`newer_release_date_unknown`). `--candidate` replaces the ranked shortlist with the named
 models, each kept in a family where it qualifies on capability at every call site, at any price
 and whatever its release date; it still needs a per-token price, and a zero-priced one needs
-`--include-free`. Each step's `droppedByReleaseWindow` counts the models the window left out. A
-family whose shortlist is empty abstains with `selection_missing_shortlist_verdicts`; when the window emptied a call
+`--include-free`. Each step's `droppedByReleaseWindow` counts the models the window left out
+among those that serve every call site of its family. A family whose shortlist is empty abstains
+with `selection_missing_shortlist_verdicts`; when the window emptied a call
 site, the run warns `shortlist_no_recent_candidates`, and when no call site has a candidate it
-stops with exit 2 `no_recent_candidates`.
+stops with exit 2 `no_recent_candidates`. When no catalog model costs less than the recorded
+model, the run warns `shortlist_no_cheaper_candidates`; a family with too few held-out cases is
+not replayed either and the run warns `family_holdout_below_minimum`. The report lists such a
+family under Blocked families as `not-replayed` with what to do, with no gate rows and a replay
+sample size of 0.
+
+Scrubbing replaces each email address and phone number in the traces with `[REDACTED:email]` or
+`[REDACTED:phone]`, in the accepted output too, so candidates are graded against the placeholder;
+the run warns `scrub_in_expected_output` once per family that has such cases, with their count.
 
 A candidate whose blended list price is above the recorded model's at any call site of the family
-with a known recorded price is report only (`report_only_candidate`, before any spend). It goes
+with a known recorded price is report only (`report_only_candidate`, before any spend, once per
+candidate naming each such family). It goes
 through shortlist, held-out selection and every release gate as any candidate does. When it
 clears them, the family's `decisionDisplay` is `recommend (report only)`, its
 `effectiveRecommendation` is false, its `reportOnly` field gives both prices, and the result's
@@ -206,7 +226,9 @@ clears them, the family's `decisionDisplay` is `recommend (report only)`, its
 `candidate_price_unknown` when the candidate's price is unknown or no call site of the family
 has a known recorded price. A candidate at the same list price is not report only. Only the
 cheapest shortlist passer goes on to the held-out half, and its held-out lower bound is adjusted
-for every candidate replayed in the family, so more candidates need more held-out cases.
+for every candidate replayed in the family, so more candidates need more held-out cases. When the
+held-out half is too small for every shortlisted model, the run keeps only as many as it can
+support, first in rank order, and warns `shortlist_cut_for_holdout` before any spend.
 
 ## Judge selection and execution
 
@@ -214,16 +236,29 @@ Candidate and reference families must both be known. Exclude a judge catalog ent
 family is missing, `unknown`, the candidate family, or the reference family; when its id has no
 `/` and its family is the id itself, because a bare id names no vendor; when its declared
 type is not `language`; when declared output modalities omit text; when it has no pricing; or
-when its id is `<id>-fast` and `<id>` is also in the catalog, because a gateway answers that
-faster service tier as the base model (the shortlist skips such an id as a candidate too, and
-also a batch tier, `<id>-batch` or `<id>:batch`, whose `<id>` is listed). An id
-ending in `-fast` with no base model listed is ranked like any other. Never borrow either
+when its id is a service tier of a listed model, `<id>` plus `-fast`, `-batch`, `:batch`,
+`-highspeed`, `-ultraspeed` or `-ultrafast`, because a gateway answers that tier as the base
+model at another speed or price (the shortlist skips such an id as a candidate too). An id with
+one of these suffixes and no base model listed is ranked like any other. Never borrow either
 evaluated family. The built-in judge is checked before replay calls any model, also when it
 stands in for an unreachable external evaluator: a candidate or recorded model whose bare id
 names no vendor stops the run with exit 2 `judge_family_unknown`, and no eligible third-vendor
-judge stops it with exit 2 `no_neutral_judge`. When the judge runs through a plan route
-(`claude-login` or `codex-login`), candidates from the judge's vendor are left out with a
-`judge_vendor_candidates_dropped` warning. When the catalog publishes no prices, price at least
+judge for a ranked API judge stops it with exit 2 `no_neutral_judge`, naming the family and
+the flags that let it run. A judge on a plan route (`claude-login` or `codex-login`), or one
+named with `--judge-model`, also grades candidates from its own vendor and families recorded on
+it: it is ranked among the route's other models and is never the candidate's own model
+nor the recorded model, under any spelling of their ids: a model of the same vendor counts as
+one of them when its name matches the way catalogs match names (ignoring case, a dated snapshot
+suffix, and dots for dashes). Its grades carry
+`sameVendorJudge` in the assessment's `artifactRef`, and the warning `same_vendor_judge` names
+what it grades. With `--no-same-vendor-judge`, candidates of the judge's vendor are left out
+with `judge_vendor_candidates_dropped`, families recorded on it with
+`judge_vendor_family_left_out`, and the other families run. Candidates a judge leaves out
+(`judge_vendor_candidates_dropped`), under either rule, are left out before each family's
+shortlist is cut, so other models take their places. The switch enters the replay
+stage's input digest only when set, and grades a same-vendor judge gave earlier stay stored but
+unused (`same_vendor_grades_unused`). Evidence ids never depend on the judge rule. When the
+catalog publishes no prices, price at least
 one third-family model with `--pricing-file` or `--catalog-reference`.
 
 Rank eligible judges by the sum of equal-weight percentile signals for release/creation recency,
@@ -232,9 +267,20 @@ context length, and prompt-plus-completion price. Missing signals score zero. Wh
 the gateway declares counts only when the reference gives none. Break equal sums by
 higher raw recency, then context, then price, then lexicographically larger model ID. Malformed or
 non-finite numeric catalog signals fail loudly. Preserve the full strongest-first ranking for
-run-level fallback.
+run-level fallback. Then walk that ranking from the top and, at each place, put the newest model
+not yet placed from the same vendor that costs at least 60% as much as the model there (blended
+price), reads at least as much context and has the same reasoning requirement; models left over
+follow in the same order, so a newer model priced below its predecessor still takes its place.
+`--judge-model <id>` chooses the judge model instead: it judges alone, and a rule that excludes
+it stops the run with `no_neutral_judge`. Without it, a judge on a login is the model the user
+has set up as that CLI's default, ahead of the ranking, except where a rule excludes it
+(`judge_default_model_unused`).
 
-The judge runs two calls with reference and candidate positions swapped, at temperature zero
+An answer the judge would be shown exactly as the accepted one (the same text, or the same
+rendered tool calls or JSON, which drop call ids and the order of parallel calls) is stored as an
+equivalent grade with `identicalAnswer: true` in its `artifactRef` and no judge call; it is not a
+judged pair in the disagreement count, and the report's judge line says how many there were.
+Every other answer: the judge runs two calls with reference and candidate positions swapped, at temperature zero
 except on a plan route, whose CLI cannot set temperature. It must return exactly `verdict`,
 `score`, and `justification` as strict JSON. Send a strict `response_format` JSON schema when the
 selected catalog entry advertises structured output; otherwise append an explicit
@@ -248,7 +294,10 @@ For a step that offers tools or asks for a response format, replay sends the rec
 up to that step, earlier tool calls and tool results included, with the recorded tool definitions,
 tool choice and response format, and runs no tool. For a step that offers tools, the candidate model
 receives the recorded tool definitions and the earlier tool calls and tool results of that
-conversation. The judge receives the two answers and the tool definitions. Before any judge call, an
+conversation. The judge receives the two answers and the tool definitions, and, for a step that
+follows a tool result, the conversation since the last user message (that message, the model's
+tool calls and the tool results, rendered as tool calls are, oldest part cut first beyond 12,000
+characters). Before any judge call, an
 answer that calls a tool the step did not offer, whose tool call arguments do not parse or break the
 tool's schema, or whose JSON breaks the response schema fails with a deterministic assessment
 (`evaluatorId: "next-move-validity"`, `artifactRef.outcome: "invalid_output"`), unless the
@@ -261,17 +310,20 @@ one is judged too. The judge's preference is not asked on a tool case.
 
 Kernel scores, not the judge's numeric score, bind: `equivalent = 1`, `minor_drift = 0.6`, and
 `divergent = 0`. Only two `equivalent` verdicts pass. A position disagreement becomes
-`minor_drift`, fails, and records `orderConsistent: false`. After three consecutive terminal judge
+`minor_drift`, fails, and records `orderConsistent: false`. A judge call that fails without a rate
+limit is asked once more of the same judge before it counts. After three consecutive terminal judge
 failures, each recorded as `response_malformed` or `provider_error`, mark that model unusable with a
 warning and a zero-cost `SpendEvent` note, switch to the next-ranked eligible model, and re-judge
 only the affected pending cells. A retirement applies to that model on that judge route only,
-and one caused by rate limits is not kept for a later run. A plan's usage limit is never a
+and for the run that made it only, whatever caused it: the next run asks that judge again. A plan's usage limit is never a
 judge failure: it stops the run with exit 2 `plan_usage_limit`, and the unjudged cells are
 judged when the run resumes after the reset. A judge whose response names another model is
 retired at that first response instead: no new call goes to it, its calls still waiting for
 budget are cancelled, and once the calls already under way return, the affected cells are
 re-judged with the next-ranked judge; the `judge_unusable` warning names the model that answered.
-Try at most four judge models. The replay driver publishes the terminal execution only after
+Try at most four judge models. When no judge is usable the run stops with `no_usable_judge` before
+more candidate calls, and writes no replay checkpoint, so a rerun keeps every completed call. The
+replay driver publishes the terminal execution only after
 complete judge evidence is persisted or every judge is exhausted, so an interrupted pending cell
 is retried rather than resumed as complete.
 

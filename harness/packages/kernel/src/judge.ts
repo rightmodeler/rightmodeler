@@ -1,5 +1,7 @@
 import {
-  withoutFastTiers,
+  blendedPrice,
+  canonicalModelName,
+  withoutServiceTiers,
   type Assessment,
   type ModelCatalogEntry,
   type Substitution,
@@ -55,9 +57,11 @@ interface JudgeOutput {
 
 interface JudgeSignals {
   readonly id: string;
+  readonly family: string;
   readonly recency: number;
   readonly context: number;
   readonly price: number;
+  readonly blended: number;
   readonly requiresReasoning: boolean;
   readonly strength: number;
 }
@@ -110,11 +114,30 @@ export class NoNeutralJudgeError extends Error {
   }
 }
 
+// A judge model the caller named that a rule keeps from grading a comparison.
+export class JudgeModelExcludedError extends NoNeutralJudgeError {
+  constructor(message: string) {
+    super(message);
+    this.name = "JudgeModelExcludedError";
+  }
+}
+
 export function pickJudges(
   catalog: readonly ModelCatalogEntry[],
   options: {
     readonly candidateFamily: string;
     readonly referenceFamily: string;
+    // Allowed by the user: when no judge from another vendor is available, a
+    // model of the candidate's or the recorded model's vendor may judge, but
+    // never the candidate itself nor the recorded model.
+    readonly sameVendor?: {
+      readonly candidateModel: string;
+      readonly referenceModel: string;
+    };
+    // The judge model the caller named (named: true), which judges alone or
+    // not at all, or the login's default, which goes first where the rules
+    // allow it and otherwise leaves the ranking as it is.
+    readonly judgeModel?: { readonly id: string; readonly named: boolean };
   },
 ): string[] {
   if (
@@ -126,7 +149,7 @@ export function pickJudges(
     throw new Error("Candidate and reference model families must be known");
   }
 
-  const eligible = withoutFastTiers(catalog).filter((model) => {
+  const usable = withoutServiceTiers(catalog).filter((model) => {
     if (model.id.includes(":")) return false;
     if (!model.id.includes("/") && model.family === model.id) return false;
 
@@ -136,13 +159,40 @@ export function pickJudges(
     }
     if (model.pricing === null) return false;
 
-    return (
-      Boolean(model.family) &&
-      model.family !== "unknown" &&
-      model.family !== options.candidateFamily &&
-      model.family !== options.referenceFamily
-    );
+    return Boolean(model.family) && model.family !== "unknown";
   });
+  const neutral = usable.filter(
+    (model) =>
+      model.family !== options.candidateFamily &&
+      model.family !== options.referenceFamily,
+  );
+  const sameVendor = options.sameVendor;
+  const notCompared =
+    sameVendor === undefined
+      ? neutral
+      : usable.filter(
+          (model) =>
+            !isModel(
+              model,
+              options.candidateFamily,
+              sameVendor.candidateModel,
+            ) &&
+            !isModel(model, options.referenceFamily, sameVendor.referenceModel),
+        );
+  const eligible = neutral.length > 0 ? neutral : notCompared;
+
+  const chosen = options.judgeModel;
+  // A judge the caller named may grade its own vendor wherever the
+  // comparison allows that, even when another vendor's model is listed.
+  const chosenEligible =
+    chosen !== undefined &&
+    (chosen.named ? notCompared : eligible).some(({ id }) => id === chosen.id);
+  if (chosen?.named === true) {
+    if (chosenEligible) return [chosen.id];
+    throw new JudgeModelExcludedError(
+      `The judge model ${chosen.id} cannot grade a candidate from ${options.candidateFamily} against a recorded model from ${options.referenceFamily}: ${excludedBecause(catalog, usable, options, chosen.id)}`,
+    );
+  }
 
   if (eligible.length === 0) {
     throw new NoNeutralJudgeError(
@@ -152,9 +202,11 @@ export function pickJudges(
 
   const rawSignals = eligible.map((model) => ({
     id: model.id,
+    family: model.family,
     recency: model.releasedAt ?? 0,
     context: model.contextLength,
     price: (model.pricing?.input ?? 0) + (model.pricing?.output ?? 0),
+    blended: blendedPrice(model) ?? 0,
     requiresReasoning: model.requiresReasoning === true,
   }));
   const recencies = rawSignals.map((signals) => signals.recency);
@@ -169,10 +221,89 @@ export function pickJudges(
   }));
 
   const sorted = signals.sort((left, right) => compareSignals(right, left));
-  return [
+  const ranked = withSuccessors([
     ...sorted.filter((item) => !item.requiresReasoning),
     ...sorted.filter((item) => item.requiresReasoning),
-  ].map(({ id }) => id);
+  ]).map(({ id }) => id);
+  return chosenEligible
+    ? [chosen!.id, ...ranked.filter((id) => id !== chosen!.id)]
+    : ranked;
+}
+
+// Why a named judge model is not among the eligible judges, in the order the
+// rules above apply.
+function excludedBecause(
+  catalog: readonly ModelCatalogEntry[],
+  usable: readonly ModelCatalogEntry[],
+  options: Parameters<typeof pickJudges>[1],
+  id: string,
+): string {
+  const model = usable.find((entry) => entry.id === id);
+  if (model === undefined) {
+    return catalog.some((entry) => entry.id === id)
+      ? "the built-in judge cannot use it (it has no price, does not answer in text, names no vendor, or is a service tier of a listed model)."
+      : "it is not in the judge route's list.";
+  }
+  const { sameVendor } = options;
+  if (
+    sameVendor !== undefined &&
+    isModel(model, options.candidateFamily, sameVendor.candidateModel)
+  ) {
+    return "it is the candidate's own model, and the judge is never one of the two models compared.";
+  }
+  if (
+    sameVendor !== undefined &&
+    isModel(model, options.referenceFamily, sameVendor.referenceModel)
+  ) {
+    return "it is the recorded model, and the judge is never one of the two models compared.";
+  }
+  return `it comes from ${model.family}, and the judge must come from another vendor than the candidate and the recorded model.`;
+}
+
+// Price stands in for size in the sum above, so a newer model priced below its
+// predecessor would lose to it. At each place, the newest model not yet placed
+// from the same vendor that costs at least 60% as much as the model there,
+// reads at least as much context and has the same reasoning requirement takes
+// the place; models left over follow in the order above.
+function withSuccessors(ranked: readonly JudgeSignals[]): JudgeSignals[] {
+  const placed = new Set<string>();
+  const order: JudgeSignals[] = [];
+  for (const item of ranked) {
+    if (placed.has(item.id)) continue;
+    const floor = Number((0.6 * item.blended).toPrecision(12));
+    const successor = ranked
+      .filter(
+        (other) =>
+          !placed.has(other.id) &&
+          other.family === item.family &&
+          other.requiresReasoning === item.requiresReasoning &&
+          other.recency > item.recency &&
+          other.blended >= floor &&
+          other.context >= item.context,
+      )
+      .sort(
+        (left, right) =>
+          right.recency - left.recency || compareSignals(right, left),
+      )[0];
+    const chosen = successor ?? item;
+    placed.add(chosen.id);
+    order.push(chosen);
+  }
+  return [...order, ...ranked.filter(({ id }) => !placed.has(id))];
+}
+
+// The same model under another route's id: the same vendor and the same last
+// segment of the id, compared the way catalogs match names (case, a dated
+// snapshot suffix, dots for dashes).
+function isModel(
+  model: ModelCatalogEntry,
+  family: string,
+  modelId: string,
+): boolean {
+  return (
+    model.family === family &&
+    canonicalModelName(model.id) === canonicalModelName(modelId)
+  );
 }
 
 export async function judgeExecution(input: {
@@ -237,6 +368,30 @@ async function judgeOnce(
   labels: readonly ["REFERENCE" | "CANDIDATE", "REFERENCE" | "CANDIDATE"],
   supportsStructuredOutput: boolean,
 ): Promise<JudgeOutput> {
+  const response = await chat({
+    model: judgeModel,
+    messages: judgeMessages(
+      task,
+      first,
+      second,
+      labels,
+      supportsStructuredOutput,
+    ),
+    temperature: 0,
+    ...(supportsStructuredOutput ? { responseFormat: RESPONSE_FORMAT } : {}),
+  });
+
+  return parseJudgeOutput(response.content);
+}
+
+// The messages of one gate judge call; the estimate prices the same messages.
+export function judgeMessages(
+  task: string,
+  first: string,
+  second: string,
+  labels: readonly ["REFERENCE" | "CANDIDATE", "REFERENCE" | "CANDIDATE"],
+  supportsStructuredOutput: boolean,
+): JudgeChatRequest["messages"] {
   const content = [
     fencedBlock("TASK", task),
     fencedBlock(labels[0], first),
@@ -248,17 +403,10 @@ async function judgeOnce(
           "Return strict JSON only: one object with exactly verdict, score, and justification, with no markdown fence or prose.",
         ]),
   ].join("\n\n");
-  const response = await chat({
-    model: judgeModel,
-    messages: [
-      { role: "system", content: SYSTEM_PROMPT },
-      { role: "user", content },
-    ],
-    temperature: 0,
-    ...(supportsStructuredOutput ? { responseFormat: RESPONSE_FORMAT } : {}),
-  });
-
-  return parseJudgeOutput(response.content);
+  return [
+    { role: "system", content: SYSTEM_PROMPT },
+    { role: "user", content },
+  ];
 }
 
 export function fencedBlock(label: string, text: string): string {

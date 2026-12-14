@@ -10,6 +10,7 @@ See [Getting started](getting-started.md) for the shortest complete workflow and
 Usage: rightmodeler [options] [command]
 
 Validate swaps to cheaper or newer models on your own traces.
+Coding agents: run rightmodeler docs skill for the runbook to drive it.
 
 Options:
   -V, --version        output the version number
@@ -20,7 +21,7 @@ Options:
   -h, --help           display help for command
 
 Commands:
-  init [options]       run the resumable Phase A pipeline
+  init [options]       scan, replay and judge your traces (resumable)
   estimate [options]   project replay spend before paid model calls
   scan [options]       run through the scan stage
   ingest [options]     run through the ingest stage
@@ -37,7 +38,8 @@ Commands:
   rollback [options]   open a draft pull request restoring a prior model swap
   drift [options]      detect drift against the active replay corpus
   watch [options]      reconcile one open model-swap pull request
-  report [options]     write report.md and report.json
+  report [options]     write report.md; with --output json, also print the
+                       report data
   status [options]     summarize the current store
   docs [name]          print documentation packaged with this CLI
   help [command]       display help for command
@@ -48,7 +50,7 @@ Commands:
 ```text
 Usage: rightmodeler init [options]
 
-run the resumable Phase A pipeline
+scan, replay and judge your traces (resumable)
 
 Options:
   --traces <path>                     trace input file or directory
@@ -72,6 +74,8 @@ Options:
                                       every call site; one that costs more than
                                       the recorded model is report only
                                       (repeatable)
+  --exclude-model <id>                leave this catalog model out of every
+                                      family's shortlist (repeatable)
   --modeb-config <path>               versioned Mode B runtime configuration
                                       JSON file
   --base-url <url>                    OpenAI-compatible provider base URL
@@ -96,10 +100,34 @@ Options:
                                       terminal keep the candidates' route saved
                                       for this repository (choices: "codex",
                                       "claude-code")
+  --no-same-vendor-judge              keep a judge on your Codex or Claude Code
+                                      login, or one named with --judge-model,
+                                      from grading candidates and recorded
+                                      models of its own vendor: those candidates
+                                      and families are left out by name, and the
+                                      other families run. Without it, such a
+                                      judge grades them, is never one of the two
+                                      models compared, and its results are
+                                      labelled
+  --judge-model <id>                  choose the judge model: an id the judge's
+                                      route lists (vendor/model, or the model
+                                      alone); it alone judges, and the run stops
+                                      when a judge rule excludes it. Without it,
+                                      a judge on your Codex or Claude Code login
+                                      is the model you have set up as that CLI's
+                                      default, and an API judge is the top of
+                                      rightmodeler's ranking
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
-                                      completes
-  --max-concurrency <n>               maximum concurrent provider requests
+                                      completes. It counts dollars billed
+                                      through the API route and plan usage
+                                      priced at list price together
+  --max-concurrency <n>               maximum concurrent provider requests on
+                                      the candidates' route, and on the judge's
+                                      when it is an API route
+  --judge-concurrency <n>             maximum concurrent calls of a judge on a
+                                      login (default 2: each call starts a CLI
+                                      process)
   --pricing-file <path>               JSON map from model id to per-token input
                                       and output USD, for catalogs without
                                       pricing
@@ -169,6 +197,8 @@ Options:
                                       every call site; one that costs more than
                                       the recorded model is report only
                                       (repeatable)
+  --exclude-model <id>                leave this catalog model out of every
+                                      family's shortlist (repeatable)
   --modeb-config <path>               versioned Mode B runtime configuration
                                       JSON file
   --base-url <url>                    OpenAI-compatible provider base URL
@@ -193,10 +223,34 @@ Options:
                                       terminal keep the candidates' route saved
                                       for this repository (choices: "codex",
                                       "claude-code")
+  --no-same-vendor-judge              keep a judge on your Codex or Claude Code
+                                      login, or one named with --judge-model,
+                                      from grading candidates and recorded
+                                      models of its own vendor: those candidates
+                                      and families are left out by name, and the
+                                      other families run. Without it, such a
+                                      judge grades them, is never one of the two
+                                      models compared, and its results are
+                                      labelled
+  --judge-model <id>                  choose the judge model: an id the judge's
+                                      route lists (vendor/model, or the model
+                                      alone); it alone judges, and the run stops
+                                      when a judge rule excludes it. Without it,
+                                      a judge on your Codex or Claude Code login
+                                      is the model you have set up as that CLI's
+                                      default, and an API judge is the top of
+                                      rightmodeler's ranking
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
-                                      completes
-  --max-concurrency <n>               maximum concurrent provider requests
+                                      completes. It counts dollars billed
+                                      through the API route and plan usage
+                                      priced at list price together
+  --max-concurrency <n>               maximum concurrent provider requests on
+                                      the candidates' route, and on the judge's
+                                      when it is an API route
+  --judge-concurrency <n>             maximum concurrent calls of a judge on a
+                                      login (default 2: each call starts a CLI
+                                      process)
   --pricing-file <path>               JSON map from model id to per-token input
                                       and output USD, for catalogs without
                                       pricing
@@ -260,6 +314,8 @@ Options:
                                    date, in each family where it fits every call
                                    site; one that costs more than the recorded
                                    model is report only (repeatable)
+  --exclude-model <id>             leave this catalog model out of every
+                                   family's shortlist (repeatable)
   --modeb-config <path>            versioned Mode B runtime configuration JSON
                                    file
   -h, --help                       display help for command
@@ -293,6 +349,8 @@ Options:
                                    date, in each family where it fits every call
                                    site; one that costs more than the recorded
                                    model is report only (repeatable)
+  --exclude-model <id>             leave this catalog model out of every
+                                   family's shortlist (repeatable)
   --modeb-config <path>            versioned Mode B runtime configuration JSON
                                    file
   -h, --help                       display help for command
@@ -326,6 +384,8 @@ Options:
                                    date, in each family where it fits every call
                                    site; one that costs more than the recorded
                                    model is report only (repeatable)
+  --exclude-model <id>             leave this catalog model out of every
+                                   family's shortlist (repeatable)
   --modeb-config <path>            versioned Mode B runtime configuration JSON
                                    file
   -h, --help                       display help for command
@@ -359,6 +419,8 @@ Options:
                                    date, in each family where it fits every call
                                    site; one that costs more than the recorded
                                    model is report only (repeatable)
+  --exclude-model <id>             leave this catalog model out of every
+                                   family's shortlist (repeatable)
   --modeb-config <path>            versioned Mode B runtime configuration JSON
                                    file
   -h, --help                       display help for command
@@ -392,6 +454,8 @@ Options:
                                    date, in each family where it fits every call
                                    site; one that costs more than the recorded
                                    model is report only (repeatable)
+  --exclude-model <id>             leave this catalog model out of every
+                                   family's shortlist (repeatable)
   --modeb-config <path>            versioned Mode B runtime configuration JSON
                                    file
   -h, --help                       display help for command
@@ -426,6 +490,8 @@ Options:
                                       every call site; one that costs more than
                                       the recorded model is report only
                                       (repeatable)
+  --exclude-model <id>                leave this catalog model out of every
+                                      family's shortlist (repeatable)
   --modeb-config <path>               versioned Mode B runtime configuration
                                       JSON file
   --base-url <url>                    OpenAI-compatible provider base URL
@@ -450,10 +516,34 @@ Options:
                                       terminal keep the candidates' route saved
                                       for this repository (choices: "codex",
                                       "claude-code")
+  --no-same-vendor-judge              keep a judge on your Codex or Claude Code
+                                      login, or one named with --judge-model,
+                                      from grading candidates and recorded
+                                      models of its own vendor: those candidates
+                                      and families are left out by name, and the
+                                      other families run. Without it, such a
+                                      judge grades them, is never one of the two
+                                      models compared, and its results are
+                                      labelled
+  --judge-model <id>                  choose the judge model: an id the judge's
+                                      route lists (vendor/model, or the model
+                                      alone); it alone judges, and the run stops
+                                      when a judge rule excludes it. Without it,
+                                      a judge on your Codex or Claude Code login
+                                      is the model you have set up as that CLI's
+                                      default, and an API judge is the top of
+                                      rightmodeler's ranking
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
-                                      completes
-  --max-concurrency <n>               maximum concurrent provider requests
+                                      completes. It counts dollars billed
+                                      through the API route and plan usage
+                                      priced at list price together
+  --max-concurrency <n>               maximum concurrent provider requests on
+                                      the candidates' route, and on the judge's
+                                      when it is an API route
+  --judge-concurrency <n>             maximum concurrent calls of a judge on a
+                                      login (default 2: each call starts a CLI
+                                      process)
   --pricing-file <path>               JSON map from model id to per-token input
                                       and output USD, for catalogs without
                                       pricing
@@ -516,6 +606,8 @@ Options:
                                    date, in each family where it fits every call
                                    site; one that costs more than the recorded
                                    model is report only (repeatable)
+  --exclude-model <id>             leave this catalog model out of every
+                                   family's shortlist (repeatable)
   --modeb-config <path>            versioned Mode B runtime configuration JSON
                                    file
   -h, --help                       display help for command
@@ -550,6 +642,8 @@ Options:
                                       every call site; one that costs more than
                                       the recorded model is report only
                                       (repeatable)
+  --exclude-model <id>                leave this catalog model out of every
+                                      family's shortlist (repeatable)
   --modeb-config <path>               versioned Mode B runtime configuration
                                       JSON file
   --base-url <url>                    OpenAI-compatible provider base URL
@@ -574,10 +668,34 @@ Options:
                                       terminal keep the candidates' route saved
                                       for this repository (choices: "codex",
                                       "claude-code")
+  --no-same-vendor-judge              keep a judge on your Codex or Claude Code
+                                      login, or one named with --judge-model,
+                                      from grading candidates and recorded
+                                      models of its own vendor: those candidates
+                                      and families are left out by name, and the
+                                      other families run. Without it, such a
+                                      judge grades them, is never one of the two
+                                      models compared, and its results are
+                                      labelled
+  --judge-model <id>                  choose the judge model: an id the judge's
+                                      route lists (vendor/model, or the model
+                                      alone); it alone judges, and the run stops
+                                      when a judge rule excludes it. Without it,
+                                      a judge on your Codex or Claude Code login
+                                      is the model you have set up as that CLI's
+                                      default, and an API judge is the top of
+                                      rightmodeler's ranking
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
-                                      completes
-  --max-concurrency <n>               maximum concurrent provider requests
+                                      completes. It counts dollars billed
+                                      through the API route and plan usage
+                                      priced at list price together
+  --max-concurrency <n>               maximum concurrent provider requests on
+                                      the candidates' route, and on the judge's
+                                      when it is an API route
+  --judge-concurrency <n>             maximum concurrent calls of a judge on a
+                                      login (default 2: each call starts a CLI
+                                      process)
   --pricing-file <path>               JSON map from model id to per-token input
                                       and output USD, for catalogs without
                                       pricing
@@ -637,6 +755,8 @@ Options:
                                    date, in each family where it fits every call
                                    site; one that costs more than the recorded
                                    model is report only (repeatable)
+  --exclude-model <id>             leave this catalog model out of every
+                                   family's shortlist (repeatable)
   --modeb-config <path>            versioned Mode B runtime configuration JSON
                                    file
   -h, --help                       display help for command
@@ -726,6 +846,8 @@ Options:
                                    date, in each family where it fits every call
                                    site; one that costs more than the recorded
                                    model is report only (repeatable)
+  --exclude-model <id>             leave this catalog model out of every
+                                   family's shortlist (repeatable)
   --modeb-config <path>            versioned Mode B runtime configuration JSON
                                    file
   -h, --help                       display help for command
@@ -758,6 +880,8 @@ Options:
                              "https://api.github.com")
   --github-token-env <name>  environment variable containing the GitHub token
   --dry-run                  run all machine gates without writing GitHub state
+  --keep-open-drafts         leave open the earlier draft pull requests that
+                             this one replaces, instead of closing them
   --code-graph <path>        Graphify graph.json for static code context in the
                              pull request body; never evidence
   -h, --help                 display help for command
@@ -846,7 +970,7 @@ Options:
 ```text
 Usage: rightmodeler report [options]
 
-write report.md and report.json
+write report.md; with --output json, also print the report data
 
 Options:
   --code-graph <path>  Graphify graph.json for static code context in the
@@ -876,7 +1000,8 @@ print documentation packaged with this CLI
 Arguments:
   name        packaged document name (choices: "commands", "evaluators",
               "exit-codes", "gateways", "getting-started", "github",
-              "github-actions", "modeb", "model-routes", "reference-cases")
+              "github-actions", "modeb", "model-routes", "reference-cases",
+              "skill")
 
 Options:
   -h, --help  display help for command

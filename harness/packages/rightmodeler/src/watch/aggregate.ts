@@ -50,6 +50,15 @@ export function derivePrState(events: readonly LifecycleEvent[]): PrState {
     }
     if (event.kind === "pr_opened") phase = "open";
     if (event.kind === "reproof_started") phase = "reproving";
+    if (
+      event.kind === "comment_posted" &&
+      typeof event.detail === "object" &&
+      event.detail !== null &&
+      !Array.isArray(event.detail) &&
+      event.detail.category === "reproof_result"
+    ) {
+      phase = "open";
+    }
     if (event.kind === "pr_closed_rejected") phase = "closed_rejected";
     if (event.kind === "pr_merged") phase = "merged";
     if (event.kind === "watch_ended") phase = "ended";

@@ -36,7 +36,7 @@ const env = { env: { [apiKeyEnv]: secret, [tokenEnv]: githubToken } };
 const preferencePrompt =
   "You are a strict evaluation judge comparing two responses to the same request.";
 const reportOnlyWarning =
-  "Family summarize: acme/max-1 costs more than the recorded model acme/small-1 (3 vs 0.35 USD per million tokens); it is replayed, judged and reported, and rightmodeler will not open a pull request for it.";
+  "acme/max-1 costs more than the recorded model in family summarize (recorded acme/small-1, 3 vs 0.35 USD per million tokens); it is replayed, judged and reported, and rightmodeler will not open a pull request for it.";
 
 interface FamilyOutcome {
   familyId: string;

@@ -172,12 +172,29 @@ async function resolveCell(
 const judgeAloneBefore =
   "--judge-route needs --route or --base-url to say where candidates replay";
 
-function judgeAlone(flag: Flag): string {
-  return `${flag === "api" ? "--judge-route" : "--judge"} needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use in a terminal (run init in a terminal without route flags once to choose and save one)`;
+const apiFlags = `--base-url ${api.baseUrl} --api-key-env ${api.apiKeyEnv}`;
+const savedFlags: Record<Exclude<Saved, "none">, string> = {
+  api: apiFlags,
+  "claude-login": `${apiFlags} --route claude-login --judge-route api`,
+  "codex-login": "--route codex-login --judge-route claude-login",
+};
+
+// The refusal names a saved route that the command does not read.
+function judgeAlone(flag: Flag, saved: Saved, command: Command): string {
+  const judgeFlag = flag === "api" ? "--judge-route" : "--judge";
+  return saved === "none"
+    ? `${judgeFlag} needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use (run init in a terminal without route flags once to choose and save one)`
+    : `${judgeFlag} needs --route or --base-url to say where candidates replay. The saved model route is not read by ${command}, only by init and estimate; pass its flags: ${savedFlags[saved]}`;
 }
 
-function readsSaved(human: boolean, command: Command): boolean {
-  return human && (command === "init" || command === "estimate");
+// At 49f32a4 only init and estimate in a terminal with human output read the
+// saved route; now init and estimate read it with any output.
+function readsSavedBefore(human: boolean, command: Command): boolean {
+  return human && readsSaved(command);
+}
+
+function readsSaved(command: Command): boolean {
+  return command === "init" || command === "estimate";
 }
 
 function savedOptions(route: ModelRoute): Routes {
@@ -202,7 +219,7 @@ function before(
 ): Result {
   if (flag !== "none") return { refused: judgeAloneBefore };
   const route = savedRoutes[saved];
-  return route === undefined || !readsSaved(human, command)
+  return route === undefined || !readsSavedBefore(human, command)
     ? { routes: {} }
     : { routes: savedOptions(route) };
 }
@@ -215,10 +232,14 @@ function expected(
   human: boolean,
   command: Command,
 ): Result {
-  if (flag === "none") return before(saved, flag, human, command);
   const route = savedRoutes[saved];
-  if (route === undefined || !readsSaved(human, command)) {
-    return { refused: judgeAlone(flag) };
+  if (flag === "none") {
+    return route === undefined || !readsSaved(command)
+      ? { routes: {} }
+      : { routes: savedOptions(route) };
+  }
+  if (route === undefined || !readsSaved(command)) {
+    return { refused: judgeAlone(flag, saved, command) };
   }
   // The saved candidates' route, the flag's judge, and the API settings only
   // while a role still uses the API route.
@@ -282,9 +303,9 @@ describe("judge route from flags and the saved route (exhaustive)", () => {
       expect(before(saved, flag, human, command)).toHaveProperty("refused");
       expect(expected(saved, flag, human, command)).toHaveProperty("routes");
     }
-    // init and estimate, in a terminal, with one of 3 saved routes and one of
-    // 3 judge flags.
-    expect(changed).toHaveLength(18);
+    // init and estimate, with either output, with one of 3 saved routes and
+    // one of 3 judge flags.
+    expect(changed).toHaveLength(36);
   });
 
   it("init --yes --judge codex on a saved route leaves model-route.json byte for byte unchanged", async () => {

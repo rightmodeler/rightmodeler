@@ -34,6 +34,16 @@ export interface PipelineEvent {
   stage: string;
 }
 
+// Replay's running counts, sent on a timer; never stored.
+export interface ProgressEvent {
+  event: "progress";
+  stage: string;
+  cells: { done: number; total: number };
+  judgeCalls: { done: number; total: number };
+  spentUsd: number;
+  judgeFailures: number;
+}
+
 export interface PipelineWarning {
   event: "warning";
   code: string;
@@ -57,6 +67,16 @@ export class Reporter {
     } else if (this.mode === "human") {
       const verb = value.event.replace("stage_", "");
       this.io.stdout(`${value.stage}: ${verb}\n`);
+    }
+  }
+
+  progress(value: ProgressEvent): void {
+    if (this.mode === "jsonl") {
+      this.io.stdout(`${JSON.stringify(value)}\n`);
+    } else if (this.mode === "human") {
+      this.io.stdout(
+        `${value.stage}: ${value.cells.done} of ${value.cells.total} cells, ${value.judgeCalls.done} of ${value.judgeCalls.total} judge calls, ${value.spentUsd.toFixed(4)} USD spent, ${value.judgeFailures} judge failures\n`,
+      );
     }
   }
 
@@ -108,6 +128,21 @@ export class Reporter {
     }
     return error instanceof ProtocolError ? error.exitCode : 10;
   }
+}
+
+// The label of a verdict graded by a judge from the same vendor as the
+// candidate, the recorded model, or both.
+export function sameVendorLabel(sides: unknown): string {
+  if (!Array.isArray(sides) || sides.length === 0) return "";
+  return ` (${sameVendorGrading(sides)})`;
+}
+
+export function sameVendorGrading(sides: readonly unknown[]): string {
+  const named = [
+    ...(sides.includes("candidate") ? ["the candidate"] : []),
+    ...(sides.includes("recorded") ? ["the recorded model"] : []),
+  ];
+  return `graded by a judge from the same vendor as ${named.join(" and ")}`;
 }
 
 function renderHuman(value: unknown): string {
@@ -203,7 +238,7 @@ function renderFamilyRow(value: unknown): string {
       : "";
   return [
     String(family?.familyId ?? verdict?.familyId ?? "unknown"),
-    String(family?.decisionDisplay ?? verdict?.decision ?? "unknown"),
+    `${String(family?.decisionDisplay ?? verdict?.decision ?? "unknown")}${sameVendorLabel(family?.sameVendorJudge)}`,
     rates,
     `${String(availability?.availableExecutions ?? 0)}/${String(availability?.executions ?? 0)} (${formatRate(availability?.rate)})`,
     formatRate(verdict?.worstCaseBound),
