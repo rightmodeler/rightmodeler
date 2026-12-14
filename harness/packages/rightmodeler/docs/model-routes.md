@@ -90,7 +90,7 @@ The report's "Model routes" section, and the pull request that `apply` opens, sa
 
 ## Changing the judge on a store
 
-A run with another judge route replays again, but reuses the candidates' answers already in the store and the grades they already have, whichever judge gave them; only answers without a grade go to the new judge. Candidates from the new judge's vendor leave the verdicts. For grades from one judge only, run with a fresh store (`--store <directory>`). The same holds for `--judge-model` and for a changed default: answers that already have a grade keep it.
+A run with another judge route replays again, but reuses the candidates' answers already in the store and the grades they already have, whichever judge gave them; only answers without a grade go to the new judge. Candidates from the new judge's vendor leave the verdicts. For grades from one judge only, run with a fresh store (`--store <directory>`). `--judge-model` and a changed default are not part of what makes a stage run again: on a store whose replay is complete, nothing is judged again, and answers that already have a grade keep it; the model judges answers graded from then on.
 
 Mode B confirmation runs only when both roles use an API route. A family judged through a login that shows `recommend (unconfirmed)` is confirmed by a later run with `--base-url`, no plan route and `--modeb-config`: that run asks no candidate or judge call again for answers already graded, so its verdict rests on the login judge's grades, and then confirms.
 
@@ -134,6 +134,7 @@ A plan route's candidates take their release dates from the price list, and the 
 - `plan_cli_unavailable` (exit `2`): `claude` is missing or older than 2.1.282, `codex` is missing or older than 0.153.3, `CI` is set, the CLI changed an output shape rightmodeler relies on, or `codex` rejected one of rightmodeler's isolation settings.
 - `plan_login_required` (exit `2`): `claude` is not signed in with a Claude plan, `codex` is not signed in with ChatGPT, the CLI would use an API key, or it lost its login during the run.
 - `plan_usage_limit` (exit `2`): the plan reached its usage limit.
+- `no_usable_judge` (exit `2`): every judge model was retired, for example after rate limits on the judge's login; replay stopped before more candidate calls. See [Exit codes](exit-codes.md).
 - `no_neutral_judge` and `judge_family_unknown` (exit `2`): no judge from a third vendor is available. See [Exit codes](exit-codes.md).
 
 ## Terms

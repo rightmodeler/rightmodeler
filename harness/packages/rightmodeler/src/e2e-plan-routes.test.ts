@@ -253,6 +253,16 @@ describe("built CLI through plan routes", () => {
       );
       const records = await stubRecords(run.root, "first");
       expect(modelCalls(records).length).toBeGreaterThan(0);
+      // Every claude start that is not the model list names its model.
+      expect(
+        records.filter(
+          ({ event, argv }) =>
+            event === "start" &&
+            argv?.[0] === "-p" &&
+            !argv.includes("--input-format") &&
+            !argv.includes("--model"),
+        ),
+      ).toEqual([]);
       expect(records.filter(({ event }) => event === "end")).not.toContainEqual(
         expect.objectContaining({ outcome: "leaked-variable" }),
       );
@@ -1294,6 +1304,70 @@ describe("built CLI through plan routes", () => {
     }
   }, 180_000);
 
+  it("names every family at fault under --judge codex and still offers the Claude Code login when no family is recorded on anthropic", async () => {
+    const { root, repo } = await lookupTableFixtureCopy("codex-openai-store");
+    const modelsPath = join(repo, "src", "lib", "models.ts");
+    await writeFile(
+      modelsPath,
+      (await readFile(modelsPath, "utf8"))
+        .replace('router: "acme/large-1"', 'router: "openai/large-1"')
+        .replace('enricher: "acme/large-1"', 'enricher: "openai/large-1"'),
+    );
+    await execFileAsync("git", ["-C", repo, "commit", "-qam", "Mixed vendors"]);
+    const dir = await lookupTableCases(root, ["router", "enrich-summary"]);
+    const casesPath = join(dir, "lookup-table-app.jsonl");
+    await writeFile(
+      casesPath,
+      (await readFile(casesPath, "utf8"))
+        .split("\n")
+        .map((line) =>
+          line.startsWith('{"name":"router"')
+            ? line.replace('"model":"acme/large-1"', '"model":"openai/large-1"')
+            : line.replace(
+                '"model":"acme/large-1"',
+                '"model":"openai/large-1"',
+              ),
+        )
+        .join("\n"),
+    );
+    const stub = await startRenamedCatalogStub({
+      "acme/large-1": "openai/large-1",
+    });
+    try {
+      const result = await runCli(
+        [
+          "estimate",
+          "--traces",
+          dir,
+          "--base-url",
+          `http://127.0.0.1:${stub.port}/v1`,
+          "--api-key-env",
+          apiKeyEnv,
+          "--judge",
+          "codex",
+          ...priceListArgs(await writePlanPrices(root)),
+          "--output",
+          "json",
+          "--repo",
+          repo,
+        ],
+        { env: await codexEnv(root, "codex-openai") },
+      );
+      expect(result.code, result.stderr).toBe(2);
+      expect(lastStderrEvent(result)).toMatchObject({
+        code: "no_neutral_judge",
+        message:
+          "No judge is available for enrich-summary (recorded on openai/large-1): the candidates come from acme and the recorded model from openai, and the built-in judge must come from another vendor, but the catalog has no priced model from one. The same holds for router.",
+        remedy: expect.stringContaining(
+          "judge through your Claude Code login (--judge claude-code)",
+        ),
+      });
+      expect(chatModels(stub.upstream)).toEqual([]);
+    } finally {
+      await stub.close();
+    }
+  }, 180_000);
+
   it("exits 2 before any codex call when both roles are codex-login", async () => {
     const run = await codexRouteRun(
       "codex-same-vendor",
@@ -2132,6 +2206,10 @@ describe("built CLI through plan routes", () => {
     }
     const result = await runCli(run.args("init", extra), { env });
     expect(result.code, result.stderr).toBe(0);
+    // Every codex exec names its model; none is left to the CLI.
+    const execs = await codexExecs(run.root, label);
+    expect(execs.length).toBeGreaterThan(0);
+    expect(execs.filter(({ argv }) => !argv!.includes("-m"))).toEqual([]);
     return { result, judges: await judgesOf(run.repo) };
   }
 
@@ -2218,14 +2296,28 @@ describe("built CLI through plan routes", () => {
     expect(modelCalls(records)).toEqual([]);
   }, 180_000);
 
-  it("judges with the model named by --judge-model on a login, over the default", async () => {
-    const { judges } = await codexJudgeRun(
+  it("prices the model named by --judge-model on a login, over the default", async () => {
+    const run = await codexRouteRun(
       "codex-named-judge",
+      "claude-login",
+      "codex-login",
+    );
+    const env = await codexEnv(run.root, "codex-named-judge");
+    await writeFile(
+      join(env.CODEX_HOME!, "config.toml"),
       'model = "gpt-5.6-sol"\n',
-      ["--judge-model", "gpt-5.6-luna"],
+    );
+    const result = await runCli(
+      run.args("estimate", ["--judge-model", "gpt-5.6-luna"]),
+      { env },
     );
 
-    expect(judges).toEqual(["openai/gpt-5.6-luna"]);
+    expect(result.code, result.stderr).toBe(0);
+    expect(
+      (
+        JSON.parse(result.stdout) as { judges: { modelId: string }[] }
+      ).judges.map(({ modelId }) => modelId),
+    ).toEqual(["openai/gpt-5.6-luna"]);
   }, 180_000);
 
   describe("--judge-model on an API route", () => {

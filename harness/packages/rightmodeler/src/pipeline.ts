@@ -4832,6 +4832,9 @@ function assertNeutralJudges(
     }
   >();
   const recordedByStepId = new Map<string, string>();
+  // Comparisons alike in every family share one check; their steps are kept
+  // so the message can name each family.
+  const stepIdsByKey = new Map<string, string[]>();
   for (const { stepId, candidates: stepCandidates } of candidates) {
     if (stepCandidates.length === 0) continue;
     const step = plan.steps.find((candidate) => candidate.stepId === stepId)!;
@@ -4853,7 +4856,9 @@ function assertNeutralJudges(
     }
     for (const candidate of stepCandidates) {
       const options = comparison(stepId, candidate);
-      pairs.set(JSON.stringify(options), { options, stepId, candidate });
+      const key = JSON.stringify(options);
+      pairs.set(key, pairs.get(key) ?? { options, stepId, candidate });
+      stepIdsByKey.set(key, [...(stepIdsByKey.get(key) ?? []), stepId]);
     }
   }
   if (vendorless.size > 0) {
@@ -4902,7 +4907,11 @@ function assertNeutralJudges(
       plan.steps.find((step) => step.stepId === id)!.family;
     const family = familyOf(stepId);
     const others = [
-      ...new Set(failed.map((item) => familyOf(item.stepId))),
+      ...new Set(
+        failed.flatMap((item) =>
+          stepIdsByKey.get(JSON.stringify(item.options))!.map(familyOf),
+        ),
+      ),
     ].filter((name) => name !== family);
     throw new ProtocolError({
       exitCode: 2,
