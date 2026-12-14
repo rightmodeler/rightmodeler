@@ -194,7 +194,9 @@ export function sameVendorTable(
             const value = JSON.parse(line) as { event?: string; code: string };
             if (
               value.event === "warning" &&
-              value.code !== "call_sites_collapsed"
+              value.code !== "call_sites_collapsed" &&
+              // The fake claude lists Fable models; plan-route tests cover it.
+              value.code !== "plan_model_excluded"
             ) {
               warnings.add(value.code);
             }

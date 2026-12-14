@@ -259,7 +259,7 @@ describe("lookup-table app on reference cases", () => {
     expect(await allFileText(storeRoot)).not.toContain(secret);
   });
 
-  it("estimate names no family or binding on a step a literal functionId binds", async () => {
+  it("estimate names the family, call site and current model, and no binding, on a step a literal functionId binds", async () => {
     const { repo } = await lookupTableFixtureCopy("lookup-table-estimate");
     const stub = await startStub();
     const apiKeyEnv = "RIGHTMODELER_LOOKUP_TABLE_API_KEY";
@@ -295,6 +295,9 @@ describe("lookup-table app on reference cases", () => {
     for (const entry of shortlist) {
       expect(Object.keys(entry)).toEqual([
         "stepId",
+        "family",
+        "callSite",
+        "currentModel",
         "candidateIds",
         "droppedByReleaseWindow",
       ]);
