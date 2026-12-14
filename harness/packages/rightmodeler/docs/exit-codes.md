@@ -92,7 +92,7 @@ These arrive as `warning` events before any model call and do not change the exi
 
 ## Setup warnings
 
-These arrive as `warning` events from `init` and `estimate` run without a terminal or with `--output json` or `jsonl`, and do not change the exit code.
+These arrive as `warning` events from `init` and `estimate` run without a terminal or with `--output json` or `jsonl` (in a terminal with human output, the same news is one line on standard output), and do not change the exit code.
 
 - `saved_model_route`: no route flag was passed, so the run uses the model route saved for this repository; the message gives it as flags. `--route`, `--base-url`, `--api-key-env` or `--header` replace it; `--judge-route` changes only the judge.
-- `saved_model_route_not_used`: `init` did not use the saved route, because the store already holds a replay, which is resumed as it is; a different saved route would start a new paid replay. The message gives the flags that replay on the saved route.
+- `saved_model_route_not_used`: the run did not use the saved route, and the message gives its flags: route flags were given, which replace it, or `init` found a store that already holds a replay, which is resumed as it is, because a different saved route would start a new paid replay.

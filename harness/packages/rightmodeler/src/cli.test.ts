@@ -2034,6 +2034,25 @@ describe("CLI model route question", () => {
     120_000,
   );
 
+  it("names the saved route when a command that does not read it needs a provider", async () => {
+    const { root, repo, homeDir } = await routeRepo(demoAppPath);
+    const clis = await planClis(root, ["claude", "codex"]);
+    await saveModelRoute({ repo }, otherUnset);
+    const run = terminal(homeDir, [], clis.env, false);
+
+    expect(
+      await executeCli(
+        ["replay", "--traces", validTracePath, "--repo", repo],
+        run.io,
+        run.runtime,
+      ),
+    ).toBe(2);
+    expect(run.stderr()).toContain(
+      `${noProvider} A model route is saved for this repository (${otherUnsetFlags}); it is not read by replay, only by init and estimate. Pass those flags here.`,
+    );
+    expect(await clis.records()).toEqual([]);
+  }, 120_000);
+
   it("ignores an unreadable saved route and asks again", async () => {
     for (const body of [
       Buffer.from(JSON.stringify({ version: 2 })),

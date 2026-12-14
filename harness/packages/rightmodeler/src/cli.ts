@@ -282,13 +282,17 @@ export function createProgram(
       try {
         code = await action(reporter, global);
       } catch (error) {
-        code = reporter.error(error);
+        code = reporter.error(
+          await namingSavedRoute(error, command, global, runtime),
+        );
       }
     });
   };
 
   const init = addPipelineOptions(
-    program.command("init").description("run the resumable Phase A pipeline"),
+    program
+      .command("init")
+      .description("scan, replay and judge your traces (resumable)"),
     true,
     pathArg,
   );
@@ -1227,6 +1231,22 @@ async function guidedPipelineOptions(
       : given,
     reporter,
   );
+  if (
+    local.route !== undefined ||
+    local.baseUrl !== undefined ||
+    local.apiKeyEnv !== undefined ||
+    local.header !== undefined
+  ) {
+    const stored = await readSavedModelRoute(options);
+    if (stored !== undefined) {
+      const text = `Not using the saved model route (${routeFlags(routeOptions(stored, {}))}): route flags were given.`;
+      if (interactive) {
+        reporter.io.stdout(`${text}\n`);
+      } else {
+        reporter.warning("saved_model_route_not_used", text);
+      }
+    }
+  }
   if (readsSaved) {
     const stored = await readSavedModelRoute(options);
     const usable =
@@ -1344,6 +1364,62 @@ async function guidedPipelineOptions(
 
 // The saved candidates' route with another judge. The API settings stay only
 // while a role still uses the API route.
+// A refusal for a missing route names the route saved for this repository,
+// when there is one, and why this run did not read it.
+async function namingSavedRoute(
+  error: unknown,
+  command: Command,
+  global: GlobalOptions,
+  runtime: CliRuntime,
+): Promise<unknown> {
+  if (!(error instanceof ProtocolError)) return error;
+  const judgeAlone = /^(--judge(?:-route)?) needs --route or --base-url/u.exec(
+    error.message,
+  );
+  if (error.code !== "missing_provider_configuration" && judgeAlone === null) {
+    return error;
+  }
+  const options = { repo: resolve(global.repo), store: global.store };
+  const saved = await readSavedModelRoute(options).catch(() => undefined);
+  if (saved === undefined) return error;
+  const local = command.opts<PipelineCommandOptions>();
+  const name = command.name();
+  const interactive =
+    global.output === "human" &&
+    runtime.stdin.isTTY === true &&
+    runtime.stdout.isTTY === true;
+  const reason =
+    name !== "init" && name !== "estimate"
+      ? `by ${name}, only by init and estimate`
+      : local.through !== undefined &&
+          PIPELINE_STAGES.indexOf(local.through) <
+            PIPELINE_STAGES.indexOf("replay")
+        ? "with --through before replay"
+        : local.route !== undefined ||
+            local.baseUrl !== undefined ||
+            local.apiKeyEnv !== undefined ||
+            local.header !== undefined
+          ? "when route flags are given"
+          : local.modebConfig !== undefined &&
+              (saved.route !== "api" || saved.judgeRoute !== "api")
+            ? "with --modeb-config, which confirms only through an API key"
+            : name === "init" &&
+                !interactive &&
+                (await hasStoredReplay(options))
+              ? "by init without a terminal on a store that already holds a replay"
+              : "in this run";
+  const flags = routeFlags(routeOptions(saved, {}));
+  return new ProtocolError({
+    exitCode: error.exitCode,
+    code: error.code,
+    message:
+      judgeAlone === null
+        ? `${error.message} A model route is saved for this repository (${flags}); it is not read ${reason}. Pass those flags here.`
+        : `${judgeAlone[1]} needs --route or --base-url to say where candidates replay. The saved model route is not read ${reason}; pass its flags: ${flags}`,
+    remedy: error.remedy,
+  });
+}
+
 function savedWithJudge(saved: ModelRoute, judgeRoute: RouteKind): ModelRoute {
   return {
     route: saved.route,
