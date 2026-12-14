@@ -540,7 +540,7 @@ describe("watchOnce", () => {
     ).toHaveLength(1);
   });
 
-  it("marks affected verdicts and acknowledges changes requested once", async () => {
+  it("acknowledges changes requested once, saying what the next run does, without forcing a new replay", async () => {
     const harness = await createHarness();
     await control(harness.stub, "/__test/reviews", {
       ...repository,
@@ -558,14 +558,15 @@ describe("watchOnce", () => {
 
     const stored = await harness.store.get(verdictKey("project", familyId));
     expect(stored).not.toBeNull();
+    // Only a change to the code, the traces or the candidates replays again.
     expect(
       JSON.parse(Buffer.from(stored!.body).toString("utf8")),
-    ).toMatchObject({
-      familyId,
-      reproof_requested: true,
-      reproof_request_ids: [`review:${harness.prNumber}:1`],
-    });
-    expect(postedComments(harness.stub, harness.prNumber)).toHaveLength(1);
+    ).not.toHaveProperty("reproof_request_ids");
+    const comments = postedComments(harness.stub, harness.prNumber);
+    expect(comments).toHaveLength(1);
+    expect(String((comments[0]!.body as Record<string, unknown>).body)).toMatch(
+      /^Noted\. rightmodeler does not read review text\. The next `init` run checks summarize again: .* Its result will be posted here\./u,
+    );
     expect(
       (await lifecycleEvents(harness.store)).filter(
         ({ kind }) => kind === "reproof_started",
@@ -573,25 +574,68 @@ describe("watchOnce", () => {
     ).toHaveLength(1);
   });
 
-  it.each(["changes_requested", "base_branch_advanced"] as const)(
+  it("posts the result of the run after changes requested once and leaves reproving", async () => {
+    const harness = await createHarness();
+    await control(harness.stub, "/__test/reviews", {
+      ...repository,
+      pullNumber: harness.prNumber,
+      user: "owner",
+      state: "CHANGES_REQUESTED",
+      body: "Please try another model.",
+    });
+    const before = new Date(Date.now() - 60_000).toISOString();
+    const earlierRun = {
+      ...watchInput(harness),
+      latestRun: { startedAt: before },
+    };
+    await expect(watchOnce(earlierRun)).resolves.toMatchObject({
+      phase: "reproving",
+    });
+    await expect(watchOnce(earlierRun)).resolves.toMatchObject({
+      status: "quiet",
+      phase: "reproving",
+    });
+
+    const laterRun = {
+      ...watchInput(harness),
+      latestRun: { startedAt: new Date(Date.now() + 60_000).toISOString() },
+    };
+    await expect(watchOnce(laterRun)).resolves.toMatchObject({
+      status: "actions_taken",
+      phase: "open",
+      actions: [
+        {
+          type: "reproof_reported",
+          detail: { familyIds: [familyId] },
+        },
+      ],
+    });
+    const comments = postedComments(harness.stub, harness.prNumber);
+    expect(comments).toHaveLength(2);
+    expect(
+      String((comments[1]!.body as Record<string, unknown>).body),
+    ).toContain(
+      `- summarize: recommend \`acme/small-1\`, 2 of 2 deterministic trials passed. Still recommended.`,
+    );
+
+    await expect(watchOnce(laterRun)).resolves.toMatchObject({
+      status: "quiet",
+      phase: "open",
+      actions: [],
+    });
+    expect(postedComments(harness.stub, harness.prNumber)).toHaveLength(2);
+  });
+
+  // changes_requested no longer writes the verdict, so only a base branch change does.
+  it.each(["base_branch_advanced"] as const)(
     "renews its fence before a %s verdict mutation",
-    async (reason) => {
+    async () => {
       const harness = await createHarness();
-      if (reason === "changes_requested") {
-        await control(harness.stub, "/__test/reviews", {
-          ...repository,
-          pullNumber: harness.prNumber,
-          user: "owner",
-          state: "CHANGES_REQUESTED",
-          body: "Please re-prove this result.",
-        });
-      } else {
-        await control(harness.stub, "/__test/advance-base", {
-          ...repository,
-          branch: "main",
-          tree: { src: { "model.ts": 'export const model = "acme/max-2";\n' } },
-        });
-      }
+      await control(harness.stub, "/__test/advance-base", {
+        ...repository,
+        branch: "main",
+        tree: { src: { "model.ts": 'export const model = "acme/max-2";\n' } },
+      });
       const fencedStore = fenceOutBeforeVerdictMutation(harness.store);
 
       await expect(
