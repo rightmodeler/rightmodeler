@@ -4968,8 +4968,8 @@ async function reportUnboundFamilies(
     ].sort(compareText);
     const remedy =
       abstainReason!.reason === "ambiguous_call_site_binding"
-        ? "More than one call site uses the traced model: give each call site its own model id, or for an AI SDK call set telemetry functionId"
-        : "No call site names the traced model or carries the trace key: write the model id as a string in the call, or for an AI SDK call set telemetry functionId";
+        ? "The traced model is read at a call site another family shares, or at more than one call site: give each family its own call site and model id and record new traces; or for an AI SDK call, set telemetry functionId"
+        : "No call site names the traced model or carries the trace key: write the model id as a string in the call, and when families share a traced model, give each family its own call site and model id and record new traces; or for an AI SDK call, set telemetry functionId";
     context.reporter.warning(
       "unbound_family",
       `Family ${familyId}: none of its ${abstainReason!.required} traced cases is tied to one call site (${abstainReason!.reason}), so nothing is replayed for it. ${found}.${traced.length === 0 ? "" : ` The traces ran ${traced.join(", ")}.`} ${remedy} "${familyId}"; see rightmodeler docs reference-cases.`,

@@ -26,7 +26,7 @@ import {
 
 const apiKeyEnv = "RIGHTMODELER_UNBOUND_FAMILY_API_KEY";
 
-const source = (model: string) => `import OpenAI from "openai";
+const source = (first: string, second: string) => `import OpenAI from "openai";
 
 const client = new OpenAI();
 
@@ -34,7 +34,7 @@ const MODEL = "acme/large-1";
 
 export async function scheduleMeeting(request) {
   const completion = await client.chat.completions.create({
-    model: ${model},
+    model: ${first},
     messages: [{ role: "user", content: request }],
     tools: [createEvent],
   });
@@ -43,7 +43,7 @@ export async function scheduleMeeting(request) {
 
 export async function extractContact(signature) {
   const completion = await client.chat.completions.create({
-    model: ${model},
+    model: ${second},
     messages: [{ role: "user", content: signature }],
     response_format: { type: "json_schema", json_schema: { name: "contact", schema: {} } },
   });
@@ -128,12 +128,12 @@ function cases(): string {
   return `${lines.join("\n")}\n`;
 }
 
-async function project(model: string) {
+async function project(first: string, second: string) {
   const root = await mkdtemp(join(tmpdir(), "rightmodeler-unbound-"));
   temporaryDirectories.push(root);
   const repo = join(root, "app");
   await mkdir(join(repo, "src"), { recursive: true });
-  await writeFile(join(repo, "src", "assistant.mjs"), source(model));
+  await writeFile(join(repo, "src", "assistant.mjs"), source(first, second));
   await initializeFixtureRepository(repo);
   const traces = join(root, "cases");
   await mkdir(traces);
@@ -144,23 +144,33 @@ async function project(model: string) {
 afterAll(removeTemporaryDirectories);
 
 describe("families with no traced case tied to a call site", () => {
+  const unmatched =
+    "No call site names the traced model or carries the trace key: write the model id as a string in the call, and when families share a traced model, give each family its own call site and model id and record new traces; or for an AI SDK call, set telemetry functionId";
+  const ambiguous =
+    "The traced model is read at a call site another family shares, or at more than one call site: give each family its own call site and model id and record new traces; or for an AI SDK call, set telemetry functionId";
   it.each([
     {
-      model: "MODEL",
+      models: ["MODEL", "MODEL"],
       reason: "unmatched_call_site_binding",
-      remedy:
-        "No call site names the traced model or carries the trace key: write the model id as a string in the call, or for an AI SDK call set telemetry functionId",
+      remedy: unmatched,
     },
     {
-      model: '"acme/large-1"',
+      models: ['"acme/large-1"', '"acme/large-1"'],
       reason: "ambiguous_call_site_binding",
-      remedy:
-        "More than one call site uses the traced model: give each call site its own model id, or for an AI SDK call set telemetry functionId",
+      remedy: ambiguous,
+    },
+    // Both families' cases ran one model, so the one call site that names it is
+    // shared by the two families.
+    {
+      models: ['"acme/large-1"', '"acme/other-1"'],
+      reason: "ambiguous_call_site_binding",
+      remedy: ambiguous,
     },
   ])(
-    "warns per family at estimate, and the report asks to fix the binding ($reason)",
-    async ({ model, reason, remedy }) => {
-      const { repo, traces } = await project(model);
+    "warns per family at estimate, and the report asks to fix the binding ($reason, $models)",
+    async ({ models, reason, remedy }) => {
+      const [first, second] = models.map((model) => model.replaceAll('"', ""));
+      const { repo, traces } = await project(models[0]!, models[1]!);
       const stub = await startStub();
       const warnings: Array<{ code: string; message: string }> = [];
       const options: PipelineOptions = {
@@ -189,7 +199,7 @@ describe("families with no traced case tied to a call site", () => {
         await runPipeline({ ...options, through: "shortlist" });
         const estimate = await estimateReplay(options);
         expect(estimate.corpusCases).toBe(0);
-        const sites = `src/assistant.mjs:8 (model read: ${model.replaceAll('"', "")}), src/assistant.mjs:17 (model read: ${model.replaceAll('"', "")})`;
+        const sites = `src/assistant.mjs:8 (model read: ${first}), src/assistant.mjs:17 (model read: ${second})`;
         expect(
           warnings.filter(({ code }) => code === "unbound_family"),
         ).toEqual(
