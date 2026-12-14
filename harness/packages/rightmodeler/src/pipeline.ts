@@ -1173,6 +1173,14 @@ export async function runPipeline(
         checkpoint?.inputDigest === digest &&
         (await checkpointOutputExists(context, stage, checkpoint))
       ) {
+        // A run with the provider found the stored replay current for a shortlist planned
+        // since, so a later run without provider flags may reuse it.
+        if (stage === "replay" && replayOutdatedByShortlist(state)) {
+          await writeCheckpoint(context.store, context.projectId, stage, {
+            ...checkpoint,
+            completedAt: new Date().toISOString(),
+          });
+        }
         context.reporter.event({ event: "stage_skipped", stage });
         await markDetachedRunProgress(context, options.existingRunId, stage);
         continue;

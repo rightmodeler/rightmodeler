@@ -253,6 +253,35 @@ describe("a stored replay without provider flags (table: store state x provider 
   }
 });
 
+describe("a shortlist planned again to the same plan without provider flags", () => {
+  it("stops until one run with provider flags confirms the stored replay, then runs without them skip again", async () => {
+    const repo = await copyBase("same-plan");
+    const noFlags = (extra: readonly string[]) =>
+      runCli(["aggregate", ...extra, "--output", "json", "--repo", repo], env);
+    // On and off again: the shortlist ends on the plan the replay was made for, but
+    // it was planned after the replay.
+    expect((await noFlags(replanned)).code).toBe(2);
+    expect((await noFlags([])).code).toBe(2);
+
+    const stub = await startStub();
+    try {
+      const confirmed = await runCell(repo, "init", "given", [], stub);
+      expect(confirmed).toEqual({
+        outcome: "skips every stage",
+        modelCalls: 0,
+      });
+    } finally {
+      await stub.close();
+    }
+
+    const after = await noFlags([]);
+    expect(after.code, after.stderr).toBe(0);
+    expect(
+      (JSON.parse(after.stdout) as { executedStages: string[] }).executedStages,
+    ).toEqual([]);
+  });
+});
+
 describe("a commit that changes a call site's model", () => {
   it("stops without provider flags and keeps the stored verdicts, then replays with them", async () => {
     const repo = await copyBase("model-commit");
