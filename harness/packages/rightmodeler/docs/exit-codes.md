@@ -89,3 +89,10 @@ These arrive as `warning` events before any model call and do not change the exi
 - `report_only_candidate`: a candidate costs more than the recorded model in a family, with both list prices; it is replayed, judged and reported, and rightmodeler does not open a pull request for it.
 - `same_vendor_judge`: with `--allow-same-vendor-judge`, the judge on a login grades candidates from its own vendor or families recorded on it; the message names the vendor and what it grades. Those grades are kept apart from other evidence and labelled in the report, and the judge's preference is not asked of that judge.
 - `scanned_model_not_in_catalog`: the model written at a call site (for example the key in `modelFor("router")`) is not in the provider catalog, and every recorded case of the family at that call site ran one model that is, so that model is used as the current model. `apply` refuses to edit such a call with `model_outside_call`.
+
+## Setup warnings
+
+These arrive as `warning` events from `init` and `estimate` run without a terminal or with `--output json` or `jsonl`, and do not change the exit code.
+
+- `saved_model_route`: no route flag was passed, so the run uses the model route saved for this repository; the message gives it as flags. `--route`, `--base-url`, `--api-key-env` or `--header` replace it; `--judge-route` changes only the judge.
+- `saved_model_route_not_used`: `init` did not use the saved route, because the store already holds a replay, which is resumed as it is; a different saved route would start a new paid replay. The message gives the flags that replay on the saved route.

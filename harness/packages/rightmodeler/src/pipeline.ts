@@ -1090,6 +1090,19 @@ export async function readSavedModelRoute(options: {
   return { route, judgeRoute, ...(api === undefined ? {} : { api }) };
 }
 
+// Whether the store already holds a replay, which a run without route flags
+// resumes as it is.
+export async function hasStoredReplay(options: {
+  readonly repo: string;
+  readonly store?: string;
+}): Promise<boolean> {
+  const context = createHeadlessContext(options);
+  return (
+    (await readSetupState(context.store, context.projectId)).stages.replay !==
+    undefined
+  );
+}
+
 export async function saveModelRoute(
   options: { readonly repo: string; readonly store?: string },
   route: ModelRoute,

@@ -1378,11 +1378,11 @@ describe("CLI model routes", () => {
       ],
       [
         ["init", "--judge-route", "api"],
-        "--judge-route needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use in a terminal (run init in a terminal without route flags once to choose and save one)",
+        "--judge-route needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use (run init in a terminal without route flags once to choose and save one)",
       ],
       [
         ["init", "--judge-route", "claude-login"],
-        "--judge-route needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use in a terminal (run init in a terminal without route flags once to choose and save one)",
+        "--judge-route needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use (run init in a terminal without route flags once to choose and save one)",
       ],
       [["init", ...bothPlan, ...api], apiOnlyMessage],
       [["init", ...bothPlan, "--api-key-env", "PROVIDER_KEY"], apiOnlyMessage],
@@ -1933,8 +1933,6 @@ describe("CLI model route question", () => {
   }, 120_000);
 
   it.each([
-    { name: "machine output", args: ["--output", "json", "init"], tty: true },
-    { name: "no terminal", args: ["init"], tty: false },
     {
       name: "route flags",
       args: ["init", "--route", "codex-login", "--judge-route", "claude-login"],
@@ -1952,41 +1950,73 @@ describe("CLI model route question", () => {
       tty: true,
     },
     { name: "header", args: ["init", "--header", "x-a: b"], tty: true },
-    { name: "plan", args: ["init", "--plan"], tty: true },
     {
       name: "through shortlist",
       args: ["init", "--through", "shortlist"],
       tty: true,
     },
   ])(
-    "never asks or reads a saved route with machine output, without a terminal, with a route or API flag, with --plan, or with --through shortlist ($name)",
+    "never asks or reads a saved route with a route or API flag, or with --through shortlist ($name)",
     async ({ args, tty }) => {
       const { root, repo, homeDir } = await routeRepo();
       const clis = await planClis(root, ["claude", "codex"]);
       await saveModelRoute({ repo }, otherUnset);
       const run = terminal(homeDir, [""], clis.env, tty);
-      const code = args.includes("--plan") ? 0 : 2;
 
       expect(
         await executeCli([...args, "--repo", repo], run.io, run.runtime),
-      ).toBe(code);
-      if (code === 2) expect(run.stderr()).toContain(noTraces);
+      ).toBe(2);
+      expect(run.stderr()).toContain(noTraces);
       expect(run.stdout()).not.toContain(question);
       expect(run.stdout()).not.toContain("saved for this repository");
+      expect(`${run.stdout()}${run.stderr()}`).not.toContain(
+        "model route saved for this repository",
+      );
       expect(run.stdout()).not.toContain("Using the saved model route");
       expect(await clis.records()).toEqual([]);
     },
   );
 
-  it("never reads the saved route in a non-interactive run", async () => {
-    const { root, repo, homeDir } = await routeRepo(demoAppPath);
-    const clis = await planClis(root, ["claude", "codex"]);
-    await saveModelRoute({ repo }, otherUnset);
-    for (const args of [
-      ["--output", "json", "init"],
-      ["init", "--yes"],
-    ]) {
-      const run = terminal(homeDir, [], clis.env, false);
+  // An agent runs without a terminal, often with machine output; a plan
+  // previews the run it stands for. Each uses the saved route without asking
+  // and says so in one line.
+  it.each([
+    {
+      name: "machine output",
+      args: ["--output", "json", "init"],
+      tty: true,
+      line: `${JSON.stringify({ event: "warning", code: "saved_model_route", message: `Using the model route saved for this repository: ${otherUnsetFlags}. --route, --base-url, --api-key-env or --header replace it; --judge-route changes only the judge.` })}\n`,
+      stream: "stderr",
+    },
+    {
+      name: "no terminal",
+      args: ["init"],
+      tty: false,
+      line: `WARNING: Using the model route saved for this repository: ${otherUnsetFlags}. --route, --base-url, --api-key-env or --header replace it; --judge-route changes only the judge.\n`,
+      stream: "stderr",
+    },
+    {
+      name: "no terminal, --yes",
+      args: ["init", "--yes"],
+      tty: false,
+      line: `WARNING: Using the model route saved for this repository: ${otherUnsetFlags}.`,
+      stream: "stderr",
+    },
+    {
+      name: "plan",
+      args: ["init", "--plan"],
+      tty: true,
+      line: `Using the saved model route: ${otherUnsetFlags}\n`,
+      stream: "stdout",
+    },
+  ] as const)(
+    "uses the saved route without asking and says so ($name)",
+    async ({ args, tty, line, stream }) => {
+      const { root, repo, homeDir } = await routeRepo(demoAppPath);
+      const clis = await planClis(root, ["claude", "codex"]);
+      await saveModelRoute({ repo }, otherUnset);
+      const run = terminal(homeDir, [""], clis.env, tty);
+      const plan = args.includes("--plan");
 
       expect(
         await executeCli(
@@ -1994,14 +2024,15 @@ describe("CLI model route question", () => {
           run.io,
           run.runtime,
         ),
-        args.join(" "),
-      ).toBe(2);
-      expect(run.stderr(), args.join(" ")).toContain(noProvider);
-      expect(run.stdout(), args.join(" ")).not.toContain(
-        "Using the saved model route",
-      );
-    }
-  }, 120_000);
+      ).toBe(plan ? 0 : 2);
+      // The saved route reaches replay, which refuses its unset key.
+      if (!plan) expect(run.stderr()).toContain(unsetKey);
+      expect(run[stream]()).toContain(line);
+      expect(run.stdout()).not.toContain(question);
+      expect(await clis.records()).toEqual([]);
+    },
+    120_000,
+  );
 
   it("ignores an unreadable saved route and asks again", async () => {
     for (const body of [

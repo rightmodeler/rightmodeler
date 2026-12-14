@@ -21,6 +21,7 @@ import {
   beginDetachedReplayWorker,
   claimDetachedReplay,
   estimateReplay,
+  hasStoredReplay,
   listApprovedSwapSets,
   listWatchablePullRequests,
   planPipeline,
@@ -294,6 +295,7 @@ export function createProgram(
   run(init, async (reporter, global) => {
     const local = init.opts<PipelineCommandOptions>();
     const prepared = await guidedPipelineOptions(
+      "init",
       global,
       local,
       reporter,
@@ -332,6 +334,7 @@ export function createProgram(
   run(estimate, async (reporter, global) => {
     const local = estimate.opts<PipelineCommandOptions>();
     const prepared = await guidedPipelineOptions(
+      "estimate",
       global,
       local,
       reporter,
@@ -1115,7 +1118,7 @@ function pipelineOptions(
     local.baseUrl === undefined
   ) {
     throw invalidOption(
-      `${judgeFlag} needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use in a terminal (run init in a terminal without route flags once to choose and save one)`,
+      `${judgeFlag} needs --route or --base-url to say where candidates replay, or a model route saved for this repository, which init and estimate use (run init in a terminal without route flags once to choose and save one)`,
     );
   }
   if (
@@ -1189,6 +1192,7 @@ function pipelineOptions(
 }
 
 async function guidedPipelineOptions(
+  command: "init" | "estimate",
   global: GlobalOptions,
   local: PipelineCommandOptions,
   reporter: Reporter,
@@ -1204,9 +1208,10 @@ async function guidedPipelineOptions(
     global.output === "human" &&
     runtime.stdin.isTTY === true &&
     runtime.stdout.isTTY === true;
+  // Only a person at a terminal is asked; a plan, --yes and a run without a
+  // terminal (an agent) use the saved route as it is.
+  const asks = interactive && !local.plan && !local.yes;
   const readsSaved =
-    interactive &&
-    !local.plan &&
     (local.through === undefined ||
       PIPELINE_STAGES.indexOf(local.through) >=
         PIPELINE_STAGES.indexOf("replay")) &&
@@ -1229,17 +1234,38 @@ async function guidedPipelineOptions(
       (stored?.route !== "api" || stored.judgeRoute !== "api")
         ? undefined
         : stored;
-    const saved =
+    const found =
       usable === undefined || local.judgeRoute === undefined
         ? usable
         : savedWithJudge(usable, local.judgeRoute);
-    if (local.yes && saved !== undefined) {
-      reporter.io.stdout(
-        `Using the saved model route: ${routeFlags(routeOptions(saved, local))}\n`,
+    // Without a terminal, init on a store that already holds a replay keeps
+    // it, as before the saved route was read here: the saved route could
+    // differ from the one that replay used and start a new paid replay nobody
+    // was shown. estimate spends nothing, so it projects the saved route.
+    const keepsReplay =
+      command === "init" &&
+      !interactive &&
+      found !== undefined &&
+      (await hasStoredReplay(options));
+    const saved = keepsReplay ? undefined : found;
+    if (keepsReplay) {
+      reporter.warning(
+        "saved_model_route_not_used",
+        `The model route saved for this repository was not used, because this store already holds a replay, which is resumed as it is. To replay on the saved route, pass its flags: ${routeFlags(routeOptions(found, local))}`,
       );
+    } else if (!asks && saved !== undefined) {
+      const flags = routeFlags(routeOptions(saved, local));
+      if (interactive) {
+        reporter.io.stdout(`Using the saved model route: ${flags}\n`);
+      } else {
+        reporter.warning(
+          "saved_model_route",
+          `Using the model route saved for this repository: ${flags}. --route, --base-url, --api-key-env or --header replace it; --judge-route changes only the judge.`,
+        );
+      }
     }
     const route =
-      local.yes || (local.judgeRoute !== undefined && saved === undefined)
+      !asks || (local.judgeRoute !== undefined && saved === undefined)
         ? saved
         : await promptForModelRoute({
             input: runtime.stdin,
