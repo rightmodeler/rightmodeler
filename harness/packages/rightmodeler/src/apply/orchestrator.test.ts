@@ -832,6 +832,56 @@ describe("applySwaps", () => {
     expect(await lifecycleEvents(harness.store)).toEqual([]);
   });
 
+  // Exhaustive over the cascade states that leave a recommended family out.
+  it.each([
+    {
+      cascadeStatus: "blocked",
+      cascadeBlocker: "Missing --modeb-config for cascade confirmation.",
+      blocker: "Missing --modeb-config for cascade confirmation.",
+    },
+    {
+      cascadeStatus: "isolated",
+      cascadeBlocker: undefined,
+      blocker: "Cascade confirmation is isolated.",
+    },
+    {
+      cascadeStatus: "inconclusive",
+      cascadeBlocker: undefined,
+      blocker: "Cascade confirmation is inconclusive.",
+    },
+  ] as const)(
+    "exhaustive: names a $cascadeStatus family it leaves out",
+    async ({ cascadeStatus, cascadeBlocker, blocker }) => {
+      const harness = await createHarness();
+      const unconfirmed: ApplyVerdict = {
+        ...applyVerdict(harness, { cascadeStatus }),
+        ...(cascadeBlocker === undefined ? {} : { cascadeBlocker }),
+      };
+      const left = {
+        ...unconfirmed,
+        verdict: { ...unconfirmed.verdict, familyId: "extract" },
+      };
+      const unconfirmedFamilies = [{ familyId: "extract", blocker }];
+
+      expect(requireRefused(await runApply(harness, [left], true))).toEqual({
+        status: "refused",
+        reasons: [
+          {
+            code: "no_confirmed_recommendation",
+            message: `No recommended family has confirmed or not-required cascade evidence. Left out: extract: ${blocker.replace(/\.$/u, "")}. Each blocker says what confirms its family; Mode B confirmation runs with init --modeb-config, and \`rightmodeler docs modeb\` explains it.`,
+            detail: { unconfirmedFamilies },
+          },
+        ],
+      });
+      expect(
+        await runApply(harness, [left, applyVerdict(harness)], true),
+      ).toMatchObject({ status: "dry_run", unconfirmedFamilies });
+      expect(
+        await runApply(harness, [applyVerdict(harness)], true),
+      ).not.toHaveProperty("unconfirmedFamilies");
+    },
+  );
+
   it("refuses a candidate that costs more than the recorded model before any GitHub call", async () => {
     const harness = await createHarness();
 

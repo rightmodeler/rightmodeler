@@ -72,6 +72,8 @@ export interface ApplyVerdict {
   readonly verdict: FamilyVerdict;
   readonly releaseGates: readonly GateResult[];
   readonly cascadeStatus: ApplyCascadeStatus;
+  // Why cascade confirmation did not clear the family, as the run recorded it.
+  readonly cascadeBlocker?: string;
   readonly evidence: {
     readonly revision: string;
     readonly corpusVersionId: string;
@@ -223,6 +225,11 @@ export interface ApplyRefusal {
 
 // An earlier draft of rightmodeler's for the same families: a dry run says what it would
 // do (close a draft, comment on one a person marked ready), a real run what it did.
+interface UnconfirmedFamily {
+  readonly familyId: string;
+  readonly blocker: string;
+}
+
 interface SupersededPullRequest {
   readonly prNumber: number;
   readonly action: "close" | "comment" | "closed" | "commented";
@@ -243,6 +250,7 @@ export type ApplyResult =
       readonly reviewers: readonly string[];
       readonly teamReviewers: readonly string[];
       readonly reportOnlyFamilies: readonly string[];
+      readonly unconfirmedFamilies?: readonly UnconfirmedFamily[];
       readonly supersededPullRequests?: readonly SupersededPullRequest[];
     }
   | {
@@ -254,6 +262,7 @@ export type ApplyResult =
       readonly reviewers: readonly string[];
       readonly teamReviewers: readonly string[];
       readonly reportOnlyFamilies: readonly string[];
+      readonly unconfirmedFamilies?: readonly UnconfirmedFamily[];
       readonly supersededPullRequests?: readonly SupersededPullRequest[];
     };
 
@@ -1258,12 +1267,40 @@ export async function applySwaps({
     );
   }
   const reportOnlyFamilies = reportOnly.map(({ verdict }) => verdict.familyId);
+  // Recommended families that cascade confirmation did not clear, so apply leaves them out.
+  const unconfirmedFamilies: UnconfirmedFamily[] = verdicts
+    .filter(
+      ({ verdict, cascadeStatus }) =>
+        verdict.decision === "recommend" &&
+        cascadeStatus !== "confirmed" &&
+        cascadeStatus !== "not-required",
+    )
+    .map(({ verdict, cascadeStatus, cascadeBlocker }) => ({
+      familyId: verdict.familyId,
+      blocker: cascadeBlocker ?? `Cascade confirmation is ${cascadeStatus}.`,
+    }))
+    .sort((left, right) => compareText(left.familyId, right.familyId));
   if (selected.length === 0) {
-    return refusal(
-      "no_confirmed_recommendation",
-      "No recommended family has confirmed or not-required cascade evidence.",
-    );
+    return unconfirmedFamilies.length === 0
+      ? refusal(
+          "no_confirmed_recommendation",
+          "No recommended family has confirmed or not-required cascade evidence.",
+        )
+      : refusal(
+          "no_confirmed_recommendation",
+          `No recommended family has confirmed or not-required cascade evidence. Left out: ${unconfirmedFamilies
+            .map(
+              ({ familyId, blocker }) =>
+                `${familyId}: ${blocker.replace(/\.$/u, "")}`,
+            )
+            .join(
+              "; ",
+            )}. Each blocker says what confirms its family; Mode B confirmation runs with init --modeb-config, and \`rightmodeler docs modeb\` explains it.`,
+          { unconfirmedFamilies },
+        );
   }
+  const unconfirmed =
+    unconfirmedFamilies.length === 0 ? {} : { unconfirmedFamilies };
 
   const failedGates = selected.flatMap(({ verdict, releaseGates }) =>
     releaseGates
@@ -1398,6 +1435,7 @@ export async function applySwaps({
       title: existing.title ?? title,
       ...requestedReviewers,
       reportOnlyFamilies,
+      ...unconfirmed,
       ...(merged ? {} : await supersede(existing.prNumber)),
     };
   }
@@ -1553,6 +1591,7 @@ export async function applySwaps({
       reviewers: reviewerSet.reviewers,
       teamReviewers: reviewerSet.teamReviewers,
       reportOnlyFamilies,
+      ...unconfirmed,
       ...(await supersede(null)),
     };
   }
@@ -1794,6 +1833,7 @@ export async function applySwaps({
     title,
     ...requestedReviewers,
     reportOnlyFamilies,
+    ...unconfirmed,
     ...(await supersede(pullRequest.number)),
   };
 }

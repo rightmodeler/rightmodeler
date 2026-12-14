@@ -2203,6 +2203,9 @@ async function prepareApply(context: PipelineContext): Promise<{
       verdict: family.verdict,
       releaseGates: family.gates,
       cascadeStatus: applyCascadeStatus(family.confirmation?.status),
+      ...(family.confirmation?.blocker === undefined
+        ? {}
+        : { cascadeBlocker: family.confirmation.blocker }),
       evidence: {
         revision: scanOutput.revision,
         corpusVersionId: corpus.corpusVersionId,

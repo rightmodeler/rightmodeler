@@ -655,13 +655,29 @@ describe("helper apps on reference cases", () => {
       });
     }
 
-    // apply has no confirmed recommendation to act on, so it never reaches the helper.
+    // apply has no confirmed recommendation to act on, so it never reaches the helper,
+    // and names each family it left out with the run's blocker.
+    const callerKeyBlocker =
+      "Sandbox confirmation cannot target a call site that takes its functionId from the caller. Give each call its own literal functionId to confirm this family.";
+    const unconfirmedFamilies = [
+      "enrich-keywords",
+      "enrich-summary",
+      "router",
+    ].map((familyId) => ({
+      familyId,
+      blocker: callerKeyBlocker,
+    }));
     expect(await refusedDryRun(repo, "two-helpers", storeRoot)).toEqual([
       {
         code: "no_confirmed_recommendation",
-        message:
-          "No recommended family has confirmed or not-required cascade evidence.",
-        detail: null,
+        message: `No recommended family has confirmed or not-required cascade evidence. Left out: ${unconfirmedFamilies
+          .map(
+            ({ familyId }) => `${familyId}: ${callerKeyBlocker.slice(0, -1)}`,
+          )
+          .join(
+            "; ",
+          )}. Each blocker says what confirms its family; Mode B confirmation runs with init --modeb-config, and \`rightmodeler docs modeb\` explains it.`,
+        detail: { unconfirmedFamilies },
       },
     ]);
   });

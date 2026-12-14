@@ -462,7 +462,9 @@ Only proceed when the complete result has an effective recommendation. `apply`
 runs the machine gates and opens a draft pull request. It does not merge. Never run `apply`
 for a family shown as `recommend (report only)`: rightmodeler does not open a pull request for a
 candidate that costs more. When a run mixes both, `apply` opens the pull request for the other
-families and names the report-only ones in `reportOnlyFamilies`.
+families and names the report-only ones in `reportOnlyFamilies`. It also leaves out a
+`recommend (unconfirmed)` family and names it with its blocker in `unconfirmedFamilies`; tell
+the user, and offer to confirm it with `--modeb-config` (see `docs modeb`).
 
 `GITHUB_TOKEN_ENV` below names the environment variable that holds the GitHub token;
 never pass the token itself. A GitHub App installation token or a classic token with the
