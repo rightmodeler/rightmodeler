@@ -1335,6 +1335,15 @@ export async function estimateReplay(options: PipelineOptions): Promise<
       ),
     ),
   });
+  if (
+    context.maxCostUsd !== undefined &&
+    estimate.projectedCostUsd > context.maxCostUsd
+  ) {
+    context.reporter.warning(
+      "over_budget",
+      `The worst-case estimate of ${estimate.projectedCostUsd.toFixed(4)} USD is above --max-cost-usd ${context.maxCostUsd}, so the run may stop at the cap (budget_cap_refusal) before it finishes. To shrink it, name fewer or cheaper models with --candidate, choose a cheaper judge with --judge-model, or leave models out with --exclude-model; or raise --max-cost-usd.`,
+    );
+  }
   // A step derived from a helper names its family and binding, so it is never read as a
   // literal match; every other entry stays as it was.
   const derivedFamilies = new Map(
