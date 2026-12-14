@@ -224,4 +224,79 @@ describe("blocked families", () => {
       triggerCaseIds: [],
     });
   });
+
+  // Exhaustive over holdout cases {answered, cut off, missing for another
+  // reason} in three-case combinations: answers-cut-off only when every case
+  // without evidence was cut off, and at least one was.
+  it("exhaustive: names cut-off answers only when they are all the missing evidence", () => {
+    type Kind = "answered" | "cut" | "missing";
+    type Fact = Parameters<typeof blockedFamilyDiagnosis>[1][number];
+    const kinds: Kind[] = ["answered", "cut", "missing"];
+    const abstained = family(
+      verdict("abstain", {
+        reason: "insufficient_review_trials",
+        observed: 1,
+        required: 10,
+      }),
+    );
+    for (const first of kinds) {
+      for (const second of kinds) {
+        for (const third of kinds) {
+          const row = [first, second, third];
+          const facts = row.map(
+            (kind, index) =>
+              ({
+                familyId: "f",
+                execution: {
+                  executionId: `execution-${index}`,
+                  caseId: String(index).repeat(64),
+                  candidateId,
+                  corpusSplit: "holdout",
+                  terminalOutcome: kind === "answered" ? "success" : "failure",
+                  attribution: kind === "answered" ? null : "silent-failure",
+                },
+                // A case with no answer has no assessment and no recorded
+                // reason, as in a replay (missing_evidence).
+                ...(kind === "answered"
+                  ? { assessment: { assessmentId: `a-${index}`, passed: true } }
+                  : {}),
+              }) as unknown as Fact,
+          );
+          const cutOff = new Set(
+            row.flatMap((kind, index) =>
+              kind === "cut" ? [`execution-${index}`] : [],
+            ),
+          );
+          const diagnosis = blockedFamilyDiagnosis(
+            abstained,
+            facts,
+            cutOff,
+          )?.diagnosis;
+          const cut = row.filter((kind) => kind === "cut").length;
+          const named = cut > 0 && !row.includes("missing");
+          expect(
+            diagnosis?.issueClass === "answers-cut-off",
+            row.join(" "),
+          ).toBe(named);
+          if (named) {
+            expect(diagnosis, row.join(" ")).toEqual({
+              issueClass: "answers-cut-off",
+              nextAction: `${cut} of 3 answers of acme/lite-1 were cut off at the replay output limit, so more cases will not help; try another candidate with --candidate <id>.`,
+              triggerCaseIds: row.flatMap((kind, index) =>
+                kind === "cut" ? [String(index).repeat(64)] : [],
+              ),
+            });
+          }
+        }
+      }
+    }
+    // A family that cleared its gates, or was rejected, is not blocked.
+    expect(
+      blockedFamilyDiagnosis(
+        family(verdict("recommend")),
+        [],
+        new Set(["execution-0"]),
+      ),
+    ).toBeUndefined();
+  });
 });

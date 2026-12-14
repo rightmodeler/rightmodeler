@@ -8179,13 +8179,18 @@ export function blockedFamilyDiagnosis(
     gates.every(({ status }) => status === "pass") &&
     cases.every(({ failureCode }) => failureCode === null);
   // Answers cut off at the output limit are missing evidence that more cases
-  // only repeat: the candidate gives no answer within the limit.
+  // only repeat: the candidate gives no answer within the limit. Said only
+  // when they are all the missing evidence.
   const cutOffCases = splitFacts
     .filter(({ execution }) => cutOff.has(execution.executionId))
     .map(({ execution }) => execution.caseId);
   if (
     diagnosis.issueClass === "insufficient-evidence" &&
-    cutOffCases.length > 0
+    cutOffCases.length > 0 &&
+    splitFacts.every(
+      ({ execution, assessment }) =>
+        assessment !== undefined || cutOff.has(execution.executionId),
+    )
   ) {
     return {
       familyId: family.familyId,
