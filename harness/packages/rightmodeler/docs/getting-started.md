@@ -98,7 +98,7 @@ npx rightmodeler init --traces /path/to/traces.json --base-url https://provider.
 `--api-key-env <name>` to use a different exported variable. The CLI does not ask
 for a secret value.
 
-Replay sends each recorded step on its own: the conversation up to that step, including earlier tool calls and tool results, with the tool definitions, the tool choice and the response format the trace recorded for that step. No tool is run. A text step is sent as its text conversation, with an output limit of 256 tokens. For a step that offers tools, the candidate model receives the recorded tool definitions and the earlier tool calls and tool results of that conversation. The judge receives the two answers and the tool definitions.
+Replay sends each recorded step on its own: the conversation up to that step, including earlier tool calls and tool results, with the tool definitions, the tool choice and the response format the trace recorded for that step. No tool is run. A text step is sent as its text conversation, with an output limit of 256 tokens. For a step that offers tools, the candidate model receives the recorded tool definitions and the earlier tool calls and tool results of that conversation. The judge receives the two answers and the tool definitions, and, for a step that follows a tool result, the conversation since the last user message: that message, the model's tool calls and the tool results (the oldest part cut first when it is long).
 
 The candidate's next move (text, tool calls or a JSON object) is compared with the one you accepted:
 

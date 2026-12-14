@@ -424,6 +424,73 @@ describe("Mode A replay of tool and JSON cases", () => {
     expect(await judgeSpend()).toHaveLength(0);
   });
 
+  it("shows the judge the conversation since the last user message when the step follows a tool result, and only then", async () => {
+    const afterResult = toolCase({
+      caseId: "after-result",
+      trajectoryId: "t-after",
+      messages: [
+        { role: "user", content: "Where is ORD-2?" },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "call_1",
+              type: "function",
+              function: {
+                name: "lookup_order",
+                arguments: '{"orderId":"ORD-2"}',
+              },
+            },
+          ],
+        },
+        {
+          role: "tool",
+          tool_call_id: "call_1",
+          content: '{"orderId":"ORD-2","status":"shipped"}',
+        },
+      ],
+      referenceOutput: { role: "assistant", content: "ORD-2 has shipped." },
+    });
+    const judge = fakeJudge();
+
+    await run(
+      [afterResult],
+      fakeProvider({ content: "ORD-2 shipped; no tracking number was given." }),
+      judge,
+      { validate: schemaCheck },
+    );
+
+    expect(judge.requests).toHaveLength(2);
+    for (const judgeRequest of judge.requests) {
+      expect(fenced(judgeRequest, "TASK")).toBe(
+        [
+          afterResult.task,
+          "",
+          "Conversation since the last user message, with the tool results the answer can rely on:",
+          "user: Where is ORD-2?",
+          'tool call: lookup_order {"orderId":"ORD-2"}',
+          'tool result (lookup_order): {"orderId":"ORD-2","status":"shipped"}',
+        ].join("\n"),
+      );
+    }
+
+    // A first step, with no tool result yet, keeps its task as it was.
+    const first = fakeJudge();
+    await run(
+      [toolCase({ caseId: "first", trajectoryId: "t-first" })],
+      fakeProvider({
+        toolCalls: calls(["lookup_order", '{"orderId":"ORD-3"}']),
+      }),
+      first,
+      { validate: schemaCheck },
+    );
+    expect(first.requests).toHaveLength(2);
+    for (const judgeRequest of first.requests) {
+      expect(fenced(judgeRequest, "TASK")).toBe(toolCase().task);
+    }
+  });
+
   it("judges a call that differs from the accepted one in both orders", async () => {
     const judge = fakeJudge();
 

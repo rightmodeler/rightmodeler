@@ -1,7 +1,8 @@
-import { compareText } from "@rightmodeler/core";
+import { compareText, type JsonValue } from "@rightmodeler/core";
 import { judgeMessages } from "@rightmodeler/kernel";
 import {
   estimateInputTokens,
+  judgeTask,
   type ModelCatalogEntry,
   type ModelPricing,
   type StepShortlist,
@@ -20,6 +21,9 @@ export interface ReplayCostCase {
   readonly task?: string;
   readonly tools?: readonly unknown[];
   readonly referenceOutput?: unknown;
+  readonly messages?: readonly JsonValue[];
+  readonly system?: string;
+  readonly responseFormat?: unknown;
 }
 
 export interface ReplayCostEstimate {
@@ -282,7 +286,13 @@ function judgeInputTokens(replayCase: ReplayCostCase): number {
   return (
     estimateInputTokens(
       judgeMessages(
-        replayCase.task ?? "",
+        replayCase.task === undefined || replayCase.messages === undefined
+          ? (replayCase.task ?? "")
+          : judgeTask({
+              ...replayCase,
+              task: replayCase.task,
+              messages: replayCase.messages,
+            }),
         typeof reference === "string"
           ? reference
           : JSON.stringify(reference ?? ""),

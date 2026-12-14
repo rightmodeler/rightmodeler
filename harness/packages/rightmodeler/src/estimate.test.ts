@@ -510,3 +510,51 @@ function call(
     judge.maxOutputTokens * judge.pricing.output
   );
 }
+
+describe("judge call pricing after a tool result", () => {
+  it("counts the conversation the judge is shown since the last user message", () => {
+    const messages = [
+      { role: "user", content: "Where is ORD-2?" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: "call_1",
+            type: "function",
+            function: {
+              name: "lookup_order",
+              arguments: '{"orderId":"ORD-2"}',
+            },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        tool_call_id: "call_1",
+        content: JSON.stringify({ orderId: "ORD-2", notes: "n".repeat(4_000) }),
+      },
+    ];
+    const base = {
+      ...replayCase("shortlist", "step-1", 2_600, 300),
+      task: "Evaluate the support response.",
+      referenceOutput: "ORD-2 has shipped.",
+      tools: [],
+    };
+    const priced = (cases: object) =>
+      estimateReplayCost({
+        steps: [{ family: "family", stepId: "step-1" }],
+        cases: [cases as never],
+        candidates: [{ ...candidates[0]!, candidates: [first] }],
+        judge: () => ({
+          modelId: "provider/judge",
+          pricing: { input: 1, output: 0 },
+          maxOutputTokens: 100,
+        }),
+        pricier: new Map(),
+      }).judgeCostUsd / 2;
+
+    // About a thousand tokens of tool result are now in the judge's task.
+    expect(priced({ ...base, messages }) - priced(base)).toBeGreaterThan(1_000);
+  });
+});

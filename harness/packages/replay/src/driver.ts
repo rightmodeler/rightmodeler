@@ -18,6 +18,7 @@ import {
 } from "@rightmodeler/core";
 import {
   candidateNextMove,
+  judgeConversation,
   judgeExecution,
   judgePreference,
   PREFERENCE_RUBRIC_VERSION,
@@ -669,6 +670,31 @@ export function preferenceAskable(
   }
 }
 
+// The judge's task: the recorded task, and for a step whose input ends with
+// tool results, the conversation since the last user message, so the judge
+// can check the answer against what the tools returned. Every other step's
+// task is unchanged.
+export function judgeTask(recordedCase: {
+  readonly task: string;
+  readonly messages: readonly JsonValue[];
+  readonly system?: string;
+  readonly tools?: unknown;
+  readonly responseFormat?: unknown;
+}): string {
+  if (
+    recordedCase.tools === undefined &&
+    recordedCase.responseFormat === undefined
+  ) {
+    return recordedCase.task;
+  }
+  const conversation = judgeConversation(
+    toToolWireMessages(recordedCase.messages, recordedCase.system),
+  );
+  return conversation === undefined
+    ? recordedCase.task
+    : `${recordedCase.task}\n\n${conversation}`;
+}
+
 // A tool case (the step recorded tool definitions) or a JSON case (it recorded
 // a response format). Every other case takes the text path unchanged.
 function hasRequestExtras(recordedCase: RecordedCase): boolean {
@@ -1118,7 +1144,7 @@ export async function replayModeA(
         },
         judgeModel: judge.judgeModel,
         supportsStructuredOutput: judge.supportsStructuredOutput,
-        task: job.cell.recordedCase.task,
+        task: judgeTask(job.cell.recordedCase),
         ...judgedAnswers(job.cell.recordedCase, job.candidateOutput),
       });
       return { status: "success", assessment };

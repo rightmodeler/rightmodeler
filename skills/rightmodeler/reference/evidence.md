@@ -270,7 +270,10 @@ For a step that offers tools or asks for a response format, replay sends the rec
 up to that step, earlier tool calls and tool results included, with the recorded tool definitions,
 tool choice and response format, and runs no tool. For a step that offers tools, the candidate model
 receives the recorded tool definitions and the earlier tool calls and tool results of that
-conversation. The judge receives the two answers and the tool definitions. Before any judge call, an
+conversation. The judge receives the two answers and the tool definitions, and, for a step that
+follows a tool result, the conversation since the last user message (that message, the model's
+tool calls and the tool results, rendered as tool calls are, oldest part cut first beyond 12,000
+characters). Before any judge call, an
 answer that calls a tool the step did not offer, whose tool call arguments do not parse or break the
 tool's schema, or whose JSON breaks the response schema fails with a deterministic assessment
 (`evaluatorId: "next-move-validity"`, `artifactRef.outcome: "invalid_output"`), unless the
