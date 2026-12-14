@@ -371,6 +371,22 @@ describe("buildSwapDiff", () => {
       'import { ROUTER_MODEL } from "./models";',
       "ROUTER_MODEL",
     ],
+    [
+      "a provider method",
+      'import { openai } from "@ai-sdk/openai";',
+      'openai.chat("acme/large-1")',
+    ],
+    [
+      "a gateway method",
+      'import { gateway } from "ai";',
+      'gateway.languageModel("acme/large-1")',
+    ],
+    ["a template literal", "", "`acme/large-1`"],
+    [
+      "a template literal inside a provider call",
+      'import { gateway } from "ai";',
+      "gateway(`acme/large-1`)",
+    ],
   ] as const) {
     it(`refuses a call whose model comes from ${label}`, async () => {
       const root = await copyFixture();
@@ -450,6 +466,53 @@ describe("buildSwapDiff", () => {
         })[0],
       );
       expect(file.after).toBe(file.before.replace('"acme/x"', '"acme/y"'));
+    });
+  }
+
+  for (const [label, header, model] of [
+    ["the AI Gateway", 'import { gateway } from "ai";', "gateway"],
+    ["a vendor provider", 'import { openai } from "@ai-sdk/openai";', "openai"],
+    [
+      "a provider factory",
+      'const acme = createOpenAICompatible({ name: "acme", baseURL: "http://localhost/v1" });',
+      "acme",
+    ],
+  ] as const) {
+    it(`edits only the model literal inside ${label} call`, async () => {
+      const root = await copyFixture();
+      const path = "src/wrapped.ts";
+      const source = [
+        'import { generateText } from "ai";',
+        header,
+        "export async function route(prompt: string) {",
+        `  return generateText({ model: ${model}("acme/large-1"), prompt, telemetry: { functionId: "router" } });`,
+        "}",
+        "",
+      ].join("\n");
+      await writeFile(join(root, path), source);
+      const stepRecords = scan(root, createMatcherRegistry(), "project").filter(
+        ({ callSite }) => callSite.path === path,
+      );
+      expect(stepRecords.map(({ currentModel }) => currentModel)).toEqual([
+        "acme/large-1",
+      ]);
+
+      const file = successful(
+        buildSwapDiff({
+          repoDir: root,
+          projectId: "project",
+          swaps: [
+            {
+              stepRecord: stepRecords[0]!,
+              fromModel: "acme/large-1",
+              toModel: "acme/small-1",
+            },
+          ],
+        })[0],
+      );
+      expect(file.after).toBe(
+        source.replace(`${model}("acme/large-1")`, `${model}("acme/small-1")`),
+      );
     });
   }
 
@@ -786,6 +849,49 @@ describe("buildSwapDiff", () => {
     });
   }
 
+  // A helper's call writes the model as a literal in another spelling than the catalog's:
+  // it still serves every family, so it stays a shared call site.
+  it("calls a helper's wrapped literal in another spelling a shared call site", async () => {
+    const root = await copyFixture();
+    const path = "src/helper.ts";
+    const source = [
+      'import { gateway, generateText } from "ai";',
+      "export async function callModel(prompt: string, name: string) {",
+      '  return generateText({ model: gateway("large-1"), prompt, telemetry: { functionId: name } });',
+      "}",
+      "",
+    ].join("\n");
+    await writeFile(join(root, path), source);
+    const scanned = scan(root, createMatcherRegistry(), "project").filter(
+      ({ callSite }) => callSite.path === path,
+    );
+    expect(scanned).toHaveLength(1);
+    const helper = scanned[0]!;
+    expect(helper.currentModel).toBe("large-1");
+    const families = ["enrich-summary", "router"];
+    const swaps = families.map((family) => {
+      const { traceKeyFromCaller: _, ...copy } = helper;
+      return {
+        stepRecord: {
+          ...copy,
+          stepId: computeCallerKeyStepId(helper.stepId, family),
+          traceKey: family,
+          family,
+          callerKeyOf: helper.stepId,
+        },
+        fromModel: "large-1",
+        toModel: "acme/small-1",
+        catalogModelId: "acme/large-1",
+        callerSite: { stepRecord: helper, families },
+      };
+    });
+
+    expect(
+      buildSwapDiff({ repoDir: root, projectId: "project", swaps }),
+    ).toEqual([{ path, reason: "shared_call_site", line: 3, families }]);
+    expect(await readFile(join(root, path), "utf8")).toBe(source);
+  });
+
   it.each([
     ['let activeModel = "acme/large-1";', { reason: "stale_location" }],
     // With the constant only in a comment, nothing in the file binds the model.
@@ -817,4 +923,224 @@ describe("buildSwapDiff", () => {
       ).toEqual([{ path: "src/not-constant.ts", ...failure }]);
     },
   );
+});
+
+// Exhaustive over every shape a model takes in the call, each written once as the catalog
+// id and once as another spelling that the catalog resolves to it. Each cell is either the
+// swap of exactly that literal to the candidate's catalog id, or a named refusal.
+describe("buildSwapDiff and the catalog spelling of a model inside a call (exhaustive)", () => {
+  const catalogId = "acme/large-1";
+  const shapes: readonly {
+    readonly label: string;
+    readonly header: readonly string[];
+    readonly model: (id: string) => string;
+    // What happens when the literal is another spelling of the catalog id.
+    readonly otherSpelling: "edit" | "model_id_not_catalog_form";
+    // A shape the scanner reads no model from is refused either way.
+    readonly refused?: "model_outside_call";
+  }[] = [
+    {
+      label: "a plain literal",
+      header: [],
+      model: (id) => `"${id}"`,
+      otherSpelling: "edit",
+    },
+    {
+      label: "a vendor provider call",
+      header: ['import { openai } from "@ai-sdk/openai";'],
+      model: (id) => `openai("${id}")`,
+      otherSpelling: "model_id_not_catalog_form",
+    },
+    {
+      label: "an AI Gateway call",
+      header: ['import { gateway } from "ai";'],
+      model: (id) => `gateway("${id}")`,
+      otherSpelling: "model_id_not_catalog_form",
+    },
+    {
+      label: "a provider factory call",
+      header: [
+        'import { createOpenAICompatible } from "@ai-sdk/openai-compatible";',
+        'const acme = createOpenAICompatible({ name: "acme", baseURL: "http://localhost/v1" });',
+      ],
+      model: (id) => `acme("${id}")`,
+      otherSpelling: "model_id_not_catalog_form",
+    },
+    {
+      label: "a provider call with an options object",
+      header: ['import { openai } from "@ai-sdk/openai";'],
+      model: (id) => `openai("${id}", { user: "router" })`,
+      otherSpelling: "model_id_not_catalog_form",
+    },
+    {
+      label: "a helper that forwards an id",
+      header: [
+        'import { gateway } from "ai";',
+        "function modelFor(id: string) { return gateway(id); }",
+      ],
+      model: (id) => `modelFor("${id}")`,
+      otherSpelling: "model_id_not_catalog_form",
+    },
+    {
+      // Written as the catalog id, a key is not told apart from a forwarded id: the swap
+      // edits it (a known limit).
+      label: "a lookup key",
+      header: [
+        'import { gateway } from "ai";',
+        'const MODELS: Record<string, string> = { "large-1": "acme/large-1", "acme/large-1": "acme/large-1" };',
+        "function modelFor(key: string) { return gateway(MODELS[key]!); }",
+      ],
+      model: (id) => `modelFor("${id}")`,
+      otherSpelling: "model_id_not_catalog_form",
+    },
+    {
+      label: "a member call",
+      header: ['import { openai } from "@ai-sdk/openai";'],
+      model: (id) => `openai.chat("${id}")`,
+      otherSpelling: "edit",
+      refused: "model_outside_call",
+    },
+    {
+      label: "an AI Gateway member call",
+      header: ['import { gateway } from "ai";'],
+      model: (id) => `gateway.languageModel("${id}")`,
+      otherSpelling: "edit",
+      refused: "model_outside_call",
+    },
+    {
+      label: "a template literal",
+      header: [],
+      model: (id) => `\`${id}\``,
+      otherSpelling: "edit",
+      refused: "model_outside_call",
+    },
+  ];
+
+  for (const shape of shapes) {
+    for (const written of [catalogId, "large-1"]) {
+      const spelling =
+        written === catalogId ? "the catalog id" : "another spelling";
+      it(`${shape.label} written as ${spelling}`, async () => {
+        const root = await copyFixture();
+        const path = "src/spelling.ts";
+        const source = [
+          'import { generateText } from "ai";',
+          ...shape.header,
+          "export async function route(prompt: string) {",
+          `  return generateText({ model: ${shape.model(written)}, prompt, telemetry: { functionId: "router" } });`,
+          "}",
+          "",
+        ].join("\n");
+        await writeFile(join(root, path), source);
+        const scanned = scan(root, createMatcherRegistry(), "project").filter(
+          ({ callSite }) => callSite.path === path,
+        );
+        expect(scanned).toHaveLength(1);
+        const line = scanned[0]!.callSite.line;
+        // Reconcile fills the model from the traces when the call does not name it.
+        const stepRecord = {
+          ...scanned[0]!,
+          currentModel: scanned[0]!.currentModel ?? written,
+        };
+        if (shape.refused === undefined) {
+          expect(stepRecord.currentModel).toBe(written);
+        }
+
+        const result = buildSwapDiff({
+          repoDir: root,
+          projectId: "project",
+          swaps: [
+            {
+              stepRecord,
+              fromModel: written,
+              toModel: "acme/small-1",
+              ...(written === catalogId ? {} : { catalogModelId: catalogId }),
+            },
+          ],
+        });
+
+        if (shape.refused !== undefined) {
+          expect(result).toEqual([{ path, reason: shape.refused, line }]);
+        } else if (
+          written !== catalogId &&
+          shape.otherSpelling === "model_id_not_catalog_form"
+        ) {
+          expect(result).toEqual([
+            {
+              path,
+              reason: "model_id_not_catalog_form",
+              line,
+              model: written,
+              catalogModelId: catalogId,
+            },
+          ]);
+        } else {
+          const file = successful(result[0]);
+          expect(result).toHaveLength(1);
+          expect(file.after).toBe(
+            source.replace(shape.model(written), shape.model("acme/small-1")),
+          );
+          expect(file.hunks).toEqual([
+            expect.objectContaining({
+              line,
+              replacements: [{ from: written, to: "acme/small-1" }],
+            }),
+          ]);
+        }
+        if (!("after" in result[0]!)) {
+          expect(await readFile(join(root, path), "utf8")).toBe(source);
+        }
+      });
+    }
+  }
+
+  // The same rule for a Python call whose model keyword passes the literal to a function.
+  for (const written of [catalogId, "large-1"]) {
+    it(`a Python call that passes its model to a function, written as ${written}`, async () => {
+      const root = await copyFixture();
+      const path = "src/spelling.py";
+      const source = [
+        "from litellm import completion",
+        "",
+        "def route(prompt):",
+        `    return completion(model=pick("${written}"), messages=[{"role": "user", "content": prompt}])`,
+        "",
+      ].join("\n");
+      await writeFile(join(root, path), source);
+      const scanned = scan(root, createMatcherRegistry(), "project").filter(
+        ({ callSite }) => callSite.path === path,
+      );
+      expect(scanned).toHaveLength(1);
+      expect(scanned[0]!.currentModel).toBe(written);
+
+      const result = buildSwapDiff({
+        repoDir: root,
+        projectId: "project",
+        swaps: [
+          {
+            stepRecord: scanned[0]!,
+            fromModel: written,
+            toModel: "acme/small-1",
+            ...(written === catalogId ? {} : { catalogModelId: catalogId }),
+          },
+        ],
+      });
+
+      if (written === catalogId) {
+        expect(successful(result[0]).after).toBe(
+          source.replace(`pick("${written}")`, 'pick("acme/small-1")'),
+        );
+      } else {
+        expect(result).toEqual([
+          {
+            path,
+            reason: "model_id_not_catalog_form",
+            line: 4,
+            model: written,
+            catalogModelId: catalogId,
+          },
+        ]);
+      }
+    });
+  }
 });

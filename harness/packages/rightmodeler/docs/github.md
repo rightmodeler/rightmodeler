@@ -50,6 +50,12 @@ The branch is `<prefix>swap-<family>-<digest prefix>`, where the prefix is the o
 
 A family shown as `recommend (report only)` cleared every release gate with a candidate whose list price is above the recorded model's, so `apply` leaves it out: when every recommended family is report only, it refuses with `candidate_costs_more`; otherwise the other families proceed, and the `dry_run`, `applied` and `existing` results name the ones left out in `reportOnlyFamilies`. To make such a change, edit the model identifier by hand.
 
+`apply` edits only the model identifier at each call site, written as the candidate's id in the provider catalog. It edits a literal model, as in `model: "acme/large-1"`, and a literal passed to a call, as in `model: gateway("acme/large-1")`, `model: openai("acme/large-1")`, a provider made with `createOpenAICompatible`, a call with an options object, or a helper of yours that passes the id on. Inside a call it edits the literal only when the literal is exactly the catalog's id of the current model; otherwise it refuses with `model_id_not_catalog_form`. Known limits:
+
+- A literal that is not inside a call and is written in another form than the catalog's id, such as `model: "large-1"` for `acme/large-1`, is replaced with the candidate's catalog id, as in earlier versions. Check that the provider accepts that form.
+- A key into a lookup table of yours that is written exactly as a catalog id, as in `model: modelFor("acme/large-1")` with a table keyed by model ids, looks the same as a helper that passes the id on, so `apply` replaces the key with the candidate's id, which the table may not hold. Check the table in the draft pull request.
+- A provider method, as in `openai.chat("...")` or `gateway.languageModel("...")`, and a template literal are not edited (`model_outside_call`).
+
 Rerunning `apply` for the same evidence returns the same open pull request with `status: "existing"` and requests reviewers again only if the first attempt left no record of them.
 
 ## Refusal codes
@@ -69,6 +75,7 @@ Apply:
 - `dirty_worktree`: a file the swap touches has uncommitted changes; commit or stash them before applying.
 - `stale_location`: a proposed swap no longer matches its scan-time file digest or no longer has one fresh source location.
 - `model_outside_call`: the call site was found, but its model is set outside the call (a lookup table, a helper or a variable), so `apply` cannot edit it; change the model identifier where it is defined. It is also the answer for a family on a call site that takes its functionId from the caller and does not write the model as a literal (one refusal for the call site), and for a call site whose written model is not in the provider catalog, where the run used the model the recorded cases ran (`scanned_model_not_in_catalog`).
+- `model_id_not_catalog_form`: the call passes its model to a function, as in `model: openai("gpt-4o-mini")`, and writes it in another form than the provider catalog's id (for example `gpt-4o-mini` where the catalog lists `openai/gpt-4o-mini`). rightmodeler cannot tell which form the function accepts, so `apply` does not edit it. `detail.model` is the written model and `detail.catalogModelId` the catalog's id. Replay through the provider the call uses, so that the catalog lists the model as the code writes it, or change the model there yourself.
 - `shared_call_site`: the call site takes its functionId from the caller, so it serves every traced family that reaches it through that functionId, and it writes the model itself as a literal, so a model change there applies to all of them; `apply` does not edit it. `detail.families` names the families. Change the model there yourself when every family's verdict supports it, or give each family its own call.
 - `ambiguous_call_site`: the call site stands for several calls with the same shape, so the swap cannot be placed on one of them; give each call its own literal telemetry functionId, or move the calls into separate functions, and run `init` again.
 - `diff_lint_failed`: the proposed diff changes something other than model identifiers.

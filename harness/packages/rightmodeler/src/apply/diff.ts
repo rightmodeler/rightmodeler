@@ -24,6 +24,8 @@ export interface SwapRequest {
   // The written model is not in the provider catalog and replay used the model the traces
   // ran, so the written value is a key into something else and is never edited.
   readonly currentModelFromTraces?: true;
+  // The catalog id of the current model, when the written model is another spelling of it.
+  readonly catalogModelId?: string;
 }
 
 export interface SwapDiffHunk {
@@ -52,6 +54,13 @@ export type SwapDiffFailure =
     }
   | {
       readonly path: string;
+      readonly reason: "model_id_not_catalog_form";
+      readonly line: number;
+      readonly model: string;
+      readonly catalogModelId: string;
+    }
+  | {
+      readonly path: string;
       readonly reason: "shared_call_site";
       readonly line: number;
       readonly families: readonly string[];
@@ -76,6 +85,8 @@ interface ValueSpan {
   readonly start: number;
   readonly end: number;
   readonly value: string;
+  // The value is an argument of a call such as openai("..."), not the model itself.
+  readonly wrapped?: true;
 }
 
 interface TextRange {
@@ -206,20 +217,26 @@ function valueAfter(
 ): ValueSpan | null {
   let index = start;
   while (/\s/.test(content[index] ?? "")) index += 1;
-  if (allowWrapper) {
-    const wrapper = /^[A-Za-z_$][\w$]*\s*\(\s*/.exec(content.slice(index));
-    if (wrapper !== null) index += wrapper[0].length;
-  }
+  const wrapper = allowWrapper
+    ? /^[A-Za-z_$][\w$]*\s*\(\s*/.exec(content.slice(index))
+    : null;
+  if (wrapper !== null) index += wrapper[0].length;
+  const wrapped = wrapper === null ? {} : { wrapped: true as const };
   const quote = content[index];
   if (quote === '"' || quote === "'") {
     const end = content.indexOf(quote, index + 1);
     if (end === -1) return null;
-    return { start: index + 1, end, value: content.slice(index + 1, end) };
+    return {
+      start: index + 1,
+      end,
+      value: content.slice(index + 1, end),
+      ...wrapped,
+    };
   }
   const value = /^[A-Za-z0-9][A-Za-z0-9._:/-]*/.exec(content.slice(index))?.[0];
   return value === undefined
     ? null
-    : { start: index, end: index + value.length, value };
+    : { start: index, end: index + value.length, value, ...wrapped };
 }
 
 function valueSpansForKeys(
@@ -335,7 +352,7 @@ function locateReplacement(
   content: string,
   candidate: CandidateMatch,
   request: SwapRequest,
-): Replacement | "model_outside_call" | null {
+): Replacement | "model_outside_call" | "model_id_not_catalog_form" | null {
   if (
     request.fromModel.length === 0 ||
     request.toModel.length === 0 ||
@@ -422,6 +439,11 @@ function locateReplacement(
           value === request.stepRecord.currentModel)),
   );
   if (direct.length === 1) {
+    // A call passes the literal on as written, and the candidate is named as the catalog
+    // spells it, so the literal is swapped only when it is written that way too.
+    if (direct[0]!.wrapped === true && request.catalogModelId !== undefined) {
+      return "model_id_not_catalog_form";
+    }
     return { ...direct[0]!, from: request.fromModel, to: request.toModel };
   }
   if (direct.length > 1) return null;
@@ -570,6 +592,16 @@ export function buildSwapDiff({
       const replacement = locateReplacement(before, candidate, swap);
       if (replacement === "model_outside_call") {
         failure = { path, reason: replacement, line: candidate.line };
+        break;
+      }
+      if (replacement === "model_id_not_catalog_form") {
+        failure = {
+          path,
+          reason: replacement,
+          line: candidate.line,
+          model: swap.fromModel,
+          catalogModelId: swap.catalogModelId!,
+        };
         break;
       }
       if (replacement === null) {
