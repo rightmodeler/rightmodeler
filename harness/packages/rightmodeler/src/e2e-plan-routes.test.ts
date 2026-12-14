@@ -949,9 +949,14 @@ describe("built CLI through plan routes", () => {
             }),
           }),
         );
-        expect(
-          modelCalls(await stubRecords(root, name)).length,
-        ).toBeGreaterThan(0);
+        // Candidates on the login call claude; a login judge alone may have
+        // nothing to grade, since answers identical to the accepted ones are
+        // not sent to the judge.
+        if (name === "unconfirmed") {
+          expect(
+            modelCalls(await stubRecords(root, name)).length,
+          ).toBeGreaterThan(0);
+        }
         expect(
           await storeText(
             new FsStore(join(repo, ".rightmodeler")),
@@ -1664,10 +1669,17 @@ describe("built CLI through plan routes", () => {
         stub.getRequests() as unknown as Array<{ tools?: unknown[] }>
       ).filter(({ tools }) => tools !== undefined);
       expect(toolRequests.length).toBeGreaterThan(0);
+      // Tool answers are graded: by the judge, or as identical to the
+      // accepted one with no judge call.
       const judgeTasks = modelCalls(await stubRecords(root, "judge-tools"));
+      const identical = ledger.assessments.filter(
+        ({ artifactRef }) =>
+          (artifactRef as Record<string, unknown>).identicalAnswer === true,
+      );
       expect(
-        judgeTasks.filter(({ stdin }) => stdin?.includes("tool call: ")),
-      ).not.toEqual([]);
+        judgeTasks.filter(({ stdin }) => stdin?.includes("tool call: "))
+          .length + identical.length,
+      ).toBeGreaterThan(0);
       const report = await storeText(store, reportKey("project", "report.md"));
       expect(report).toMatch(/\n\| chat-agent \| acme\/[a-z]+-1 \| [1-9]/u);
       expect(report).toContain(
@@ -1742,7 +1754,9 @@ describe("built CLI through plan routes", () => {
       const afterApi = count();
       expect(login.code, login.stderr).toBe(1);
       expect(afterLogin).toEqual({ candidates: 168, judge: 0 });
-      expect(loginCalls).toBe(336);
+      // 42 answers are identical to the accepted ones and not sent to the
+      // judge.
+      expect(loginCalls).toBe(252);
       const families = (
         JSON.parse(login.stdout) as {
           familyOutcomes: Array<{

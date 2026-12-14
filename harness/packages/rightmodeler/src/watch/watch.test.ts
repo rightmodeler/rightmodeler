@@ -488,7 +488,7 @@ describe("watchOnce", () => {
         expect(body).not.toContain("same vendor");
       } else {
         expect(body).toContain(
-          "This decision was graded by a judge from the same vendor as the candidate, allowed with `--allow-same-vendor-judge`. That judge is never one of the two models compared.",
+          "This decision was graded by a judge from the same vendor as the candidate. That judge is never one of the two models compared.",
         );
       }
     }

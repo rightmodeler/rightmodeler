@@ -214,14 +214,17 @@ describe("lookup-table app with tool and JSON reference cases", () => {
       expect(request.response_format).toBeUndefined();
       expect(request.max_tokens).toBe(256);
     }
-    // The same call is judged, in both orders, and rendered the same on both sides.
+    // The same call renders the same on both sides, so it is not sent to the
+    // judge; the report says how many answers were identical.
     const callJudged = agent.judgeRequests.filter(({ messages }) =>
       messages[1]!.content!.includes(
         "<<<UNTRUSTED CANDIDATE>>>\ntool call: lookupOrder ",
       ),
     );
-    expect(callJudged.length).toBeGreaterThan(0);
-    expect(callJudged.length % 2).toBe(0);
+    expect(callJudged).toEqual([]);
+    expect(agent.report).toMatch(
+      /answers? (?:was|were) identical to the accepted one and not sent to the judge/u,
+    );
 
     expect(toolRow(agent.report, "chat-agent")?.slice(1)).toEqual([
       expect.stringMatching(/^[1-9]\d*$/u),
@@ -472,7 +475,8 @@ describe("lookup-table app with tool and JSON reference cases", () => {
     expect(pricier.report).toContain(
       "The judge's preference is not asked on tool-call answers.",
     );
-    expect(pricier.judgeRequests.length).toBeGreaterThan(0);
+    // Its moves are the recorded ones, so they are not sent to the judge.
+    expect(pricier.report).toMatch(/identical to the accepted one/u);
     expect(
       pricier.judgeRequests.filter(({ messages }) =>
         messages[0]!.content!.startsWith(
