@@ -1329,21 +1329,27 @@ export async function estimateReplay(options: PipelineOptions): Promise<
       ),
     ),
   });
-  // A step derived from a helper names its family and binding, so it is never read as a
-  // literal match; every other entry stays as it was.
-  const derivedFamilies = new Map(
-    (await loadReconcile(context)).records.flatMap(
-      ({ stepId, callerKeyOf, family }) =>
-        callerKeyOf === undefined ? [] : [[stepId, family] as const],
-    ),
-  );
+  // Each entry names its family, call site and current model beside the step
+  // id. A step derived from a helper also names its binding, so it is never
+  // read as a literal match.
+  const records = (await loadReconcile(context)).records;
   return {
     ...estimate,
     shortlist: estimate.shortlist.map(({ stepId, ...entry }) => {
-      const family = derivedFamilies.get(stepId);
-      return family === undefined
-        ? { stepId, ...entry }
-        : { stepId, family, binding: "caller_key" as const, ...entry };
+      const step = plan.steps.find((planned) => planned.stepId === stepId)!;
+      const record = records.find((reconciled) => reconciled.stepId === stepId);
+      return {
+        stepId,
+        family: step.family,
+        ...(record === undefined
+          ? {}
+          : { callSite: `${record.callSite.path}:${record.callSite.line}` }),
+        currentModel: step.currentModel,
+        ...(record?.callerKeyOf === undefined
+          ? {}
+          : { binding: "caller_key" as const }),
+        ...entry,
+      };
     }),
     ...(usesPlanRoute(context)
       ? {

@@ -644,6 +644,23 @@ describe("candidate selection", { timeout: 120_000 }, () => {
     ]);
   });
 
+  it("names each estimate entry's family, call site and current model beside its step id", async () => {
+    const { estimate } = await project();
+
+    const estimated = await estimate({});
+
+    expect(estimated.shortlist.length).toBeGreaterThan(0);
+    for (const entry of estimated.shortlist) {
+      expect(entry).toMatchObject({
+        stepId: expect.stringMatching(/^[0-9a-f]{64}$/u),
+        family: "summarize",
+        callSite: expect.stringMatching(/^src\/[\w./-]+\.ts:\d+$/u),
+        currentModel: "acme/large-1",
+      });
+      expect(entry).not.toHaveProperty("binding");
+    }
+  });
+
   it("tries a named model that costs more than the recorded model", async () => {
     const { estimate, warnings } = await project();
 

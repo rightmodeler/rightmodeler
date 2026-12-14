@@ -36,8 +36,11 @@ export interface ReplayCostEstimate {
   readonly exclusions: readonly string[];
   readonly shortlist: readonly {
     readonly stepId: string;
-    // Only on a step derived from a call that takes its functionId from the caller.
     readonly family?: string;
+    // The call site as path:line, when the step has one.
+    readonly callSite?: string;
+    readonly currentModel?: string | null;
+    // Only on a step derived from a call that takes its functionId from the caller.
     readonly binding?: "caller_key";
     readonly candidateIds: readonly string[];
     readonly resolvedCurrentModelId?: string;
