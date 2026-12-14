@@ -689,13 +689,29 @@ export async function watchOnce(input: WatchOnceInput): Promise<WatchResult> {
     }
 
     // apply records when a later draft of its own replaced this pull request.
-    const supersededBy = events
-      .map((event) => detailRecord(event.detail))
-      .find(
-        (detail) =>
-          detail?.category === "superseded" || detail?.reason === "superseded",
-      )?.supersededBy;
-    if (typeof supersededBy === "number") {
+    // The latest such record counts, unless apply later made this pull request replace it.
+    const supersede = events
+      .filter((event) => {
+        const detail = detailRecord(event.detail);
+        return (
+          detail?.category === "superseded" || detail?.reason === "superseded"
+        );
+      })
+      .at(-1);
+    const supersededBy = detailRecord(supersede?.detail ?? null)?.supersededBy;
+    const replacedBack =
+      typeof supersededBy === "number" &&
+      (
+        await readPrLifecycleEvents({
+          store: input.store,
+          prNumber: supersededBy,
+        })
+      ).some(
+        (event) =>
+          event.createdAt > supersede!.createdAt &&
+          detailRecord(event.detail)?.supersededBy === input.prNumber,
+      );
+    if (typeof supersededBy === "number" && !replacedBack) {
       input.warning?.(
         "pull_request_superseded",
         `Pull request #${input.prNumber} is superseded by #${supersededBy}, which a later rightmodeler run opened for the same families.`,

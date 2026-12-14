@@ -955,7 +955,7 @@ function existingPullRequest(
   };
 }
 
-// Drafts rightmodeler opened earlier for any of these families that no fact ends yet.
+// Other pull requests rightmodeler opened for any of these families that no fact ends yet.
 function supersededCandidates(
   events: readonly LifecycleEvent[],
   repository: string,
@@ -978,7 +978,7 @@ function supersededCandidates(
       number === null ||
       !isApplyOpened(event) ||
       event.repo !== repository ||
-      (prNumber !== null && number >= prNumber) ||
+      number === prNumber ||
       ended.has(number) ||
       seen.has(number) ||
       !event.familyIds.some((familyId) => familyIds.includes(familyId))
@@ -1064,7 +1064,7 @@ async function supersedeEarlierDrafts({
         repo,
         issueNumber: earlier,
         body: [
-          `A later rightmodeler run opened #${prNumber}, which swaps ${swaps}.`,
+          `rightmodeler now proposes #${prNumber} for these families, which swaps ${swaps}.`,
           pull.draft
             ? `This draft is superseded by #${prNumber}, so rightmodeler closes it.`
             : `This pull request is marked ready for review, so rightmodeler leaves it open. Close it if #${prNumber} replaces it.`,
@@ -1295,7 +1295,7 @@ export async function applySwaps({
             )
             .join(
               "; ",
-            )}. Each blocker says what confirms its family; Mode B confirmation runs with init --modeb-config, and \`rightmodeler docs modeb\` explains it.`,
+            )}. To confirm a family, resolve its blocker; Mode B confirmation runs with init --modeb-config, and \`rightmodeler docs modeb\` explains it.`,
           { unconfirmedFamilies },
         );
   }

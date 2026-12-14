@@ -868,7 +868,7 @@ describe("applySwaps", () => {
         reasons: [
           {
             code: "no_confirmed_recommendation",
-            message: `No recommended family has confirmed or not-required cascade evidence. Left out: extract: ${blocker.replace(/\.$/u, "")}. Each blocker says what confirms its family; Mode B confirmation runs with init --modeb-config, and \`rightmodeler docs modeb\` explains it.`,
+            message: `No recommended family has confirmed or not-required cascade evidence. Left out: extract: ${blocker.replace(/\.$/u, "")}. To confirm a family, resolve its blocker; Mode B confirmation runs with init --modeb-config, and \`rightmodeler docs modeb\` explains it.`,
             detail: { unconfirmedFamilies },
           },
         ],
@@ -2048,6 +2048,60 @@ describe("applySwaps", () => {
       expect(warnings).toEqual([
         expect.stringMatching(/^pull_request_superseded: .*#1.*#2/u),
       ]);
+    });
+
+    it("closes the later draft when the recommendation moves back to a ready pull request", async () => {
+      const harness = await createHarness();
+      requireApplied(await runApply(harness, [applyVerdict(harness)]));
+      await control(harness.stub, "/__test/ready", {
+        ...repository,
+        pullNumber: 1,
+      });
+      requireApplied((await moveTo(harness)).result);
+      const warnings: string[] = [];
+
+      const back = await applySwaps({
+        store: harness.store,
+        repoDir: harness.repoDir,
+        githubClient: harness.githubClient,
+        ...repository,
+        conventions: harness.conventions,
+        verdicts: [applyVerdict(harness)],
+        dryRun: false,
+        warning: (code, message) => warnings.push(`${code}: ${message}`),
+      });
+
+      expect(back).toMatchObject({
+        status: "existing",
+        prNumber: 1,
+        supersededPullRequests: [{ prNumber: 2, action: "closed" }],
+      });
+      await expect(pull(harness, 2)).resolves.toMatchObject({
+        state: "closed",
+      });
+      await expect(pull(harness, 1)).resolves.toMatchObject({ state: "open" });
+      expect(warnings).toEqual([
+        expect.stringMatching(/^pull_request_superseded: .*#2.*#1/u),
+      ]);
+      const current = applyVerdict(harness);
+      await harness.store.compareAndSwap(
+        verdictKey("project", harness.stepRecord.family),
+        0,
+        Buffer.from(JSON.stringify(current.verdict), "utf8"),
+        0,
+      );
+      const watched: string[] = [];
+      await watchOnce({
+        store: harness.store,
+        githubClient: harness.githubClient,
+        ...repository,
+        repoDir: harness.repoDir,
+        prNumber: 1,
+        verdicts: [current],
+        conventions: harness.conventions,
+        warning: (code, message) => watched.push(`${code}: ${message}`),
+      });
+      expect(watched).toEqual([]);
     });
 
     it("names the draft it would close on a dry run and writes nothing", async () => {

@@ -676,7 +676,7 @@ describe("helper apps on reference cases", () => {
           )
           .join(
             "; ",
-          )}. Each blocker says what confirms its family; Mode B confirmation runs with init --modeb-config, and \`rightmodeler docs modeb\` explains it.`,
+          )}. To confirm a family, resolve its blocker; Mode B confirmation runs with init --modeb-config, and \`rightmodeler docs modeb\` explains it.`,
         detail: { unconfirmedFamilies },
       },
     ]);
