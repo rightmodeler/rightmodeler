@@ -3,10 +3,12 @@ export { createClaudeLoginProvider } from "./claude-route.js";
 export { createCodexLoginProvider } from "./codex-route.js";
 export * from "./confirm.js";
 export {
+  DEFAULT_REASONING_OUTPUT_TOKENS,
   preferenceAskable,
   recordedAnswerText,
   replayCorrelationKey,
   replayModeA,
+  replayOutputLimit,
   replayPreferences,
   storedReplayWork,
   toToolWireMessages,

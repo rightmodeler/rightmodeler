@@ -30,6 +30,7 @@ import {
   AdaptiveLimiter,
   BlockedError,
   BudgetRefusalError,
+  DEFAULT_REASONING_OUTPUT_TOKENS,
   CatalogReferenceError,
   DEFAULT_RESERVATION_STALENESS_WINDOW_MS,
   createBudget,
@@ -58,6 +59,7 @@ interface StubProvider {
 
 interface StubOptions {
   catalogPageSize?: number;
+  reasoningModels?: Record<string, { tokens: number; marker?: string }>;
   malformedJudgeModels?: string[];
   servedModels?: Record<string, string>;
   responseHeaders?: Record<string, string>;
@@ -602,6 +604,43 @@ describe("AI Gateway catalog", () => {
       outputModalities: ["text"],
       requiresReasoning: true,
     });
+  });
+
+  it("marks a model as reasoning from any marker the list carries, and no other", async () => {
+    const catalog = await listFixtureModels();
+    expect(
+      catalog.filter((model) => model.reasons === true).map(({ id }) => id),
+    ).toEqual([
+      "alibaba/qwen-3-235b",
+      "sakana/namazu",
+      "anthropic/claude-opus-4.5",
+    ]);
+    const marked = await listFixtureModels(
+      JSON.stringify({
+        data: [
+          { id: "acme/tagged", tags: ["tool-use", "reasoning"] },
+          { id: "acme/options", reasoning_options: { effort: ["low"] } },
+          { id: "acme/parameter", supported_parameters: ["reasoning"] },
+          { id: "acme/mandatory", reasoning: { mandatory: true } },
+          { id: "acme/plain", tags: ["tool-use"], supported_parameters: [] },
+        ],
+      }),
+    );
+    expect(marked.map(({ id, reasons }) => [id, reasons])).toEqual([
+      ["acme/tagged", true],
+      ["acme/options", true],
+      ["acme/parameter", true],
+      ["acme/mandatory", true],
+      ["acme/plain", undefined],
+    ]);
+    // Only a reasoning model that cannot answer without it moves down the judge ranking.
+    expect(marked.map(({ requiresReasoning }) => requiresReasoning)).toEqual([
+      false,
+      false,
+      false,
+      true,
+      false,
+    ]);
   });
 
   it("marks variable-priced router models as unpriceable", async () => {
@@ -5636,6 +5675,107 @@ describe("Mode A replay", () => {
     });
     expect(judgeCounter.calls).toBe(0);
     expect(facts.some((fact) => "assessmentId" in fact)).toBe(false);
+  });
+
+  it("gives a candidate the list marks as reasoning room above the case's output limit", async () => {
+    await stub.close();
+    stub = await startStub({
+      reasoningModels: { "acme/small-1": { tokens: 1_000, marker: "tags" } },
+    });
+    provider = createProvider({
+      providerId: "stub-provider",
+      baseUrl: baseUrl(stub),
+      apiKeyEnv: "REPLAY_TEST_API_KEY",
+      maxConcurrency: 4,
+    });
+    const delegate = provider;
+    const requests: Parameters<ProviderClient["chat"]>[0][] = [];
+    provider = {
+      providerId: delegate.providerId,
+      listModels: () => delegate.listModels(),
+      chat: (request) => {
+        requests.push(request);
+        return delegate.chat(request);
+      },
+    };
+    const inputCase = recordedCase();
+
+    const result = await run([inputCase]);
+
+    expect(requests[0]?.maxOutputTokens).toBe(
+      inputCase.maxOutputTokens + DEFAULT_REASONING_OUTPUT_TOKENS,
+    );
+    expect(result.outputLimitUsedUp).toEqual([]);
+    expect(await readFacts(store)).toContainEqual(
+      expect.objectContaining({
+        terminalOutcome: "success",
+        attribution: "ok",
+      }),
+    );
+  });
+
+  it("records a text answer that ends at the output limit with nothing in it as no answer, and does not judge it", async () => {
+    await stub.close();
+    stub = await startStub({
+      reasoningModels: { "acme/small-1": { tokens: 100_000, marker: "tags" } },
+    });
+    provider = createProvider({
+      providerId: "stub-provider",
+      baseUrl: baseUrl(stub),
+      apiKeyEnv: "REPLAY_TEST_API_KEY",
+      maxConcurrency: 4,
+    });
+    const judgeCounter = { calls: 0 };
+    const inputCase = recordedCase();
+
+    const result = await run([inputCase], judge(judgeCounter));
+
+    expect(result.outputLimitUsedUp).toEqual([
+      {
+        stepId: "step-1",
+        caseId: inputCase.caseId,
+        candidateId: "acme/small-1",
+      },
+    ]);
+    expect(await readFacts(store)).toContainEqual(
+      expect.objectContaining({
+        terminalOutcome: "failure",
+        finalOutput: "",
+        attribution: "silent-failure",
+      }),
+    );
+    expect(judgeCounter.calls).toBe(0);
+  });
+
+  it("records an empty text answer cut off at the limit as no answer when the list marks no reasoning", async () => {
+    const delegate = provider;
+    provider = {
+      providerId: delegate.providerId,
+      listModels: () => delegate.listModels(),
+      chat: async (request) => {
+        const response = {
+          content: "",
+          usage: {
+            inputTokens: 64,
+            outputTokens: request.maxOutputTokens ?? 0,
+          },
+          costUsd: 0.0001,
+          costIsEstimate: false,
+          finishReason: "length",
+        };
+        await request.onAttempt?.({ outcome: "completed", ...response });
+        return response;
+      },
+    };
+    const judgeCounter = { calls: 0 };
+
+    const result = await run([recordedCase()], judge(judgeCounter));
+
+    expect(result.outputLimitUsedUp).toHaveLength(1);
+    expect(await readFacts(store)).toContainEqual(
+      expect.objectContaining({ attribution: "silent-failure" }),
+    );
+    expect(judgeCounter.calls).toBe(0);
   });
 
   it("classifies whitespace output with zero usage as silent failure", async () => {

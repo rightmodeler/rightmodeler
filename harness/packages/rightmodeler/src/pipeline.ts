@@ -75,6 +75,7 @@ import {
   confirmSwapSet,
   createBudget,
   createCloudExecutor,
+  DEFAULT_REASONING_OUTPUT_TOKENS,
   createDockerExecutor,
   detectCloudAvailability,
   isPlanRouteKind,
@@ -103,6 +104,7 @@ import {
   type ProviderClient,
   type RecordedCase,
   type ReplayStep,
+  type ReplayModeAResult,
   type StepShortlist,
   type SubstitutedResponse,
 } from "@rightmodeler/replay";
@@ -440,6 +442,7 @@ const modelCatalogSchema = z.strictObject({
   maxOutputTokens: z.number().int().positive().nullable().optional(),
   outputModalities: z.array(z.string()).optional(),
   requiresReasoning: z.boolean().optional(),
+  reasons: z.boolean().optional(),
 });
 const detachedReplayCatalogSchema = z.strictObject({
   runId: z.string().min(1),
@@ -972,6 +975,7 @@ const releasePolicyFileSchema = z.strictObject({
   shortlistTop: z.number().int().positive().optional(),
   allowModels: z.array(z.string().min(1)).optional(),
   denyModels: z.array(z.string().min(1)).optional(),
+  reasoningOutputTokens: z.number().int().positive().optional(),
 });
 
 export type ModeBConfig = z.infer<typeof modeBConfigSchema>;
@@ -1337,6 +1341,9 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     candidates,
     judge,
     stored: await storedReplayWork(context.store, context.projectId),
+    ...(context.release.reasoningOutputTokens === undefined
+      ? {}
+      : { reasoningOutputTokens: context.release.reasoningOutputTokens }),
     pricier: withoutSameVendorPreference(
       context,
       plan,
@@ -2501,6 +2508,9 @@ export interface ReleasePolicyResolution {
   readonly effective: EffectiveReleasePolicy;
   readonly gate: ReleaseGatePolicy;
   readonly minimumHoldoutCases: number;
+  // Output tokens a reasoning candidate gets above each case's limit, when the policy
+  // file sets them; replay's default otherwise.
+  readonly reasoningOutputTokens?: number;
 }
 
 export function releasePolicy(
@@ -2523,6 +2533,9 @@ export function releasePolicy(
       availabilityFloor: AVAILABILITY_FLOOR,
     }),
     minimumHoldoutCases: minimumTrialsForFloor(effective.qualityFloor, 1),
+    ...(file?.reasoningOutputTokens === undefined
+      ? {}
+      : { reasoningOutputTokens: file.reasoningOutputTokens }),
   };
 }
 
@@ -2756,6 +2769,10 @@ async function inputDigest(
       extra.evaluatorIdentity = digest(await evaluatorRunIdentity(context));
     }
     extra.approvedRunSpecDigest = context.approvedRunSpecDigest ?? null;
+    // Only when the policy file sets it, so a store without it keeps its digest.
+    if (context.release.reasoningOutputTokens !== undefined) {
+      extra.reasoningOutputTokens = context.release.reasoningOutputTokens;
+    }
     if (context.existingRunId !== undefined) {
       extra.catalog = digest(
         jsonValue(
@@ -3218,7 +3235,7 @@ function invalidPolicyFile(message: string): ProtocolError {
     code: "invalid_policy_file",
     message,
     remedy:
-      "Use a JSON object with optional qualityFloor (greater than 0.8, less than 1), shortlistTop (positive integer), allowModels and denyModels (arrays of model ids).",
+      "Use a JSON object with optional qualityFloor (greater than 0.8, less than 1), shortlistTop (positive integer), allowModels and denyModels (arrays of model ids), and reasoningOutputTokens (positive integer).",
   });
 }
 
@@ -5274,6 +5291,7 @@ async function executeReplay(
   let completed = 0;
   let skipped = 0;
   const substituted: SubstitutedResponse[] = [];
+  const outputLimitUsedUp: ReplayModeAResult["outputLimitUsedUp"] = [];
   const blockedCellsByFamily = new Map<string, Set<string>>();
   const runCells = async (
     split: "shortlist" | "holdout",
@@ -5322,8 +5340,12 @@ async function executeReplay(
         store: context.store,
         budget,
         concurrency: context.maxConcurrency ?? 4,
+        ...(context.release.reasoningOutputTokens === undefined
+          ? {}
+          : { reasoningOutputTokens: context.release.reasoningOutputTokens }),
       });
       substituted.push(...result.substituted);
+      outputLimitUsedUp.push(...result.outputLimitUsedUp);
       const budgetBlock = result.blocked.find(({ kind }) => kind === "budget");
       if (budgetBlock !== undefined) {
         const requiredCap = requiredCapFromMessage(budgetBlock.message);
@@ -5496,6 +5518,7 @@ async function executeReplay(
     }
   } finally {
     warnSubstitutedResponses(context, substituted);
+    warnOutputLimitUsedUp(context, candidates, outputLimitUsedUp);
   }
   const key = artifactKey(context, "replay", `${inputDigestValue}-${runId}`);
   await putImmutableJson(context.store, key, {
@@ -7932,6 +7955,31 @@ function judgeMetadata(assessment: Assessment):
 
 function requiredCapFromMessage(message: string): string | undefined {
   return /raise it to at least \$([0-9.]+)/.exec(message)?.[1];
+}
+
+// Answers that ended at the output limit with nothing in them are recorded as no
+// answer; the warning names the policy key that gives reasoning more room.
+function warnOutputLimitUsedUp(
+  context: PipelineContext,
+  candidates: readonly StepShortlist[],
+  usedUp: readonly { readonly candidateId: string }[],
+): void {
+  if (usedUp.length === 0) return;
+  const counts = new Map<string, number>();
+  for (const { candidateId } of usedUp) {
+    counts.set(candidateId, (counts.get(candidateId) ?? 0) + 1);
+  }
+  const marked = new Set(
+    candidates.flatMap(({ candidates: entries }) =>
+      entries.filter(({ reasons }) => reasons === true).map(({ id }) => id),
+    ),
+  );
+  const ids = [...counts.keys()].sort(compareText);
+  const unmarked = ids.filter((id) => !marked.has(id));
+  context.reporter.warning(
+    "output_limit_used_by_reasoning",
+    `${usedUp.length} ${usedUp.length === 1 ? "answer is" : "answers are"} no answer: the output limit was used up by reasoning (${ids.map((id) => `${id} ${counts.get(id)}`).join(", ")}). A candidate the model list marks as reasoning gets ${context.release.reasoningOutputTokens ?? DEFAULT_REASONING_OUTPUT_TOKENS} output tokens above each case's limit; set reasoningOutputTokens in the --policy file to give it more, then rerun with a fresh store (--store <directory>), because completed replay cells are reused.${unmarked.length === 0 ? "" : ` The model list does not mark ${unmarked.join(", ")} as reasoning, so ${unmarked.length === 1 ? "it gets" : "they get"} no such room.`}`,
+  );
 }
 
 function warnSubstitutedResponses(

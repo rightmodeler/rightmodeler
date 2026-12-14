@@ -2,6 +2,7 @@ import { compareText } from "@rightmodeler/core";
 import {
   estimateInputTokens,
   replayCorrelationKey,
+  replayOutputLimit,
   type ModelCatalogEntry,
   type ModelPricing,
   type StepShortlist,
@@ -74,6 +75,8 @@ export function estimateReplayCost(input: {
   readonly pricier: ReadonlyMap<string, ReadonlySet<string>>;
   // Calls a replay of the stored evidence reuses, which the estimate leaves out.
   readonly stored?: StoredReplayWork;
+  // Reasoning room above each case's output limit, as replay sends it.
+  readonly reasoningOutputTokens?: number;
 }): ReplayCostEstimate {
   const stepsById = new Map(input.steps.map((step) => [step.stepId, step]));
   const candidatesByStep = new Map(
@@ -128,7 +131,11 @@ export function estimateReplayCost(input: {
     for (const candidate of candidatesByStep.get(replayCase.stepId) ?? []) {
       const cell = pending(replayCase, candidate.id);
       if (cell.replay) {
-        shortlistCostUsd += reservationCost(replayCase, candidate);
+        shortlistCostUsd += reservationCost(
+          replayCase,
+          candidate,
+          input.reasoningOutputTokens,
+        );
         shortlistExecutions += 1;
       }
       if (input.judge !== undefined && cell.grade) {
@@ -194,7 +201,11 @@ export function estimateReplayCost(input: {
         if (candidate === undefined) continue;
         const cell = pending(replayCase, candidateId);
         if (cell.replay) {
-          candidateCost += reservationCost(replayCase, candidate);
+          candidateCost += reservationCost(
+            replayCase,
+            candidate,
+            input.reasoningOutputTokens,
+          );
           candidateExecutions += 1;
         }
         if (input.judge !== undefined && cell.grade) {
@@ -319,13 +330,19 @@ function judgeInputTokens(replayCase: ReplayCostCase): number {
 function reservationCost(
   replayCase: ReplayCostCase,
   candidate: ModelCatalogEntry,
+  reasoningOutputTokens: number | undefined,
 ): number {
   if (candidate.pricing === null) {
     throw new Error(`Shortlisted candidate has no pricing: ${candidate.id}`);
   }
   return (
     replayCase.contextTokens * candidate.pricing.input +
-    replayCase.maxOutputTokens * candidate.pricing.output
+    replayOutputLimit(
+      replayCase.maxOutputTokens,
+      candidate,
+      reasoningOutputTokens,
+    ) *
+      candidate.pricing.output
   );
 }
 

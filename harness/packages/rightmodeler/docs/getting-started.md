@@ -105,6 +105,7 @@ The candidate's next move (text, tool calls or a JSON object) is compared with t
 1. An answer that calls a tool the step did not offer, whose tool call arguments do not parse or break the tool's schema, or whose JSON breaks the response schema, fails without a judge call. The check is skipped when the recorded answer fails it too.
 2. Every other answer goes to the judge, in both orders, with the same judge prompt as a text answer. Each tool call is shown as one line, `tool call: <name> <arguments as JSON>`, sorted so that the order of parallel calls does not matter, with any text after it; call ids are never compared. A JSON answer is shown as canonical JSON. An answer identical to the recorded one is judged too.
 3. An answer cut off at the output limit on a tool or JSON step (finish reason `length`) counts as no answer: it counts against availability and is not judged. The output limit of such a step is twice the recorded output tokens plus 64, and at least 256.
+4. An answer on any step that ends at the output limit with nothing in it counts as no answer too, and is not judged or sent to an evaluator: the limit was used up by reasoning, and the run warns `output_limit_used_by_reasoning`. A candidate the model list marks as reasoning (a `reasoning` tag, field, option or parameter) gets 2048 output tokens above each step's limit, which `estimate` and `--max-cost-usd` count; the release policy's `reasoningOutputTokens` changes that room.
 
 The report adds a `Tool and JSON steps (held-out half)` table for a family with such steps: per candidate, how many answers were judged equivalent, judged not equivalent, invalid output, and no answer within the limit.
 
@@ -155,18 +156,19 @@ Graph edges are never replay trials, runtime evidence, or quality evidence, and 
 
 ## Release policy
 
-`--policy <path>` is accepted by `init`, `estimate`, `replay`, and `confirm`. The JSON object can set the quality floor, shortlist size, and model allow and deny lists:
+`--policy <path>` is accepted by `init`, `estimate`, `replay`, and `confirm`. The JSON object can set the quality floor, shortlist size, model allow and deny lists, and the output room a reasoning candidate gets:
 
 ```json
 {
   "qualityFloor": 0.9,
   "shortlistTop": 5,
   "allowModels": ["acme/small-1"],
-  "denyModels": ["acme/large-1"]
+  "denyModels": ["acme/large-1"],
+  "reasoningOutputTokens": 4096
 }
 ```
 
-`qualityFloor` must be greater than 0.8 and less than 1, and `shortlistTop` must be a positive integer. Changing the policy changes the stamped gate policy version, so shortlist and replay run again instead of pooling evidence gathered under the old policy.
+`qualityFloor` must be greater than 0.8 and less than 1, and `shortlistTop` and `reasoningOutputTokens` must be positive integers. `reasoningOutputTokens` (2048 when left out) is added to each step's output limit for a candidate the model list marks as reasoning, within the model's own output ceiling; setting it runs replay again, which reuses answers already stored. Changing the policy changes the stamped gate policy version, so shortlist and replay run again instead of pooling evidence gathered under the old policy.
 
 ## Which models are tried
 

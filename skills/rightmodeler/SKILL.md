@@ -431,7 +431,9 @@ the recorded cases ran is used, and `apply` will not edit that call). A rerun ca
 (only they are replayed, capped by `--max-cost-usd`); `new_candidates_not_tried`, which means the
 judge's login could not be used, so those models were not tried: relay its fix; and `model_list_unavailable`: the
 provider's model list could not be read, so the stored result was kept and a newly listed model
-was not tried. Planning can add
+was not tried. Replay can add `output_limit_used_by_reasoning`: answers that ended at the output
+limit with nothing in them count as no answer and are not graded; relay that the release policy's
+`reasoningOutputTokens` gives a reasoning candidate more room. Planning can add
 `family_cases_left_out` and `recorded_messages_not_replayable`, which say how many cases were left
 out of the replay sample and why; `traces_read_by_earlier_version`, which means the stored traces
 were read before rightmodeler kept tool definitions and response schemas: offer to run `init` again

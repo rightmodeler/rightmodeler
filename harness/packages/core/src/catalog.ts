@@ -14,6 +14,8 @@ export interface ModelCatalogEntry {
   maxOutputTokens?: number | null;
   outputModalities?: readonly string[];
   requiresReasoning?: boolean;
+  // The list marks the model as one that reasons before it answers; set only when true.
+  reasons?: boolean;
 }
 
 export function blendedPrice(

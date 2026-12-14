@@ -4,6 +4,7 @@ import {
   type JudgeChatRequest,
 } from "@rightmodeler/kernel";
 import {
+  DEFAULT_REASONING_OUTPUT_TOKENS,
   estimateInputTokens,
   replayCorrelationKey,
   type ModelCatalogEntry,
@@ -290,6 +291,25 @@ describe("estimateReplayCost", () => {
       expect(estimate.shortlistCostUsd).toBeCloseTo(
         100 * 0.001 + 256 * 0.002 + 100 * 0.001 + 600 * 0.002,
       );
+    });
+
+    it("prices a candidate the list marks as reasoning at the larger limit replay sends it", () => {
+      const reasoning = { ...first, reasons: true };
+      const priced = (reasoningOutputTokens?: number) =>
+        estimateReplayCost({
+          steps,
+          cases: [replayCase("shortlist", "step-1", 100, 256)],
+          candidates: [{ ...candidates[0]!, candidates: [reasoning] }],
+          judge: undefined,
+          pricier: new Map(),
+          ...(reasoningOutputTokens === undefined
+            ? {}
+            : { reasoningOutputTokens }),
+        }).shortlistCostUsd;
+      expect(priced()).toBeCloseTo(
+        100 * 0.001 + (256 + DEFAULT_REASONING_OUTPUT_TOKENS) * 0.002,
+      );
+      expect(priced(4_000)).toBeCloseTo(100 * 0.001 + (256 + 4_000) * 0.002);
     });
 
     it("prices a tool case's judge calls for the definitions in the judge task, at least what the driver reserves", async () => {
