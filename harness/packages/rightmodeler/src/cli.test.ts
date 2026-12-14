@@ -801,6 +801,17 @@ describe("CLI exit codes", () => {
     }
   });
 
+  // report writes report.md beside the store's own data; the report data
+  // itself is printed with --output json, never written as report.json.
+  it("describes report by the file it writes", async () => {
+    const output = captureIo();
+    expect(await executeCli(["report", "--help"], output.io)).toBe(0);
+    expect(output.stdout()).toContain(
+      "write report.md; with --output json, also print the report data",
+    );
+    expect(output.stdout()).not.toContain("report.json");
+  });
+
   it("prints packaged documentation and rejects unknown names", async () => {
     const list = captureIo();
     expect(await executeCli(["docs"], list.io)).toBe(0);

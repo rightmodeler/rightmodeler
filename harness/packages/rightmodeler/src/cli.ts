@@ -714,7 +714,9 @@ export function createProgram(
 
   const report = program
     .command("report")
-    .description("write report.md and report.json")
+    .description(
+      "write report.md; with --output json, also print the report data",
+    )
     .option(
       "--code-graph <path>",
       "Graphify graph.json for static code context in the report; never evidence",
