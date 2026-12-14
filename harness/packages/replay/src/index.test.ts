@@ -120,6 +120,11 @@ async function startStub(options: StubOptions = {}): Promise<StubProvider> {
   return fixture.startStubProvider({ port: 0, ...options });
 }
 
+// The warnings other than the line each failed judge call adds.
+function retirements(warning: ReturnType<typeof vi.fn>): unknown[][] {
+  return warning.mock.calls.filter(([code]) => code !== "judge_call_failed");
+}
+
 function baseUrl(stub: StubProvider): string {
   return `http://127.0.0.1:${stub.port}/v1`;
 }
@@ -4266,8 +4271,8 @@ describe("Mode A replay", () => {
     expect(
       requests.filter(({ model }) => model === "yotta/judge-2"),
     ).toHaveLength(8);
-    expect(warning).toHaveBeenCalledOnce();
-    expect(warning.mock.calls[0]?.[1]).toContain("zeta/judge-1");
+    expect(retirements(warning)).toHaveLength(1);
+    expect(retirements(warning)[0]?.[1]).toContain("zeta/judge-1");
     expect(notes).toHaveLength(1);
     expect(notes[0]).toMatchObject({
       reconcilableTo: {
@@ -4344,7 +4349,7 @@ describe("Mode A replay", () => {
     expect(
       judgeModels.filter((model) => model === "yotta/judge-2"),
     ).toHaveLength(8);
-    expect(warning).toHaveBeenCalledOnce();
+    expect(retirements(warning)).toHaveLength(1);
   });
 
   it("fails over from a judge whose responses name another model", async () => {
@@ -4499,12 +4504,11 @@ describe("Mode A replay", () => {
       "xray/judge-3",
       "whiskey/judge-4",
     ]);
-    expect(warning).toHaveBeenCalledTimes(4);
-    expect(warning).toHaveBeenNthCalledWith(
-      4,
+    expect(retirements(warning)).toHaveLength(4);
+    expect(retirements(warning)[3]).toEqual([
       "judge_unusable",
       "Judge whiskey/judge-4 is unusable after three consecutive terminal failures; no eligible fallback judge remains.",
-    );
+    ]);
   });
 
   it("bounds judge failure forensics to 300 characters", async () => {
@@ -5385,7 +5389,7 @@ describe("Mode A replay", () => {
     expect(
       assessments.every((fact) => fact.evaluatorId === "yotta/judge-2"),
     ).toBe(true);
-    expect(warning).toHaveBeenCalledTimes(1);
+    expect(retirements(warning)).toHaveLength(1);
     expect(warning).toHaveBeenCalledWith(
       "judge_unusable",
       "Judge zeta/judge-1 is unusable: it answered as another model (served zeta/judge-1-base for requested zeta/judge-1); switching to yotta/judge-2.",
@@ -5518,7 +5522,10 @@ describe("Mode A replay", () => {
       warning,
     );
 
-    expect(warning).not.toHaveBeenCalled();
+    // The failed call is named; the judge is not retired.
+    expect(warning.mock.calls.map(([code]) => code)).toEqual([
+      "judge_call_failed",
+    ]);
     expect(judgeModels).not.toContain("yotta/judge-2");
     // The cell whose answer came from the cache is asked once more, of the
     // same judge.

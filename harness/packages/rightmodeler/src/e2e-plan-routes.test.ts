@@ -2061,6 +2061,69 @@ describe("built CLI through plan routes", () => {
     expect(execs.map(model)).toContain(next);
   }, 180_000);
 
+  // A failed judge call is named when it happens, once for each judge and
+  // cause, and a judge on a login runs two calls at a time unless
+  // --max-concurrency says otherwise.
+  it("names failed judge calls as they happen, grouped, and runs a login judge two calls at a time", async () => {
+    const run = await codexRouteRun(
+      "judge-failures-visible",
+      "claude-login",
+      "codex-login",
+    );
+
+    const result = await runCli(run.args("init"), {
+      env: await codexEnv(run.root, "judge-failures", {
+        PLAN_STUB_CODEX_FAULT: "crash",
+      }),
+    });
+
+    expect(result.code, result.stderr).toBe(2);
+    expect(lastStderrEvent(result).code).toBe("no_usable_judge");
+    const failed = warningMessages(result.stderr, "judge_call_failed");
+    const execs = await codexExecs(run.root, "judge-failures");
+    expect(failed.length).toBeGreaterThan(0);
+    expect(failed.length).toBeLessThan(execs.length);
+    expect(failed[0]).toMatch(
+      /^Judge openai\/[\w.-]+ failed a call: .*the fake codex crashed/u,
+    );
+    // The first failure is named before the judge is retired for it.
+    const codes = result.stderr
+      .split("\n")
+      .filter((line) => line.startsWith("{"))
+      .map((line) => (JSON.parse(line) as { code?: string }).code);
+    expect(codes.indexOf("judge_call_failed")).toBeLessThan(
+      codes.indexOf("judge_unusable"),
+    );
+    expect(warningMessages(result.stderr, "login_judge_concurrency")).toEqual([
+      "The codex-login judge runs at most 2 calls at a time, as each call starts a codex process; pass --max-concurrency <n> to raise it (it sets the limit for the candidates' route too).",
+    ]);
+    let active = new Set<number>();
+    let most = 0;
+    for (const record of (await stubRecords(
+      run.root,
+      "judge-failures",
+    )) as CodexRecord[]) {
+      if (record.command !== "codex") continue;
+      if (record.event === "start" && record.argv?.[0] === "exec") {
+        active = new Set([...active, record.pid]);
+        most = Math.max(most, active.size);
+      } else if (record.event === "end") {
+        active.delete(record.pid);
+      }
+    }
+    expect(most).toBeGreaterThan(0);
+    expect(most).toBeLessThanOrEqual(2);
+
+    const explicit = await runCli(
+      run.args("estimate", ["--max-concurrency", "3"]),
+      { env: await codexEnv(run.root, "judge-failures-explicit") },
+    );
+    expect(explicit.code, explicit.stderr).toBe(0);
+    expect(warningMessages(explicit.stderr, "login_judge_concurrency")).toEqual(
+      [],
+    );
+  }, 180_000);
+
   it("estimates a codex-login run without a model call", async () => {
     const run = await codexRouteRun(
       "codex-estimate",

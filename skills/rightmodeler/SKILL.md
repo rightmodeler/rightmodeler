@@ -430,7 +430,8 @@ list-price equivalent drawn from the plan's allowance, not a bill. Report every 
 event with its `code` and `message`; on a plan route these include `plan_route_key_withheld`,
 `plan_usage_warning`, `codex_global_instructions`, `judge_vendor_candidates_dropped`,
 `same_vendor_judge`, `judge_vendor_family_left_out`, `same_vendor_grades_unused`,
-`judge_default_model_unused`, `judge_model_unused`, and `plan_route_cases_left_out`. Any command can add `skill_outdated` when an installed copy of
+`judge_default_model_unused`, `judge_model_unused`, `login_judge_concurrency`, `judge_call_failed`,
+and `plan_route_cases_left_out`. Any command can add `skill_outdated` when an installed copy of
 this skill is older than the CLI. Candidate selection can add `release_window_skipped`,
 `shortlist_no_recent_candidates`, `shortlist_candidate_left_out`,
 `shortlist_no_capable_candidates`, `newer_release_date_unknown`, `report_only_candidate`, and

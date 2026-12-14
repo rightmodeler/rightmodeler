@@ -1163,6 +1163,15 @@ export async function replayModeA(
         return { status: "failure", rateLimited: false };
       }
       await recordJudgeFailure(job, judge.judgeModel, judgeFailureKind, error);
+      input.judge!.warning?.(
+        "judge_call_failed",
+        `Judge ${judge.judgeModel} failed a call: ${(error instanceof Error
+          ? error.message
+          : String(error)
+        )
+          .split("\n")[0]!
+          .slice(0, 200)}`,
+      );
       return {
         status: "failure",
         rateLimited:

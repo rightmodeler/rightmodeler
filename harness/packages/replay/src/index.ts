@@ -23,6 +23,7 @@ export { detectPlanLogins, type PlanLoginStatus } from "./plan-logins.js";
 export {
   isPlanRouteKind,
   isSingleTurn,
+  PLAN_ROUTE_CONCURRENCY,
   PlanLoginError,
   planRouteVendors,
   PlanRouteUnavailableError,

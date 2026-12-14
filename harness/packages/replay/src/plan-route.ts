@@ -32,6 +32,10 @@ import {
   type TextChatMessage,
 } from "./provider.js";
 
+// How many calls a login runs at a time unless --max-concurrency is given:
+// each call starts a CLI process.
+export const PLAN_ROUTE_CONCURRENCY = 2;
+
 export const planRouteVendors = {
   "claude-login": "anthropic",
   "codex-login": "openai",
@@ -404,7 +408,9 @@ export function createPlanProvider(
 ): PlanProvider {
   const parentEnv = options.env ?? process.env;
   const vendor = planRouteVendors[adapter.kind];
-  const limiter = new AdaptiveLimiter(options.maxConcurrency ?? 2);
+  const limiter = new AdaptiveLimiter(
+    options.maxConcurrency ?? PLAN_ROUTE_CONCURRENCY,
+  );
   const warned = new Set<string>();
   const cliModelById = new Map<string, string>();
   let preflight: Promise<RunCli> | undefined;

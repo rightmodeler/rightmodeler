@@ -83,6 +83,7 @@ import {
   isSingleTurn,
   isUsageLimit,
   NoUsableJudgeError,
+  PLAN_ROUTE_CONCURRENCY,
   PlanLoginError,
   PlanRouteUnavailableError,
   planRouteVendors,
@@ -1324,6 +1325,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
         offeredSameVendor(context, plan, candidates, known),
       ),
     );
+    warnLoginJudgeConcurrency(context);
   }
   const judges = new Map<string, ReplayCostJudge>();
   const judge =
@@ -4537,6 +4539,23 @@ function dropJudgeVendorCandidates(
   return warnSameVendorJudge(context, plan, known, kept);
 }
 
+// A judge on a login starts a CLI process for each call, so it runs a few at
+// a time unless --max-concurrency is given. One line says so.
+function warnLoginJudgeConcurrency(context: PipelineContext): void {
+  const judge = context.routes?.judge;
+  if (
+    context.maxConcurrency !== undefined ||
+    judge === undefined ||
+    !isPlanRouteKind(judge)
+  ) {
+    return;
+  }
+  context.reporter.warning(
+    "login_judge_concurrency",
+    `The ${judge} judge runs at most ${PLAN_ROUTE_CONCURRENCY} calls at a time, as each call starts a ${judge === "codex-login" ? "codex" : "claude"} process; pass --max-concurrency <n> to raise it (it sets the limit for the candidates' route too).`,
+  );
+}
+
 // Under --no-same-vendor-judge, grades a judge from the same vendor gave in an
 // earlier run stay in the store but no verdict rests on them: their
 // candidates are left out of this run. One line names them.
@@ -5195,6 +5214,24 @@ async function executeReplay(
     runId,
     authorizedTotalUsd: context.maxCostUsd,
   });
+  // A failed judge call is named when it happens, once for each judge and
+  // cause; how many failed that way is given when the replay ends.
+  const judgeFailures = new Map<string, number>();
+  const judgeWarning = (code: string, message: string): void => {
+    if (code !== "judge_call_failed") {
+      context.reporter.warning(code, message);
+      return;
+    }
+    const seen = judgeFailures.get(message) ?? 0;
+    judgeFailures.set(message, seen + 1);
+    if (seen === 0) {
+      context.reporter.warning(
+        code,
+        `${message}. Later failures like it are counted, and the count is given when the replay ends.`,
+      );
+    }
+  };
+  if (externalEvaluator === undefined) warnLoginJudgeConcurrency(context);
   const groupJudge = (options: Parameters<typeof pickJudges>[1]) => ({
     rankedModels: pickJudges(judgeCatalog, options).map((judgeModel) => ({
       ...sameVendorSides(
@@ -5208,8 +5245,7 @@ async function executeReplay(
           .supportsStructuredOutput,
       ...judgeLimits(judgeCatalog, judgeModel),
     })),
-    warning: (code: string, message: string) =>
-      context.reporter.warning(code, message),
+    warning: judgeWarning,
     providerId: routes.judge.provider.providerId,
     chat: judgeChat(routes.judge.provider, judgeCatalog),
   });
@@ -5438,6 +5474,16 @@ async function executeReplay(
     }
   } finally {
     warnSubstitutedResponses(context, substituted);
+    for (const [message, count] of judgeFailures) {
+      if (count === 1) continue;
+      context.reporter.warning(
+        "judge_call_failed",
+        message.replace(
+          " failed a call: ",
+          ` failed ${count} calls in this replay: `,
+        ),
+      );
+    }
   }
   const key = artifactKey(context, "replay", `${inputDigestValue}-${runId}`);
   await putImmutableJson(context.store, key, {
