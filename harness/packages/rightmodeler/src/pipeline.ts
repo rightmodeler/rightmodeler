@@ -1268,6 +1268,7 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     selection.judgeVendorShortlists,
   );
   await reportShortlistAbstentions(context, plan, candidates);
+  await reportUnboundFamilies(context, plan);
   assertPricedCandidates(routes.candidates.label, candidates);
   reportCandidateSelection(
     context,
@@ -4840,6 +4841,53 @@ async function reportShortlistAbstentions(
   }
 }
 
+// A family with no traced case tied to one call site is neither replayed nor priced, so
+// an estimate of nothing would read as a clean result. Name what the scan read instead.
+async function reportUnboundFamilies(
+  context: PipelineContext,
+  plan: z.infer<typeof replayPlanSchema>,
+): Promise<void> {
+  const unbound = plan.familyPlans.filter(
+    ({ abstainReason }) =>
+      abstainReason?.reason === "unmatched_call_site_binding" ||
+      abstainReason?.reason === "ambiguous_call_site_binding",
+  );
+  if (unbound.length === 0) return;
+  const sites = (await loadReconcile(context)).records.filter(
+    ({ callerKeyOf }) => callerKeyOf === undefined,
+  );
+  const named = sites
+    .slice(0, 5)
+    .map(
+      ({ callSite, currentModel }) =>
+        `${callSite.path}:${callSite.line} (model read: ${currentModel ?? "none"})`,
+    );
+  const found =
+    sites.length === 0
+      ? "no call site was found in --repo"
+      : `Call sites found: ${named.join(", ")}${sites.length > named.length ? `, and ${sites.length - named.length} more` : ""}`;
+  const runs = (await loadIngest(context)).runs;
+  for (const { familyId, abstainReason } of unbound) {
+    const traced = [
+      ...new Set(
+        runs.flatMap(({ steps }) =>
+          steps.flatMap(({ family, model }) =>
+            family === familyId ? [model] : [],
+          ),
+        ),
+      ),
+    ].sort(compareText);
+    const remedy =
+      abstainReason!.reason === "ambiguous_call_site_binding"
+        ? "More than one call site uses the traced model: give each call site its own model id, or for an AI SDK call set telemetry functionId"
+        : "No call site names the traced model or carries the trace key: write the model id as a string in the call, or for an AI SDK call set telemetry functionId";
+    context.reporter.warning(
+      "unbound_family",
+      `Family ${familyId}: none of its ${abstainReason!.required} traced cases is tied to one call site (${abstainReason!.reason}), so nothing is replayed for it. ${found}.${traced.length === 0 ? "" : ` The traces ran ${traced.join(", ")}.`} ${remedy} "${familyId}"; see rightmodeler docs reference-cases.`,
+    );
+  }
+}
+
 function assertPricedCandidates(
   baseUrl: string,
   candidates: readonly StepShortlist[],
@@ -5246,6 +5294,7 @@ async function executeReplay(
     selection.judgeVendorShortlists,
   );
   await reportShortlistAbstentions(context, plan, candidates);
+  await reportUnboundFamilies(context, plan);
   assertPricedCandidates(routes.candidates.label, candidates);
   reportCandidateSelection(
     context,
@@ -8176,17 +8225,21 @@ export function blockedFamilyDiagnosis(
   const missingEvidence =
     family.verdict.nExecutions === 0 ||
     family.verdict.coveredEvidenceCases < family.verdict.nExecutions;
+  // The traced cases are there but tie to no one call site: the binding is the fix.
   const familyFailureCode =
     reason === "replay_operational_block" || reason === "provider_catalog_drift"
       ? `replay_${reason}`
-      : reason === "selection_candidate_verdict_missing" ||
-          reason === "selection_missing_shortlist_verdicts"
-        ? "missing_candidate_result"
-        : missingEvidence ||
-            reason?.includes("evidence") ||
-            reason === "incomplete_evaluator_coverage"
-          ? "missing_evidence"
-          : null;
+      : reason === "unmatched_call_site_binding" ||
+          reason === "ambiguous_call_site_binding"
+        ? `ingestion_${reason}`
+        : reason === "selection_candidate_verdict_missing" ||
+            reason === "selection_missing_shortlist_verdicts"
+          ? "missing_candidate_result"
+          : missingEvidence ||
+              reason?.includes("evidence") ||
+              reason === "incomplete_evaluator_coverage"
+            ? "missing_evidence"
+            : null;
   const selectionGate =
     family.verdict.decision === "abstain"
       ? undefined

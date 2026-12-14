@@ -427,7 +427,8 @@ this skill is older than the CLI. Candidate selection can add `release_window_sk
 `shortlist_no_capable_candidates`, `newer_release_date_unknown`, `report_only_candidate`, and
 `scanned_model_not_in_catalog` (the model written in the code is not in the catalog, so the model
 the recorded cases ran is used, and `apply` will not edit that call). Planning can add
-`family_cases_left_out` and `recorded_messages_not_replayable`, which say how many cases were left
+`unbound_family`, for a family none of whose traced cases is tied to one call site (it names the
+call sites found and the model read at each); `family_cases_left_out` and `recorded_messages_not_replayable`, which say how many cases were left
 out of the replay sample and why; `traces_read_by_earlier_version`, which means the stored traces
 were read before rightmodeler kept tool definitions and response schemas: offer to run `init` again
 with the same `--traces`; and `caller_key_binding` for each call site that takes its functionId

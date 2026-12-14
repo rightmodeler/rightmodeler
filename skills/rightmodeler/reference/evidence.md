@@ -88,6 +88,8 @@ The exported `ABSTAIN_REASONS` values are:
   whose traces were not ingested in this run. Replay is skipped before any spend. Point `--repo` at
   the code that produced the traces and `--traces` at the traces the corpus was built from, or give
   the call site a trace key as above.
+  For either binding reason, `estimate` and replay warn `unbound_family` with the call sites found
+  and the model read at each, and the report's next action is `fix-ingestion`.
 - `insufficient_distinct_trajectories`: a kind covers fewer than 5 distinct trajectory IDs.
 - `holdout_below_floor_minimum`: the family's holdout split has fewer cases than the smallest
   all-pass holdout that can clear the quality floor, so replay is skipped before any spend. Supply
