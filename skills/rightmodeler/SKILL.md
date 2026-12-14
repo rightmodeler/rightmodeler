@@ -439,7 +439,9 @@ definitions and the response schema the trace recorded. The candidate's next mov
 or a JSON object) is graded against the one the user accepted, and no tool is run. For a family
 with such steps, relay the report's `Tool and JSON steps (held-out half)` table: per candidate, the
 answers judged equivalent, judged not equivalent, invalid output (failed without a judge call), and
-no answer within the limit. Never say that replay ran the user's tools or validated the whole
+no answer within the limit. When the report lists a family under Blocked families as
+`answers-cut-off`, say that the candidate's answers were cut off at the replay output limit and that
+more cases will not help; offer another candidate. Never say that replay ran the user's tools or validated the whole
 agent; only sandbox confirmation runs the app. A family whose steps follow the model's own earlier
 tool calls shows `recommend (unconfirmed)` until `confirm` runs with `--modeb-config`. When such a
 family is replayed on a call site that takes its functionId from the caller, sandbox confirmation

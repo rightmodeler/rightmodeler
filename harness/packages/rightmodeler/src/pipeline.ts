@@ -7894,7 +7894,11 @@ interface ReportData {
   blockedFamilies: Array<{
     familyId: string;
     diagnosis: {
-      issueClass: Diagnosis["issueClass"] | "confirmation" | "not-replayed";
+      issueClass:
+        | Diagnosis["issueClass"]
+        | "confirmation"
+        | "not-replayed"
+        | "answers-cut-off";
       nextAction: string;
       triggerCaseIds: readonly string[];
     };
@@ -7923,6 +7927,9 @@ interface ReportData {
   candidates?: {
     passFraction: number;
     costsMore: CostsMoreRow[];
+    // Present only when a screened candidate gave no answer on some
+    // shortlist cases, which the agreement counts leave out.
+    screeningNoAnswer?: NoAnswerCount[];
   };
   // Present only when some family has tool or JSON cases with held-out
   // answers, so a report without them is unchanged.
@@ -7930,6 +7937,64 @@ interface ReportData {
   // Present only when the plan counted what the candidates' login route left
   // out: tool or JSON cases, and cases with more than one turn.
   leftOutByRoute?: { extras: number; multiTurn: number };
+}
+
+interface NoAnswerCount {
+  familyId: string;
+  candidateId: string;
+  cases: number;
+  noAnswer: number;
+  cutOff: number;
+}
+
+// Executions that gave no answer and whose provider reported the output limit
+// as the reason (finish reason "length").
+function cutOffExecutions(
+  ledger: Pick<Ledger, "executions" | "requestAttempts">,
+): Set<string> {
+  const atLimit = new Set(
+    ledger.requestAttempts
+      .filter(({ finishReason }) => finishReason === "length")
+      .map(({ executionId }) => executionId),
+  );
+  return new Set(
+    ledger.executions
+      .filter(
+        ({ executionId, attribution }) =>
+          attribution === "silent-failure" && atLimit.has(executionId),
+      )
+      .map(({ executionId }) => executionId),
+  );
+}
+
+// Per family and candidate, the cases with no answer and how many of them the
+// output limit cut off; only pairs with at least one.
+function noAnswerCounts(
+  facts: readonly Pick<AggregationFact, "execution" | "familyId">[],
+  cutOff: ReadonlySet<string>,
+): NoAnswerCount[] {
+  const rows = new Map<string, NoAnswerCount>();
+  for (const { execution, familyId } of facts) {
+    const key = JSON.stringify([familyId, execution.candidateId]);
+    const row = rows.get(key) ?? {
+      familyId,
+      candidateId: execution.candidateId,
+      cases: 0,
+      noAnswer: 0,
+      cutOff: 0,
+    };
+    rows.set(key, row);
+    row.cases += 1;
+    if (execution.attribution === "silent-failure") row.noAnswer += 1;
+    if (cutOff.has(execution.executionId)) row.cutOff += 1;
+  }
+  return [...rows.values()]
+    .filter(({ noAnswer }) => noAnswer > 0)
+    .sort(
+      (left, right) =>
+        compareText(left.familyId, right.familyId) ||
+        compareText(left.candidateId, right.candidateId),
+    );
 }
 
 interface ToolStepRow {
@@ -7999,6 +8064,8 @@ export function notReplayedAction(
 export function blockedFamilyDiagnosis(
   family: FamilyOutcome,
   aggregationFacts: readonly AggregationFact[],
+  // Executions that gave no answer because the output limit cut them off.
+  cutOff: ReadonlySet<string> = new Set(),
 ): ReportData["blockedFamilies"][number] | undefined {
   if (clearedEveryGate(family) || family.verdict.decision === "reject") {
     return undefined;
@@ -8051,14 +8118,14 @@ export function blockedFamilyDiagnosis(
   ) {
     gates.push({ id: selectionGate, status: "fail" });
   }
-  const cases = aggregationFacts
-    .filter(
-      ({ execution, familyId }) =>
-        familyId === family.familyId &&
-        execution.candidateId === family.verdict.candidateId &&
-        execution.corpusSplit === family.verdict.corpusSplit,
-    )
-    .map(({ execution, assessment, assessmentAbsentReason }) => ({
+  const splitFacts = aggregationFacts.filter(
+    ({ execution, familyId }) =>
+      familyId === family.familyId &&
+      execution.candidateId === family.verdict.candidateId &&
+      execution.corpusSplit === family.verdict.corpusSplit,
+  );
+  const cases = splitFacts.map(
+    ({ execution, assessment, assessmentAbsentReason }) => ({
       caseId: execution.caseId,
       pipelineFamily: "structured-check",
       terminalVerdict:
@@ -8071,7 +8138,8 @@ export function blockedFamilyDiagnosis(
         assessmentAbsentReason ??
         (assessment === undefined ? "missing_evidence" : null),
       evidenceRefs: assessment === undefined ? [] : [assessment.assessmentId],
-    }));
+    }),
+  );
   const syntheticCaseId = `family:${family.familyId}`;
   if (familyFailureCode !== null) {
     cases.push({
@@ -8097,6 +8165,24 @@ export function blockedFamilyDiagnosis(
     diagnosis.issueClass === "insufficient-evidence" &&
     gates.every(({ status }) => status === "pass") &&
     cases.every(({ failureCode }) => failureCode === null);
+  // Answers cut off at the output limit are missing evidence that more cases
+  // only repeat: the candidate gives no answer within the limit.
+  const cutOffCases = splitFacts
+    .filter(({ execution }) => cutOff.has(execution.executionId))
+    .map(({ execution }) => execution.caseId);
+  if (
+    diagnosis.issueClass === "insufficient-evidence" &&
+    cutOffCases.length > 0
+  ) {
+    return {
+      familyId: family.familyId,
+      diagnosis: {
+        issueClass: "answers-cut-off",
+        nextAction: `${cutOffCases.length} of ${splitFacts.length} answers of ${family.verdict.candidateId} were cut off at the replay output limit, so more cases will not help; try another candidate with --candidate <id>.`,
+        triggerCaseIds: [...new Set(cutOffCases)].sort(compareText),
+      },
+    };
+  }
   return {
     familyId: family.familyId,
     diagnosis: {
@@ -8492,6 +8578,13 @@ async function buildReport(
   );
   const toolSteps = toolStepRows(plan, aggregationFacts);
   const routeLeftOut = leftOutByRoute(plan.familyPlans);
+  const cutOff = cutOffExecutions(ledger);
+  const screeningNoAnswer = noAnswerCounts(
+    aggregationFacts.filter(
+      ({ execution }) => execution.corpusSplit === "shortlist",
+    ),
+    cutOff,
+  );
   const notReplayed = new Map(
     decisionOutput.families.flatMap((family) => {
       const action = notReplayedAction(family, plan, replay.candidates);
@@ -8558,7 +8651,7 @@ async function buildReport(
       const action = notReplayed.get(family.familyId);
       const blocked =
         action === undefined
-          ? blockedFamilyDiagnosis(family, aggregationFacts)
+          ? blockedFamilyDiagnosis(family, aggregationFacts, cutOff)
           : {
               familyId: family.familyId,
               diagnosis: {
@@ -8575,7 +8668,14 @@ async function buildReport(
     apply: lifecycleReport(ledger.lifecycleEvents),
     ...(codeContext === undefined ? {} : { codeContext }),
     ...(callerKeyed.length === 0 ? {} : { callerKeySites: callerKeyed }),
-    ...(candidates === undefined ? {} : { candidates }),
+    ...(candidates === undefined
+      ? {}
+      : {
+          candidates: {
+            ...candidates,
+            ...(screeningNoAnswer.length === 0 ? {} : { screeningNoAnswer }),
+          },
+        }),
     ...(toolSteps.length === 0 ? {} : { toolSteps }),
     ...(routeLeftOut === undefined ? {} : { leftOutByRoute: routeLeftOut }),
   };
@@ -9005,7 +9105,7 @@ export function candidateSections(
           ...screened.flatMap(({ family, rows }) =>
             rows.map(
               (row) =>
-                `| ${family.familyId} | ${row.candidateId} | ${row.usdPerMillion ?? "n/a"} | ${row.passes}/${row.trials} (${formatRate(row.trials === 0 ? 0 : row.passes / row.trials)}) | ${row.passedScreen ? "pass" : "fail"} | ${screeningOutcome(row.outcome, family.decisionDisplay)} | ${row.costsMore && row.preference !== undefined ? formatPreferenceCell(row.preference) : "not asked: does not cost more"} |`,
+                `| ${family.familyId} | ${row.candidateId} | ${row.usdPerMillion ?? "n/a"} | ${row.passes}/${row.trials} (${formatRate(row.trials === 0 ? 0 : row.passes / row.trials)})${noAnswerText(candidates.screeningNoAnswer, family.familyId, row.candidateId)} | ${row.passedScreen ? "pass" : "fail"} | ${screeningOutcome(row.outcome, family.decisionDisplay)} | ${row.costsMore && row.preference !== undefined ? formatPreferenceCell(row.preference) : "not asked: does not cost more"} |`,
             ),
           ),
           "",
@@ -9034,6 +9134,20 @@ export function candidateSections(
             : []),
         ]),
   ];
+}
+
+// The agreement counts only answers; the cases with no answer are named
+// beside it, with how many the output limit cut off.
+function noAnswerText(
+  counts: readonly NoAnswerCount[] | undefined,
+  familyId: string,
+  candidateId: string,
+): string {
+  const count = counts?.find(
+    (row) => row.familyId === familyId && row.candidateId === candidateId,
+  );
+  if (count === undefined) return "";
+  return `; no answer on ${count.noAnswer} of ${count.cases} cases${count.cutOff === 0 ? "" : count.cutOff === count.noAnswer ? ", cut off at the output limit" : ` (${count.cutOff} cut off at the output limit)`}`;
 }
 
 function screeningOutcome(

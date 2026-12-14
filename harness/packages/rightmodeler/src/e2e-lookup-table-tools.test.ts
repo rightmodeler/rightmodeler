@@ -439,6 +439,33 @@ describe("lookup-table app with tool and JSON reference cases", () => {
     }
   });
 
+  it("says the answers were cut off at the output limit, counts them in the screening table, and names the action that helps", async () => {
+    const cut = await run({
+      label: "lookup-tools-cut-off",
+      families: ["triage-ticket"],
+      nextMoves: { "acme/lite-1": "cut_off" },
+      supportedParameters: capable("acme/lite-1"),
+      args: ["--candidate", "acme/lite-1"],
+    });
+
+    expect(cut.result.code, cut.result.stderr).toBe(0);
+    const screened = cut.ledger.executions.filter(
+      ({ candidateId, corpusSplit }) =>
+        candidateId === "acme/lite-1" && corpusSplit === "shortlist",
+    ).length;
+    expect(screened).toBeGreaterThan(0);
+    expect(cut.report).toContain(
+      `| triage-ticket | acme/lite-1 | 0.175 | 0/0 (0.0%); no answer on ${screened} of ${screened} cases, cut off at the output limit | fail |`,
+    );
+    expect(cut.report).toMatch(
+      new RegExp(
+        `^\\| triage-ticket \\| answers-cut-off \\| ${screened} of ${screened} answers of acme/lite-1 were cut off at the replay output limit, so more cases will not help; try another candidate with --candidate <id>\\. \\| [0-9a-f]{64}(?:, [0-9a-f]{64})* \\|$`,
+        "mu",
+      ),
+    );
+    expect(cut.report).not.toContain("collect-evidence");
+  });
+
   it("abstains no_capable_candidates on a tool family when no catalog model declares tool support", async () => {
     const none = await run({
       label: "lookup-tools-no-capable",
