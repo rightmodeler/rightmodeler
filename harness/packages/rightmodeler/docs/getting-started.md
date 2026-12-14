@@ -170,7 +170,7 @@ Graph edges are never replay trials, runtime evidence, or quality evidence, and 
 }
 ```
 
-`qualityFloor` must be greater than 0.8 and less than 1, and `shortlistTop` and `reasoningOutputTokens` must be positive integers. `reasoningOutputTokens` (2048 when left out) is added to each step's output limit for a candidate the model list marks as reasoning, within the model's own output ceiling; setting it runs replay again, which reuses answers already stored. Changing the policy changes the stamped gate policy version, so shortlist and replay run again instead of pooling evidence gathered under the old policy.
+`qualityFloor` must be greater than 0.8 and less than 1, and `shortlistTop` and `reasoningOutputTokens` must be positive integers. `reasoningOutputTokens` (2048 when left out) is added to each step's output limit for a candidate the model list marks as reasoning, within the model's own output ceiling; setting it runs replay again, but answers already stored, no-answers included, are reused, so give it more room on a fresh store (`--store <directory>`). Changing the policy changes the stamped gate policy version, so shortlist and replay run again instead of pooling evidence gathered under the old policy.
 
 ## Which models are tried
 

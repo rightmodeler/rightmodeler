@@ -92,8 +92,8 @@ describe("built CLI pipeline", () => {
         ),
         shortlist: expect.any(Array),
       });
-      expect(jsonOutput(estimate).cashCostUsd).toBe(
-        jsonOutput(estimate).projectedCostUsd,
+      expect(jsonOutput(estimate).cashCostUsd).toBeCloseTo(
+        jsonOutput(estimate).projectedCostUsd as number,
       );
       expect(jsonOutput(estimate).candidateExecutions).not.toBe(0);
       expect(

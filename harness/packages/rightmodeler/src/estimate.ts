@@ -75,10 +75,13 @@ export function costSplit(
 ): { cashCostUsd: number; planEquivalentUsd: number; billing: string } {
   const candidateUsd = estimate.shortlistCostUsd + estimate.holdoutCostUsd;
   const judgeUsd = estimate.judgeCostUsd + (estimate.preferenceCostUsd ?? 0);
+  // Each part summed from the calls on its own route, so a part with no calls is exactly 0.
   const planEquivalentUsd =
     (isPlanRouteKind(routes.candidates) ? candidateUsd : 0) +
     (isPlanRouteKind(routes.judge) ? judgeUsd : 0);
-  const cashCostUsd = estimate.projectedCostUsd - planEquivalentUsd;
+  const cashCostUsd =
+    (isPlanRouteKind(routes.candidates) ? 0 : candidateUsd) +
+    (isPlanRouteKind(routes.judge) ? 0 : judgeUsd);
   const total = usd(estimate.projectedCostUsd);
   return {
     cashCostUsd,

@@ -416,6 +416,26 @@ describe("costSplit: what of an estimate is billed (table: candidate route x jud
   );
 });
 
+it("costSplit: both roles on logins with uneven figures bill nothing", () => {
+  const shortlistCostUsd = 1.9869970229999958;
+  const holdoutCostUsd = 1.0496249999999998;
+  const judgeCostUsd = 16.467088000000025;
+  const preferenceCostUsd = 4.2372;
+  const split = costSplit(
+    {
+      projectedCostUsd:
+        shortlistCostUsd + holdoutCostUsd + judgeCostUsd + preferenceCostUsd,
+      shortlistCostUsd,
+      holdoutCostUsd,
+      judgeCostUsd,
+      preferenceCostUsd,
+    },
+    { candidates: "claude-login", judge: "codex-login" },
+  );
+  expect(split.cashCostUsd).toBe(0);
+  expect(split.billing).toMatch(/^None of the \$23\.74 is billed/u);
+});
+
 describe("estimateReplayCost with stored replay work (table: nothing stored, everything stored, one candidate missing)", () => {
   const steps = [
     { family: "family", stepId: "step-1", evidenceQuestionId: "eq-1" },
