@@ -167,6 +167,28 @@ describe("the recorded model's newer sibling", () => {
       }
     }
   });
+
+  // --exclude-model reaches the shortlist as a denied model.
+  it("never gives the slot to a model left out", () => {
+    const catalog: ModelCatalogEntry[] = [
+      entry("acme/large-1", 10, since + 10 * day, 1_000),
+      entry("acme/large-2", 8, since + 20 * day, 1_000),
+      entry("beta/a", 1, since + 30 * day, 1_000),
+      entry("beta/b", 2, since + 31 * day, 1_000),
+      entry("beta/c", 3, since + 32 * day, 1_000),
+    ];
+    const [three] = shortlist([step("acme/large-1")], catalog, {
+      top: 3,
+      releasedWithin: { since },
+      deny: ["acme/large-2"],
+    });
+    expect(three!.candidates.map(({ id }) => id)).toEqual([
+      "beta/a",
+      "beta/b",
+      "beta/c",
+    ]);
+    expect(three!.newerSibling).toBeUndefined();
+  });
 });
 
 function entry(

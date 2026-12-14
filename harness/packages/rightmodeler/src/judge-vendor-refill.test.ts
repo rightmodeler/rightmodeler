@@ -103,6 +103,22 @@ describe("a login judge's vendor among the cheapest models", () => {
         ),
       ]);
 
+      // A model left out with --exclude-model never takes the freed slot: with
+      // the judge's vendor left out too, no candidate is left to judge.
+      const excluded = await estimate([
+        "--judge",
+        "codex",
+        "--no-same-vendor-judge",
+        "--exclude-model",
+        "beta/small-1",
+      ]);
+      expect(excluded.code, excluded.stderr).toBe(2);
+      expect(excluded.stderr).toContain('"code":"no_neutral_judge"');
+      expect(excluded.stderr).not.toContain("beta/small-1");
+      expect(
+        warningMessages(excluded.stderr, "judge_vendor_candidates_dropped"),
+      ).toEqual([expect.stringMatching(/^Candidates openai\/lite-1 were/u)]);
+
       // By default the codex judge grades its own vendor, so nothing is left
       // out.
       const codex = await estimate(["--judge", "codex"]);

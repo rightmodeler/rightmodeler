@@ -92,6 +92,27 @@ describe("the time a login judge takes", () => {
       expect(shortResult.judgeMinutes).toBeLessThanOrEqual(30);
       expect(warningMessages(short.stderr, "long_run")).toEqual([]);
 
+      // A model named for the login judge keeps the login's rate.
+      const named = await estimate(router, [
+        "--judge",
+        "codex",
+        "--judge-model",
+        "gpt-5.6-luna",
+      ]);
+      expect(named.code, named.stderr).toBe(0);
+      const namedResult = JSON.parse(named.stdout) as Estimate & {
+        judges: { modelId: string }[];
+      };
+      expect(namedResult.judges.map(({ modelId }) => modelId)).toEqual([
+        "openai/gpt-5.6-luna",
+      ]);
+      const namedCalls =
+        namedResult.judgeCalls + (namedResult.preferenceCalls ?? 0);
+      expect(namedResult.judgeMinutes).toBe(Math.ceil(namedCalls / 12));
+      expect(namedResult.judgeMinutesBasis).toContain(
+        "through the codex-login judge at about 12 calls a minute",
+      );
+
       const all = await lookupTableCases(join(root, "all"));
       const long = await estimate(all, ["--judge", "codex"]);
       expect(long.code, long.stderr).toBe(0);
