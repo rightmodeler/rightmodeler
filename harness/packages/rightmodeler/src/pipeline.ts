@@ -416,6 +416,8 @@ const replayPlanSchema = z.strictObject({
   releasedSince: z.iso.date().nullable().default(null),
   releasedUntil: z.iso.date().nullable().default(null),
   namedCandidates: z.array(z.string().min(1)).default([]),
+  // Written only when --exclude-model is given, so other plans keep their digest.
+  excludedModels: z.array(z.string().min(1)).optional(),
   sampleSizes: z.record(z.string(), z.number().int().positive()),
   familyPlans: z.array(familyPlanSchema).default([]),
   steps: z.array(replayPlanStepSchema),
@@ -752,6 +754,7 @@ interface PipelineContext {
   releasedSince?: string;
   releasedUntil?: string;
   namedCandidates: readonly string[];
+  excludedModels: readonly string[];
   now?: Date;
   evaluator?: ResolvedEvaluatorConfig;
   modeBConfig?: ModeBConfig;
@@ -791,6 +794,7 @@ export interface PipelineOptions {
   releasedSince?: string;
   releasedUntil?: string;
   namedCandidates?: readonly string[];
+  excludedModels?: readonly string[];
   now?: Date;
   evaluator?: EvaluatorConfig;
   modeBConfigPath?: string;
@@ -1220,6 +1224,11 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     readonly policy: EffectiveReleasePolicy;
     readonly releaseWindow: ReleaseWindow | null;
     readonly namedCandidates?: readonly string[];
+    readonly excludedModels?: readonly string[];
+    readonly familyShortlists: readonly {
+      readonly family: string;
+      readonly candidateIds: readonly string[];
+    }[];
   }
 > {
   const context = createContext(options);
@@ -1352,6 +1361,25 @@ export async function estimateReplay(options: PipelineOptions): Promise<
     ...(plan.namedCandidates.length === 0
       ? {}
       : { namedCandidates: plan.namedCandidates }),
+    ...(plan.excludedModels === undefined
+      ? {}
+      : { excludedModels: plan.excludedModels }),
+    // Every planned family, in plan order, with the models it replays; none when it
+    // replays nothing.
+    familyShortlists: plan.familyPlans.map(({ familyId }) => ({
+      family: familyId,
+      candidateIds: [
+        ...new Set(
+          candidates
+            .filter(
+              ({ stepId }) =>
+                plan.steps.find((step) => step.stepId === stepId)?.family ===
+                familyId,
+            )
+            .flatMap(({ candidates: models }) => models.map(({ id }) => id)),
+        ),
+      ],
+    })),
   };
 }
 
@@ -1405,6 +1433,9 @@ export async function claimDetachedReplay(
       ...(context.namedCandidates.length === 0
         ? {}
         : { namedCandidates: [...context.namedCandidates] }),
+      ...(context.excludedModels.length === 0
+        ? {}
+        : { excludedModels: [...context.excludedModels] }),
       ...(context.requestHeaders === undefined
         ? {}
         : { headers: requestHeaderIdentity(context.requestHeaders) }),
@@ -2317,6 +2348,9 @@ function createContext(options: PipelineOptions): PipelineContext {
     namedCandidates: [...new Set(options.namedCandidates ?? [])].sort(
       compareText,
     ),
+    excludedModels: [...new Set(options.excludedModels ?? [])].sort(
+      compareText,
+    ),
     now: options.now,
     release: releasePolicy(
       policyFilePath === undefined ? undefined : readPolicyFile(policyFilePath),
@@ -2656,6 +2690,9 @@ async function inputDigest(
     }
     if (context.namedCandidates.length > 0) {
       extra.namedCandidates = [...context.namedCandidates];
+    }
+    if (context.excludedModels.length > 0) {
+      extra.excludedModels = [...context.excludedModels];
     }
     extra.stepsPerFamily = MIN_DISTINCT_STEPS;
     extra.minimumHoldoutCases = context.release.minimumHoldoutCases;
@@ -4006,6 +4043,9 @@ async function executeShortlist(
     denyModels: [...context.release.effective.denyModels],
     ...(await plannedReleaseWindow(context)),
     namedCandidates: [...context.namedCandidates],
+    ...(context.excludedModels.length === 0
+      ? {}
+      : { excludedModels: [...context.excludedModels] }),
     sampleSizes,
     familyPlans,
     steps,
@@ -4324,7 +4364,7 @@ export function replayCandidates(
     includeFreeModels: plan.includeFreeModels,
     includeNewer: plan.includeNewer,
     ...(callable === undefined && allow.length === 0 ? {} : { allow }),
-    deny: plan.denyModels,
+    deny: [...plan.denyModels, ...(plan.excludedModels ?? [])],
     named: resolveNamedCandidates(plan, models),
   };
   const options = {

@@ -216,7 +216,8 @@ repeatable, to replay exactly the models the user names, in each family where ea
 every call site, at any price and whatever its release date (an installed CLI without
 `--include-newer` takes only named models that cost less, as section 3 says);
 `--include-newer` to also shortlist models released after the recorded model, at any price
-(not with `--candidate`);
+(not with `--candidate`); `--exclude-model <id>`, repeatable, to leave a model out of every
+family's shortlist without a policy file;
 `--released-since <date-or-days>` (a date such as `2026-01-01`, or `365d`) and
 `--released-until <date>` to move the release window from its default of the 90 days before
 the shortlist is planned; and
