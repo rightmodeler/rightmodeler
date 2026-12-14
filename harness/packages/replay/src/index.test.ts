@@ -2486,6 +2486,67 @@ describe("budget reservation", () => {
     });
   });
 
+  it("counts what an unfinished run on the same inputs spent, until a run on them finishes", async () => {
+    const spend = async (
+      id: string,
+      scope: string,
+      usd: number,
+      startedAt: string,
+      finish?: "completed",
+    ) => {
+      await createRun(store, {
+        projectId,
+        runId: id,
+        type: "init",
+        phase: "replay",
+        now: new Date(startedAt),
+      });
+      const reservation = await createBudget({
+        store,
+        projectId,
+        runId: id,
+        authorizedTotalUsd: 1,
+        scope,
+      }).reserveExecution({
+        contextTokens: 1,
+        maxOutputTokens: 0,
+        pricing: { input: usd, output: 0 },
+      });
+      await reservation.refund(usd);
+      if (finish === "completed") await completeRun(store, projectId, id);
+    };
+    const refusal = async (id: string, scope: string) => {
+      try {
+        await createBudget({
+          store,
+          projectId,
+          runId: id,
+          authorizedTotalUsd: 0.1,
+          scope,
+        }).reserveExecution({
+          contextTokens: 1,
+          maxOutputTokens: 0,
+          pricing: { input: 0.05, output: 0 },
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof BudgetRefusalError) return error;
+        throw error;
+      }
+    };
+
+    await spend("killed", "same", 0.07, "2026-01-01T00:00:00Z");
+    await spend("other-inputs", "other", 0.09, "2026-01-01T00:01:00Z");
+    const resumed = await refusal("resumed", "same");
+    expect(resumed?.message).toBe(
+      "Budget cap is $0.1; $0.07 of it was already spent on these inputs by an earlier run that did not finish; raise it to at least $0.12 to start this execution",
+    );
+    expect(await refusal("fresh", "new")).toBeUndefined();
+
+    await spend("finished", "same", 0.01, "2026-01-01T00:02:00Z", "completed");
+    expect(await refusal("next", "same")).toBeUndefined();
+  });
+
   it("adopts a raised cap when a stored ledger resumes", async () => {
     const initial = createBudget({
       store,

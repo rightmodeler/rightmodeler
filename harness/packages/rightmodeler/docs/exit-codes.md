@@ -44,7 +44,7 @@ Use `--output json` for one result object or `--output jsonl` for stage events f
 
 - `active_corpus_usage_unavailable` (exit `2`): publish a corpus version built from traces that include token usage, then rerun. In reference cases, set `usage.prompt_tokens` and `usage.completion_tokens` on every line.
 - `ambiguous_trace_format` (exit `2`): pass a trace file that unambiguously matches one supported format.
-- `budget_cap_refusal` (exit `3`): the run reached the cost boundary; raise `--max-cost-usd` to the cap named in the remedy and rerun.
+- `budget_cap_refusal` (exit `3`): the run reached the cost boundary; raise `--max-cost-usd` to the cap named in the remedy and rerun. When an interrupted run of the same inputs already spent part of the cap, the message says how much.
 - `coverage_gate_failed` (exit `2`): add matcher coverage for the listed AI dependency surfaces, or pass `--matchers <file>` with declarative matchers that close them.
 - `empty_traces_directory` (exit `2`): point `--traces` at a directory containing `.json`, `.jsonl` or `.jsonl.zst` trace files, or at a single trace file.
 - `git_repository_has_no_commits` (exit `2`): create the first commit, then rerun the command.

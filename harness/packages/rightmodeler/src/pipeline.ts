@@ -5241,6 +5241,17 @@ async function executeReplay(
     projectId: context.projectId,
     runId,
     authorizedTotalUsd: context.maxCostUsd,
+    // A run that resumes an interrupted replay of the same inputs counts its spend; the
+    // cap is left out, so raising it still resumes.
+    scope: digest({
+      shortlist:
+        (await readSetupState(context.store, context.projectId)).stages
+          .shortlist?.inputDigest ?? null,
+      evaluator: evaluatorPlan(context),
+      candidates: selectionPairs(candidates),
+      routes: context.routes ?? null,
+      baseUrl: context.baseUrl ?? null,
+    }),
   });
   const groupJudge = (options: Parameters<typeof pickJudges>[1]) => ({
     rankedModels: pickJudges(judgeCatalog, options).map((judgeModel) => ({
