@@ -112,6 +112,7 @@ npx rightmodeler init --traces traces.jsonl --base-url https://openrouter.ai/api
 - `--approved-run` follows the same rule.
 - Mode B confirmation needs both roles on an API route, and its judge is ranked, so it comes from another vendor. The replay grades a family's verdict rests on keep their label.
 - `--no-same-vendor-judge` restores the strict rule: candidates of the judge's vendor are left out by name (`judge_vendor_candidates_dropped`), a family recorded on the judge's vendor is left out by name (`judge_vendor_family_left_out`), and the other families run. The switch is part of the replay stage's input, so the first run with it, or without it again, runs the replay stage once more and calls nothing already replayed or graded. Grades a judge from the same vendor gave earlier stay in the store, unused while the switch is set; `same_vendor_grades_unused` names them.
+- With `--evaluator`, your own evaluator grades and no judge does, so none of this applies: no candidate or family is left out for the judge's vendor, with or without `--no-same-vendor-judge`. When the evaluator cannot be reached, the built-in judge grades and the rules above hold.
 
 ## Costs, the cap and usage limits
 

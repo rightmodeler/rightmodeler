@@ -20,6 +20,7 @@ import {
   runCli,
   secret,
   startGithubStub,
+  startEvaluatorStub,
   startRenamedCatalogStub,
   storeText,
   warningMessages,
@@ -272,6 +273,139 @@ describe("built CLI with a judge from the same vendor", () => {
         }
       ).shortlist.filter(({ candidateIds }) => candidateIds.length > 0);
       expect(families.length).toBeGreaterThan(0);
+    } finally {
+      await stub.close();
+    }
+  });
+
+  // With --evaluator the user's own evaluator grades, so no judge-vendor rule
+  // leaves anything out; when the evaluator cannot be reached, the judge
+  // grades and the rule applies again.
+  it("leaves nothing out for the judge's vendor when your own evaluator grades", async () => {
+    const { root, repo, stub, args } = await recordedStore(
+      "same-vendor-evaluator",
+    );
+    const evaluatorStub = await startEvaluatorStub();
+    const evaluator = (port: number) => [
+      "--evaluator",
+      "braintrust",
+      "--evaluator-base-url",
+      `http://127.0.0.1:${port}`,
+      "--evaluator-api-key-env",
+      "RIGHTMODELER_SAME_VENDOR_EVALUATOR_KEY",
+      "--evaluator-project-id",
+      "00000000-0000-4000-8000-000000000001",
+      "--evaluator-scorer",
+      "output_similarity",
+      "--evaluator-gate-threshold",
+      "0.8",
+    ];
+    const env = async (name: string) => ({
+      ...(await codexEnv(root, name)),
+      RIGHTMODELER_SAME_VENDOR_EVALUATOR_KEY: "same-vendor-evaluator-key",
+    });
+    const judgeRuleCodes = [
+      "same_vendor_judge",
+      "judge_vendor_candidates_dropped",
+      "judge_vendor_family_left_out",
+    ];
+    try {
+      for (const extra of [[], ["--no-same-vendor-judge"]]) {
+        const estimated = await runCli(
+          args("estimate", [...evaluator(evaluatorStub.port), ...extra]),
+          { env: await env("evaluator-estimate") },
+        );
+        expect(estimated.code, estimated.stderr).toBe(0);
+        for (const code of judgeRuleCodes) {
+          expect(warningMessages(estimated.stderr, code)).toEqual([]);
+        }
+        // Both families keep candidates, the openai one among them.
+        const { shortlist } = JSON.parse(estimated.stdout) as {
+          shortlist: Array<{ candidateIds: string[] }>;
+        };
+        expect(shortlist).toHaveLength(2);
+        expect(
+          shortlist.every(({ candidateIds }) => candidateIds.length > 0),
+        ).toBe(true);
+        expect(shortlist.flatMap(({ candidateIds }) => candidateIds)).toContain(
+          "openai/large-1",
+        );
+      }
+
+      const graded = await runCli(
+        args("init", [
+          ...evaluator(evaluatorStub.port),
+          "--no-same-vendor-judge",
+        ]),
+        { env: await env("evaluator-init") },
+      );
+      expect([0, 1], graded.stderr).toContain(graded.code);
+      for (const code of judgeRuleCodes) {
+        expect(warningMessages(graded.stderr, code)).toEqual([]);
+      }
+      // No judge call: the evaluator grades every answer.
+      const codexExecs = (
+        await readFile(join(root, "evaluator-init.record.jsonl"), "utf8")
+      )
+        .split("\n")
+        .filter(Boolean)
+        .map(
+          (line) => JSON.parse(line) as { command?: string; argv?: string[] },
+        )
+        .filter(
+          ({ command, argv }) => command === "codex" && argv?.[0] === "exec",
+        );
+      expect(codexExecs).toEqual([]);
+      const ledger = await readLedger(
+        new FsStore(join(repo, ".rightmodeler")),
+        "project",
+      );
+      // The candidate from the judge's vendor is replayed.
+      expect(
+        ledger.executions.some(
+          ({ candidateId }) => candidateId === "openai/large-1",
+        ),
+      ).toBe(true);
+    } finally {
+      await Promise.all([stub.close(), evaluatorStub.close()]);
+    }
+  });
+
+  it("applies the judge-vendor rule again when the evaluator cannot be reached and the judge grades", async () => {
+    const { root, stub, args } = await recordedStore(
+      "same-vendor-evaluator-down",
+    );
+    try {
+      const fallback = await runCli(
+        args("init", [
+          "--evaluator",
+          "braintrust",
+          "--evaluator-base-url",
+          "http://127.0.0.1:9",
+          "--evaluator-api-key-env",
+          "RIGHTMODELER_SAME_VENDOR_EVALUATOR_KEY",
+          "--evaluator-project-id",
+          "00000000-0000-4000-8000-000000000001",
+          "--evaluator-scorer",
+          "output_similarity",
+          "--evaluator-gate-threshold",
+          "0.8",
+          "--no-same-vendor-judge",
+        ]),
+        {
+          env: {
+            ...(await codexEnv(root, "evaluator-down")),
+            RIGHTMODELER_SAME_VENDOR_EVALUATOR_KEY: "same-vendor-evaluator-key",
+          },
+        },
+      );
+      expect([0, 1], fallback.stderr).toContain(fallback.code);
+      expect(
+        warningMessages(fallback.stderr, "external_evaluator_unreachable"),
+      ).toHaveLength(1);
+      expect(
+        warningMessages(fallback.stderr, "judge_vendor_family_left_out"),
+      ).toHaveLength(1);
     } finally {
       await stub.close();
     }

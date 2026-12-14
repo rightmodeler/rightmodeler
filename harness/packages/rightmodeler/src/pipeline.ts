@@ -1288,13 +1288,17 @@ export async function estimateReplay(options: PipelineOptions): Promise<
           ),
           emptiedByWindow: new Set<string>(),
         };
-  const candidates = dropJudgeVendorCandidates(
-    context,
-    plan,
-    known,
-    selection.shortlists,
-    judgeCatalog,
-  );
+  // Your own evaluator grades with no judge, so no judge-vendor rule applies.
+  const candidates =
+    context.evaluator === undefined
+      ? dropJudgeVendorCandidates(
+          context,
+          plan,
+          known,
+          selection.shortlists,
+          judgeCatalog,
+        )
+      : selection.shortlists;
   await reportShortlistAbstentions(context, plan, candidates);
   assertPricedCandidates(routes.candidates.label, candidates);
   reportCandidateSelection(
@@ -5146,13 +5150,28 @@ async function executeReplay(
           ),
           emptiedByWindow: new Set<string>(),
         };
-  const candidates = dropJudgeVendorCandidates(
-    context,
-    plan,
-    known,
-    selection.shortlists,
-    judgeCatalog,
-  );
+  let externalEvaluator: EvaluatorProvider | undefined;
+  let evaluatorIdentity: string | undefined;
+  if (context.evaluator !== undefined) {
+    evaluatorIdentity = digest(await evaluatorRunIdentity(context));
+    const configured = createEvaluator(context.evaluator);
+    externalEvaluator = await preferEvaluatorWhenReachable(
+      configured,
+      (code, message) => context.reporter.warning(code, message),
+    );
+  }
+  // Your own evaluator grades with no judge, so no judge-vendor rule applies.
+  // When it cannot be reached the judge grades, and the rule holds.
+  const candidates =
+    externalEvaluator === undefined
+      ? dropJudgeVendorCandidates(
+          context,
+          plan,
+          known,
+          selection.shortlists,
+          judgeCatalog,
+        )
+      : selection.shortlists;
   await warnUnusedSameVendorGrades(context, plan, candidates);
   await reportShortlistAbstentions(context, plan, candidates);
   assertPricedCandidates(routes.candidates.label, candidates);
@@ -5171,16 +5190,6 @@ async function executeReplay(
   );
   const comparison = judgeComparisons(context, plan, candidates, known);
   const storedCandidates = withCurrentPricing(plan, known, candidates);
-  let externalEvaluator: EvaluatorProvider | undefined;
-  let evaluatorIdentity: string | undefined;
-  if (context.evaluator !== undefined) {
-    evaluatorIdentity = digest(await evaluatorRunIdentity(context));
-    const configured = createEvaluator(context.evaluator);
-    externalEvaluator = await preferEvaluatorWhenReachable(
-      configured,
-      (code, message) => context.reporter.warning(code, message),
-    );
-  }
   if (externalEvaluator === undefined) {
     warnDefaultPassedOver(
       context,
