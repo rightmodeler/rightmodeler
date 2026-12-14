@@ -844,6 +844,7 @@ export interface ApplyPipelineOptions {
   readonly owner: string;
   readonly githubRepo: string;
   readonly dryRun: boolean;
+  readonly keepOpenDrafts?: boolean;
   readonly codeGraphPath?: string;
   readonly warning?: (code: string, message: string) => void;
 }
@@ -1701,6 +1702,10 @@ export async function runApply(
     verdicts: prepared.verdicts,
     dryRun: options.dryRun,
     ...(codeContext === undefined ? {} : { codeContext }),
+    ...(options.keepOpenDrafts === undefined
+      ? {}
+      : { keepOpenDrafts: options.keepOpenDrafts }),
+    ...(options.warning === undefined ? {} : { warning: options.warning }),
   });
 }
 

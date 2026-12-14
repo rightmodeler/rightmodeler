@@ -58,6 +58,8 @@ A family shown as `recommend (report only)` cleared every release gate with a ca
 
 Rerunning `apply` for the same swap set (the same families, recorded models and candidates) on the same traces returns the same pull request with `status: "existing"`, even after a new commit or after `main` moves, and requests reviewers again only if the first attempt left no record of them. A store written before 0.8.2 matches its earlier pull requests only on the same commit.
 
+When `apply` opens a pull request while an earlier draft that it opened for any of the same families is still open, for example because the recommendation moved to another model or new traces were measured, it comments on the earlier one with a link to the new one and closes it. A pull request that a person marked ready for review stays open and gets the comment only. A merged or closed pull request is left alone, and a pull request that rightmodeler did not open is never touched. The `applied` and `existing` results list those pull requests in `supersededPullRequests` (`action` is `closed` or `commented`), and each one prints a `pull_request_superseded` warning; a dry run lists what it would do (`close` or `comment`) and writes nothing. A rerun of `apply` finishes a close that an earlier run did not. Pass `--keep-open-drafts` to leave earlier drafts open. A draft closed this way is not a rejection: if a later run recommends its swap set again, `apply` proposes it again.
+
 ## Refusal codes
 
 A refusal exits `1` and prints a result with `status: "refused"` and one or more `reasons`, each with a `code`, a `message` and a `detail`.
@@ -104,7 +106,8 @@ Rollback:
 Each `watch` run makes one pass over one pull request under a lock kept in the store, so overlapping runs do not act twice. Run it on a schedule or from repository events. A pass:
 
 - records a merge and ends watching;
-- records a close without merge as a rejection and ends watching, after which `apply` refuses that swap with `previously_rejected`;
+- records a close without merge as a rejection and ends watching, after which `apply` refuses that swap with `previously_rejected`; a draft that `apply` closed because a later draft replaced it ends watching with the reason `superseded` instead;
+- prints a `pull_request_superseded` warning on every pass over a pull request that a later draft replaced, naming the new pull request;
 - answers each human review and comment once with the stored evidence for the families it names, else for the families in the file it comments on, else for every family in the pull request;
 - marks families for re-proof when a reviewer requests changes, or when the base branch changes a swapped file, and says so in a comment; the re-proof itself happens on the next pipeline run;
 - on a failing check run or commit status, comments once, and if a check with the same name fails again under a new run on the same head commit, closes the pull request.

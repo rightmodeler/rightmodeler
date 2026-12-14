@@ -503,7 +503,10 @@ the call yourself to get past the gate. On
 exit 2, read the JSON error on stderr,
 such as `stage_not_completed`, and handle it as in section 7. If the dry run exits 0,
 run the same command without `--dry-run` to open the draft pull request and request
-review from the resolved owners.
+review from the resolved owners. When an earlier draft that rightmodeler opened for the same
+families is still open, `apply` closes it with a comment that links the new one (one a person
+marked ready stays open with the comment) and prints a `pull_request_superseded` warning: report
+it to the user. Pass `--keep-open-drafts` only when the user wants earlier drafts left open.
 
 After the command returns the pull request number, watch one reconciliation pass:
 

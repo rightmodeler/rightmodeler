@@ -599,11 +599,35 @@ export async function watchOnce(input: WatchOnceInput): Promise<WatchResult> {
       return posted.id;
     }
 
+    // apply records when a later draft of its own replaced this pull request.
+    const supersededBy = events
+      .map((event) => detailRecord(event.detail))
+      .find(
+        (detail) =>
+          detail?.category === "superseded" || detail?.reason === "superseded",
+      )?.supersededBy;
+    if (typeof supersededBy === "number") {
+      input.warning?.(
+        "pull_request_superseded",
+        `Pull request #${input.prNumber} is superseded by #${supersededBy}, which a later rightmodeler run opened for the same families.`,
+      );
+    }
+
     async function endRecordedTerminal(
-      reason: "merged" | "closed_rejected",
+      terminal: "merged" | "closed_rejected",
     ): Promise<WatchResult> {
-      const ended = await record("watch_ended", { reason });
-      actions.push(action("watch_ended", { reason }));
+      const detail: Record<string, JsonValue> =
+        terminal === "closed_rejected" &&
+        typeof supersededBy === "number" &&
+        events.some(
+          (event) =>
+            event.kind === "pr_closed_rejected" &&
+            detailRecord(event.detail)?.reason === "superseded",
+        )
+          ? { reason: "superseded", supersededBy }
+          : { reason: terminal };
+      const ended = await record("watch_ended", detail);
+      actions.push(action("watch_ended", detail));
       return {
         status: "actions_taken",
         phase: "ended",

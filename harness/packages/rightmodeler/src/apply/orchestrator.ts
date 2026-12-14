@@ -221,6 +221,13 @@ export interface ApplyRefusal {
   readonly detail: JsonValue;
 }
 
+// An earlier draft of rightmodeler's for the same families: a dry run says what it would
+// do (close a draft, comment on one a person marked ready), a real run what it did.
+interface SupersededPullRequest {
+  readonly prNumber: number;
+  readonly action: "close" | "comment" | "closed" | "commented";
+}
+
 export type ApplyResult =
   | {
       readonly status: "refused";
@@ -236,6 +243,7 @@ export type ApplyResult =
       readonly reviewers: readonly string[];
       readonly teamReviewers: readonly string[];
       readonly reportOnlyFamilies: readonly string[];
+      readonly supersededPullRequests?: readonly SupersededPullRequest[];
     }
   | {
       readonly status: "existing" | "applied";
@@ -246,6 +254,7 @@ export type ApplyResult =
       readonly reviewers: readonly string[];
       readonly teamReviewers: readonly string[];
       readonly reportOnlyFamilies: readonly string[];
+      readonly supersededPullRequests?: readonly SupersededPullRequest[];
     };
 
 interface ReviewerSet {
@@ -924,6 +933,158 @@ function existingPullRequest(
   };
 }
 
+// Drafts rightmodeler opened earlier for any of these families that no fact ends yet.
+function supersededCandidates(
+  events: readonly LifecycleEvent[],
+  repository: string,
+  familyIds: readonly string[],
+  prNumber: number | null,
+): LifecycleEvent[] {
+  const ended = new Set(
+    events.flatMap(({ kind, prNumber: number }) =>
+      kind === "pr_closed_rejected" ||
+      kind === "pr_merged" ||
+      kind === "watch_ended"
+        ? [number]
+        : [],
+    ),
+  );
+  const seen = new Set<number>();
+  return events.filter((event) => {
+    const number = event.prNumber;
+    if (
+      number === null ||
+      !isApplyOpened(event) ||
+      event.repo !== repository ||
+      (prNumber !== null && number >= prNumber) ||
+      ended.has(number) ||
+      seen.has(number) ||
+      !event.familyIds.some((familyId) => familyIds.includes(familyId))
+    ) {
+      return false;
+    }
+    seen.add(number);
+    return true;
+  });
+}
+
+// Comments on each earlier draft and closes it, or only comments when a person marked
+// it ready for review. With no new pull request (a dry run) it only says what it would do.
+async function supersedeEarlierDrafts({
+  githubClient,
+  store,
+  owner,
+  repo,
+  events,
+  candidates,
+  prNumber,
+  dryRun,
+  triples,
+  warning,
+}: {
+  readonly githubClient: GithubClient;
+  readonly store: Store;
+  readonly owner: string;
+  readonly repo: string;
+  readonly events: readonly LifecycleEvent[];
+  readonly candidates: readonly LifecycleEvent[];
+  readonly prNumber: number | null;
+  readonly dryRun: boolean;
+  readonly triples: readonly SwapTriple[];
+  readonly warning?: (code: string, message: string) => void;
+}): Promise<SupersededPullRequest[]> {
+  const replacement = prNumber === null ? "the new one" : `#${prNumber}`;
+  const swaps = [
+    ...new Set(
+      triples.map(({ familyId, toModel }) => `${familyId} to \`${toModel}\``),
+    ),
+  ].join(", ");
+  const superseded: SupersededPullRequest[] = [];
+  for (const opened of candidates) {
+    const earlier = opened.prNumber!;
+    const pull = await githubClient.getPullRequest({
+      owner,
+      repo,
+      pullNumber: earlier,
+    });
+    if (pull.state !== "open" || pull.merged) continue;
+    const families = opened.familyIds.join(", ");
+    if (dryRun || prNumber === null) {
+      superseded.push({
+        prNumber: earlier,
+        action: pull.draft ? "close" : "comment",
+      });
+      warning?.(
+        "pull_request_superseded",
+        pull.draft
+          ? `Draft pull request #${earlier} (${families}) would be closed in favour of ${replacement}. Pass --keep-open-drafts to leave earlier drafts open.`
+          : `Pull request #${earlier} (${families}) is marked ready for review, so it would stay open with a comment that points to ${replacement}.`,
+      );
+      continue;
+    }
+    const context = {
+      repo: opened.repo,
+      familyIds: opened.familyIds,
+      evidence: opened.evidence,
+      runSpecDigest: opened.runSpecDigest,
+      prNumber: earlier,
+    };
+    const handledEventKey = `superseded:${earlier}:${prNumber}`;
+    if (
+      !events.some(
+        (event) =>
+          event.prNumber === earlier &&
+          lifecycleDetail(event).handledEventKey === handledEventKey,
+      )
+    ) {
+      const posted = await githubClient.createIssueComment({
+        owner,
+        repo,
+        issueNumber: earlier,
+        body: [
+          `A later rightmodeler run opened #${prNumber}, which swaps ${swaps}.`,
+          pull.draft
+            ? `This draft is superseded by #${prNumber}, so rightmodeler closes it.`
+            : `This pull request is marked ready for review, so rightmodeler leaves it open. Close it if #${prNumber} replaces it.`,
+        ].join(" "),
+      });
+      await appendLifecycleEvent(store, projectId, {
+        ...context,
+        kind: "comment_posted",
+        detail: {
+          handledEventKey,
+          category: "superseded",
+          supersededBy: prNumber,
+          postedCommentId: posted.id,
+        },
+      });
+    }
+    if (pull.draft) {
+      await githubClient.closePullRequest({ owner, repo, pullNumber: earlier });
+      await appendLifecycleEvent(store, projectId, {
+        ...context,
+        kind: "pr_closed_rejected",
+        detail: {
+          reason: "superseded",
+          supersededBy: prNumber,
+          rejectionRecorded: false,
+        },
+      });
+    }
+    superseded.push({
+      prNumber: earlier,
+      action: pull.draft ? "closed" : "commented",
+    });
+    warning?.(
+      "pull_request_superseded",
+      pull.draft
+        ? `Closed draft pull request #${earlier} (${families}): #${prNumber} replaces it. Pass --keep-open-drafts to leave earlier drafts open.`
+        : `Pull request #${earlier} (${families}) is marked ready for review, so it stays open; a comment there points to #${prNumber}.`,
+    );
+  }
+  return superseded;
+}
+
 async function ensureReviewRequested({
   githubClient,
   store,
@@ -1039,6 +1200,8 @@ export async function applySwaps({
   verdicts,
   dryRun,
   codeContext,
+  keepOpenDrafts = false,
+  warning,
 }: {
   readonly store: Store;
   readonly repoDir: string;
@@ -1049,6 +1212,8 @@ export async function applySwaps({
   readonly verdicts: readonly ApplyVerdict[];
   readonly dryRun: boolean;
   readonly codeContext?: CodeContext;
+  readonly keepOpenDrafts?: boolean;
+  readonly warning?: (code: string, message: string) => void;
 }): Promise<ApplyResult> {
   if (conventions.warnings.length > 0) {
     return refusal(
@@ -1150,6 +1315,29 @@ export async function applySwaps({
     projectId,
   );
   const existing = existingPullRequest(lifecycleEvents, runSpecDigest, swapKey);
+  const supersede = async (prNumber: number | null) => {
+    if (keepOpenDrafts) return {};
+    const superseded = await supersedeEarlierDrafts({
+      githubClient,
+      store,
+      owner,
+      repo,
+      events: lifecycleEvents,
+      candidates: supersededCandidates(
+        lifecycleEvents,
+        repository,
+        familyIds,
+        prNumber,
+      ),
+      prNumber,
+      dryRun,
+      triples,
+      ...(warning === undefined ? {} : { warning }),
+    });
+    return superseded.length === 0
+      ? {}
+      : { supersededPullRequests: superseded };
+  };
   if (existing?.status === "rejected") {
     return refusal(
       "previously_rejected",
@@ -1184,6 +1372,11 @@ export async function applySwaps({
       prNumber: existing.prNumber,
       reviewerSet,
     });
+    // A rerun finishes what a run stopped before: closing the drafts the open one replaced.
+    const merged = lifecycleEvents.some(
+      ({ kind, prNumber }) =>
+        kind === "pr_merged" && prNumber === existing.prNumber,
+    );
     return {
       status: "existing",
       runSpecDigest: existing.opened.runSpecDigest,
@@ -1192,6 +1385,7 @@ export async function applySwaps({
       title: existing.title ?? title,
       ...requestedReviewers,
       reportOnlyFamilies,
+      ...(merged ? {} : await supersede(existing.prNumber)),
     };
   }
 
@@ -1346,6 +1540,7 @@ export async function applySwaps({
       reviewers: reviewerSet.reviewers,
       teamReviewers: reviewerSet.teamReviewers,
       reportOnlyFamilies,
+      ...(await supersede(null)),
     };
   }
 
@@ -1586,5 +1781,6 @@ export async function applySwaps({
     title,
     ...requestedReviewers,
     reportOnlyFamilies,
+    ...(await supersede(pullRequest.number)),
   };
 }

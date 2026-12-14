@@ -22,6 +22,7 @@ import {
   factsPrefix,
   FsStore,
   lifecycleEventSchema,
+  verdictKey,
   type LifecycleEvent,
   type StepRecord,
   type Store,
@@ -61,6 +62,7 @@ import {
   remediationFromLifecycleDetail,
 } from "./remediation.js";
 import { rollbackPreparedSwaps, type RollbackResult } from "../rollback.js";
+import { watchOnce } from "../watch/index.js";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = resolve(
@@ -1806,6 +1808,235 @@ describe("applySwaps", () => {
         },
       },
     ]);
+  });
+
+  describe("when the recommendation moves while its draft is open", () => {
+    async function moveTo(
+      harness: TestHarness,
+      options: { dryRun?: boolean; keepOpenDrafts?: boolean } = {},
+    ) {
+      const warnings: string[] = [];
+      const result = await applySwaps({
+        store: harness.store,
+        repoDir: harness.repoDir,
+        githubClient: harness.githubClient,
+        ...repository,
+        conventions: harness.conventions,
+        verdicts: [applyVerdict(harness, { toModel: "acme/tiny-1" })],
+        dryRun: options.dryRun ?? false,
+        ...(options.keepOpenDrafts === undefined
+          ? {}
+          : { keepOpenDrafts: options.keepOpenDrafts }),
+        warning: (code, message) => warnings.push(`${code}: ${message}`),
+      });
+      return { result, warnings };
+    }
+    const pull = (harness: TestHarness, pullNumber: number) =>
+      harness.githubClient.getPullRequest({ ...repository, pullNumber });
+    const commentsOn = (harness: TestHarness, pullNumber: number) =>
+      harness.githubClient.listIssueComments({
+        ...repository,
+        issueNumber: pullNumber,
+      });
+
+    it("opens the new draft, comments on the earlier one with a link, and closes it", async () => {
+      const harness = await createHarness();
+      const first = requireApplied(
+        await runApply(harness, [applyVerdict(harness)]),
+      );
+
+      const { result, warnings } = await moveTo(harness);
+
+      expect(result).toMatchObject({
+        status: "applied",
+        prNumber: 2,
+        supersededPullRequests: [{ prNumber: 1, action: "closed" }],
+      });
+      await expect(pull(harness, 1)).resolves.toMatchObject({
+        state: "closed",
+        merged: false,
+      });
+      await expect(pull(harness, 2)).resolves.toMatchObject({
+        state: "open",
+        draft: true,
+      });
+      const comments = await commentsOn(harness, 1);
+      expect(comments).toHaveLength(1);
+      expect(comments[0]!.body).toContain("#2");
+      expect(comments[0]!.body).toContain("`acme/tiny-1`");
+      expect(warnings).toEqual([
+        expect.stringMatching(
+          /^pull_request_superseded: .*#1.*#2.*--keep-open-drafts/u,
+        ),
+      ]);
+      const events = await lifecycleEvents(harness.store);
+      expect(
+        events
+          .filter(({ prNumber }) => prNumber === 1)
+          .every(({ runSpecDigest }) => runSpecDigest === first.runSpecDigest),
+      ).toBe(true);
+      expect(events).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            prNumber: 1,
+            kind: "pr_closed_rejected",
+            detail: expect.objectContaining({
+              reason: "superseded",
+              supersededBy: 2,
+            }),
+          }),
+        ]),
+      );
+
+      const writes = githubWrites(harness.stub).length;
+      await expect(moveTo(harness)).resolves.toMatchObject({
+        result: { status: "existing", prNumber: 2 },
+        warnings: [],
+      });
+      expect(githubWrites(harness.stub)).toHaveLength(writes);
+
+      // A superseded draft is not a rejection: moving back proposes again.
+      await expect(
+        runApply(harness, [applyVerdict(harness)], true),
+      ).resolves.toMatchObject({
+        status: "dry_run",
+        supersededPullRequests: [{ prNumber: 2, action: "close" }],
+      });
+    });
+
+    it("leaves a pull request a person marked ready open, with the comment only", async () => {
+      const harness = await createHarness();
+      requireApplied(await runApply(harness, [applyVerdict(harness)]));
+      await control(harness.stub, "/__test/ready", {
+        ...repository,
+        pullNumber: 1,
+      });
+
+      const { result, warnings } = await moveTo(harness);
+
+      expect(result).toMatchObject({
+        status: "applied",
+        prNumber: 2,
+        supersededPullRequests: [{ prNumber: 1, action: "commented" }],
+      });
+      await expect(pull(harness, 1)).resolves.toMatchObject({
+        state: "open",
+        draft: false,
+      });
+      expect(await commentsOn(harness, 1)).toEqual([
+        expect.objectContaining({ body: expect.stringContaining("#2") }),
+      ]);
+      expect(warnings).toEqual([
+        expect.stringMatching(/^pull_request_superseded: .*#1.*#2/u),
+      ]);
+    });
+
+    it("names the draft it would close on a dry run and writes nothing", async () => {
+      const harness = await createHarness();
+      requireApplied(await runApply(harness, [applyVerdict(harness)]));
+      const writes = githubWrites(harness.stub).length;
+      const facts = (await lifecycleEvents(harness.store)).length;
+
+      const { result, warnings } = await moveTo(harness, { dryRun: true });
+
+      expect(result).toMatchObject({
+        status: "dry_run",
+        supersededPullRequests: [{ prNumber: 1, action: "close" }],
+      });
+      expect(warnings).toEqual([
+        expect.stringMatching(/^pull_request_superseded: .*#1/u),
+      ]);
+      expect(githubWrites(harness.stub)).toHaveLength(writes);
+      expect(await lifecycleEvents(harness.store)).toHaveLength(facts);
+    });
+
+    it("keeps earlier drafts open with --keep-open-drafts", async () => {
+      const harness = await createHarness();
+      requireApplied(await runApply(harness, [applyVerdict(harness)]));
+
+      const { result, warnings } = await moveTo(harness, {
+        keepOpenDrafts: true,
+      });
+
+      expect(result).toMatchObject({ status: "applied", prNumber: 2 });
+      expect(result).not.toHaveProperty("supersededPullRequests");
+      expect(warnings).toEqual([]);
+      await expect(pull(harness, 1)).resolves.toMatchObject({ state: "open" });
+      expect(await commentsOn(harness, 1)).toEqual([]);
+    });
+
+    it("lets watch say that a pull request was superseded", async () => {
+      const harness = await createHarness();
+      requireApplied(await runApply(harness, [applyVerdict(harness)]));
+      await control(harness.stub, "/__test/ready", {
+        ...repository,
+        pullNumber: 1,
+      });
+      requireApplied((await moveTo(harness)).result);
+      const current = applyVerdict(harness, { toModel: "acme/tiny-1" });
+      await harness.store.compareAndSwap(
+        verdictKey("project", harness.stepRecord.family),
+        0,
+        Buffer.from(JSON.stringify(current.verdict), "utf8"),
+        0,
+      );
+      const watch = async (prNumber: number) => {
+        const warnings: string[] = [];
+        const result = await watchOnce({
+          store: harness.store,
+          githubClient: harness.githubClient,
+          ...repository,
+          repoDir: harness.repoDir,
+          prNumber,
+          verdicts: [current],
+          conventions: harness.conventions,
+          warning: (code, message) => warnings.push(`${code}: ${message}`),
+        });
+        return { result, warnings };
+      };
+
+      const open = await watch(1);
+      expect(open.result).toMatchObject({ status: "quiet", phase: "open" });
+      expect(open.warnings).toEqual([
+        expect.stringMatching(/^pull_request_superseded: .*#1.*#2/u),
+      ]);
+
+      await control(harness.stub, "/__test/close", {
+        ...repository,
+        pullNumber: 1,
+      });
+      await expect(watch(1)).resolves.toMatchObject({
+        result: { phase: "ended" },
+        warnings: [expect.stringMatching(/^pull_request_superseded: /u)],
+      });
+    });
+
+    it("ends watch on a closed superseded draft with that reason", async () => {
+      const harness = await createHarness();
+      requireApplied(await runApply(harness, [applyVerdict(harness)]));
+      requireApplied((await moveTo(harness)).result);
+
+      const ended = await watchOnce({
+        store: harness.store,
+        githubClient: harness.githubClient,
+        ...repository,
+        repoDir: harness.repoDir,
+        prNumber: 1,
+        verdicts: [],
+        conventions: harness.conventions,
+      });
+
+      expect(ended).toMatchObject({
+        status: "actions_taken",
+        phase: "ended",
+        actions: [
+          {
+            type: "watch_ended",
+            detail: { reason: "superseded", supersededBy: 2 },
+          },
+        ],
+      });
+    });
   });
 
   it("bounds rendered case IDs and reports omitted invalid IDs", async () => {
