@@ -284,7 +284,7 @@ limit is asked once more of the same judge before it counts. After three consecu
 failures, each recorded as `response_malformed` or `provider_error`, mark that model unusable with a
 warning and a zero-cost `SpendEvent` note, switch to the next-ranked eligible model, and re-judge
 only the affected pending cells. A retirement applies to that model on that judge route only,
-and one caused by rate limits is not kept for a later run. A plan's usage limit is never a
+and for the run that made it only, whatever caused it: the next run asks that judge again. A plan's usage limit is never a
 judge failure: it stops the run with exit 2 `plan_usage_limit`, and the unjudged cells are
 judged when the run resumes after the reset. A judge whose response names another model is
 retired at that first response instead: no new call goes to it, its calls still waiting for

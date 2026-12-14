@@ -379,9 +379,10 @@ Model routes add these exit-2 codes. Report the `message` and `remedy`, then:
   `--no-same-vendor-judge`. Replay checks it before any model call. Relay the remedy. You may
   name the judge with `--judge-model` yourself; another judge route (a plan route only after
   the user's yes), a third-vendor catalog or an evaluator need the user.
-- `no_usable_judge`: every ranked judge was retired (rate limited, three failed calls, or retired
-  in an earlier run), so replay stopped before more candidate calls. Relay the message and the
-  remedy; completed calls are kept, so rerunning later resumes.
+- `no_usable_judge`: every ranked judge was retired in this run (rate limited, three failed
+  calls, or answering as another model), so replay stopped before more candidate calls. Relay
+  the message and the remedy; completed calls are kept and a judge is retired for one run only,
+  so rerunning resumes.
 
 Candidate selection adds these exit-2 codes. Each fires before any model call. Report the
 `message` and `remedy`, and ask the user before widening the window or naming models, because

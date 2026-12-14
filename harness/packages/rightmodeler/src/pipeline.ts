@@ -8023,7 +8023,7 @@ function normalizePipelineError(
       code: "no_usable_judge",
       message: `${error.message} The replay stopped before more candidate calls.`,
       remedy:
-        "Rerun the same command later (completed replay and judge calls are kept); or judge on another route (--judge-route, --judge); or start a fresh store (--store <directory>) to clear judges retired in earlier runs.",
+        "Rerun the same command (completed replay and judge calls are kept, and a judge is retired for one run only); or name another judge with --judge-model, or judge on another route (--judge-route, --judge).",
     });
   }
   if (error instanceof JudgeModelExcludedError) {

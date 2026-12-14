@@ -2502,7 +2502,7 @@ describe("built CLI through plan routes", () => {
         message:
           "No judge is usable: zeta/judge-1 (rate limited), yotta/judge-2 (rate limited). The replay stopped before more candidate calls.",
         remedy:
-          "Rerun the same command later (completed replay and judge calls are kept); or judge on another route (--judge-route, --judge); or start a fresh store (--store <directory>) to clear judges retired in earlier runs.",
+          "Rerun the same command (completed replay and judge calls are kept, and a judge is retired for one run only); or name another judge with --judge-model, or judge on another route (--judge-route, --judge).",
       });
       expect(
         warningMessages(result.stderr, "judge_unusable").map((message) =>

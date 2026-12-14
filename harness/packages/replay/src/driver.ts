@@ -221,8 +221,8 @@ async function replayFactState(
       !Array.isArray(spend.reconcilableTo) &&
       spend.reconcilableTo.judgeStatus === "unusable" &&
       typeof spend.reconcilableTo.judgeModel === "string" &&
-      (spend.reconcilableTo.note !== "rate_limited" ||
-        spend.reconcilableTo.runId === runId)
+      // A retirement holds for the run that made it only, whatever caused it.
+      spend.reconcilableTo.runId === runId
     ) {
       unusableJudges.add(
         JSON.stringify([spend.provider, spend.reconcilableTo.judgeModel]),
@@ -827,7 +827,7 @@ export async function replayModeA(
   const retiredBecause = new Map<string, string>(
     judges.flatMap(({ judgeModel }) =>
       unusableJudges.has(JSON.stringify([judgeProviderId, judgeModel]))
-        ? [[judgeModel, "retired in an earlier run"] as const]
+        ? [[judgeModel, "retired earlier in this run"] as const]
         : [],
     ),
   );
@@ -1161,9 +1161,14 @@ export async function replayModeA(
                 }
               : {
                   note: "three_consecutive_terminal_failures",
+                  runId: input.budget.runId,
                   consecutiveAssessments,
                 }
-            : { note: "model_substituted", substitution }),
+            : {
+                note: "model_substituted",
+                runId: input.budget.runId,
+                substitution,
+              }),
         },
       }),
     );

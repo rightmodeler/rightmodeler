@@ -6167,12 +6167,12 @@ describe("Mode A replay", () => {
     });
   });
 
-  // Exhaustive over judges {1, 2} x cause {rate limited, unparsable answer,
-  // retired in an earlier run}: with no usable judge the replay stops before
-  // more candidate calls, and a rerun once the cause is gone grades every
-  // cell, keeping the calls already made.
+  // Exhaustive over judges {1, 2} x cause {rate limited, unparsable answer}:
+  // with no usable judge the replay stops before more candidate calls, and
+  // the next run, once the cause is gone, grades every cell, keeping the calls
+  // already made. No retirement outlives its run.
   describe("when no judge is usable (exhaustive)", () => {
-    const causes = ["rate limited", "unparsable", "earlier run"] as const;
+    const causes = ["rate limited", "unparsable"] as const;
     const failing: JudgeChat = async (request) => {
       if (currentCause === "rate limited") {
         throw new BlockedError({
@@ -6229,17 +6229,9 @@ describe("Mode A replay", () => {
 
     for (const count of [1, 2] as const) {
       for (const cause of causes) {
-        it(`${count} judge(s), ${cause}: stops with no_usable_judge and resumes`, async () => {
+        it(`${count} judge(s), ${cause}: stops with no_usable_judge, and the next run recovers`, async () => {
           currentCause = cause;
           const cases = numberedCases(12);
-          if (cause === "earlier run") {
-            // An earlier run retired every judge for unparsable answers.
-            currentCause = "unparsable";
-            await replay(count, failing, "run-0", numberedCases(12, 100)).then(
-              () => undefined,
-              () => undefined,
-            );
-          }
           const before = candidateCalls();
           let atLastRetirement: number | undefined;
 
@@ -6260,40 +6252,22 @@ describe("Mode A replay", () => {
 
           expect(error).toBeInstanceOf(NoUsableJudgeError);
           const reason =
-            cause === "rate limited"
-              ? "rate limited"
-              : cause === "unparsable"
-                ? "three failed calls"
-                : "retired in an earlier run";
+            cause === "rate limited" ? "rate limited" : "three failed calls";
           expect((error as Error).message).toBe(
             `No judge is usable: ${rankedJudges
               .slice(0, count)
               .map(({ judgeModel }) => `${judgeModel} (${reason})`)
               .join(", ")}.`,
           );
-          if (cause === "earlier run") {
-            // No usable judge from the start: no candidate call at all.
-            expect(candidateCalls() - before).toBe(0);
-            return;
-          }
           // After the last judge is retired, at most the one candidate call
           // already under way finishes.
           expect(atLastRetirement).toBeDefined();
           expect(candidateCalls() - atLastRetirement!).toBeLessThanOrEqual(1);
 
-          // A judge retired for unparsable answers stays retired on this
-          // store, so the rerun stops at once.
-          const rerun = await replay(count, judge(), "run-2", cases).then(
-            (result) => result,
-            (reason: unknown) => reason,
-          );
-          if (cause === "unparsable") {
-            expect(rerun).toBeInstanceOf(NoUsableJudgeError);
-            return;
-          }
-          // A rate limit retires a judge for its run only: the rerun grades
+          // Every retirement holds for its own run only: the next run grades
           // every cell and asks no candidate call again for the cells made.
-          expect(rerun).toMatchObject({ blocked: [] });
+          const rerun = await replay(count, judge(), "run-2", cases);
+          expect(rerun.blocked).toEqual([]);
           expect(candidateCalls() - before).toBe(cases.length);
           const graded = (await readFacts(store)).filter(
             (fact) => "assessmentId" in fact && fact.passed === true,
@@ -6302,6 +6276,23 @@ describe("Mode A replay", () => {
         });
       }
     }
+
+    it("uses a judge retired in an earlier run again, whatever retired it", async () => {
+      currentCause = "unparsable";
+      await replay(2, failing, "run-0", numberedCases(12, 100)).then(
+        () => undefined,
+        () => undefined,
+      );
+      const cases = numberedCases(12);
+
+      const result = await replay(2, judge(), "run-1", cases);
+
+      expect(result.blocked).toEqual([]);
+      const graded = (await readFacts(store)).filter(
+        (fact) => "assessmentId" in fact && fact.passed === true,
+      );
+      expect(graded).toHaveLength(cases.length);
+    });
 
     it("grades a cell whose judge answer fails once and then parses", async () => {
       let calls = 0;
