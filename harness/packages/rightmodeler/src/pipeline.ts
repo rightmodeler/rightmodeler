@@ -7825,9 +7825,15 @@ interface ReportData {
     sampleExcerpt: string;
   }>;
   receipts: FamilyReceipt[];
+  // The kernel's diagnosis, or a class the report names itself (a family
+  // whose only blocker is confirmation) with an action in words.
   blockedFamilies: Array<{
     familyId: string;
-    diagnosis: Diagnosis;
+    diagnosis: {
+      issueClass: Diagnosis["issueClass"] | "confirmation";
+      nextAction: string;
+      triggerCaseIds: readonly string[];
+    };
   }>;
   apply: Array<{
     runSpecDigest: string;
@@ -7891,6 +7897,20 @@ export function blockedFamilyDiagnosis(
 ): ReportData["blockedFamilies"][number] | undefined {
   if (clearedEveryGate(family) || family.verdict.decision === "reject") {
     return undefined;
+  }
+  // Every gate cleared and only the sandbox confirmation is missing: its
+  // blocker says what to do.
+  if (family.decisionDisplay === "recommend (unconfirmed)") {
+    return {
+      familyId: family.familyId,
+      diagnosis: {
+        issueClass: "confirmation",
+        nextAction:
+          family.confirmation?.blocker ??
+          "Sandbox confirmation did not confirm the swap; see the Confirm table.",
+        triggerCaseIds: [],
+      },
+    };
   }
   const reason = family.verdict.abstainReason?.reason;
   const missingEvidence =
@@ -7966,10 +7986,19 @@ export function blockedFamilyDiagnosis(
       reason === "replay_operational_block" ||
       reason === "provider_catalog_drift",
   });
+  // The kernel's default class names no cause when no gate failed and no case
+  // carries a failure code; the abstain reason does.
+  const unexplained =
+    diagnosis.issueClass === "insufficient-evidence" &&
+    gates.every(({ status }) => status === "pass") &&
+    cases.every(({ failureCode }) => failureCode === null);
   return {
     familyId: family.familyId,
     diagnosis: {
       ...diagnosis,
+      ...(unexplained && family.verdict.abstainReason !== undefined
+        ? { nextAction: formatAbstention(family.verdict.abstainReason) }
+        : {}),
       triggerCaseIds: diagnosis.triggerCaseIds.filter(
         (caseId) => caseId !== syntheticCaseId,
       ),

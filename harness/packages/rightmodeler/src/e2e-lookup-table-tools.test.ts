@@ -230,6 +230,9 @@ describe("lookup-table app with tool and JSON reference cases", () => {
       "0",
     ]);
     expect(agent.report).toContain(toolSentence);
+    expect(agent.report).toContain(
+      `\n| chat-agent | confirmation | ${confirmationBlocker} |  |\n`,
+    );
   });
 
   it("recommends enrich-summary and triage-ticket from both case files", async () => {
