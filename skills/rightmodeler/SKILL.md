@@ -480,7 +480,9 @@ Only proceed when the complete result has an effective recommendation. `apply`
 runs the machine gates and opens a draft pull request. It does not merge. Never run `apply`
 for a family shown as `recommend (report only)`: rightmodeler does not open a pull request for a
 candidate that costs more. When a run mixes both, `apply` opens the pull request for the other
-families and names the report-only ones in `reportOnlyFamilies`.
+families and names the report-only ones in `reportOnlyFamilies`. It also leaves out a
+`recommend (unconfirmed)` family and names it with its blocker in `unconfirmedFamilies`; tell
+the user, and offer to confirm it with `--modeb-config` (see `docs modeb`).
 
 `GITHUB_TOKEN_ENV` below names the environment variable that holds the GitHub token;
 never pass the token itself. A GitHub App installation token or a classic token with the
@@ -521,7 +523,10 @@ the call yourself to get past the gate. On
 exit 2, read the JSON error on stderr,
 such as `stage_not_completed`, and handle it as in section 7. If the dry run exits 0,
 run the same command without `--dry-run` to open the draft pull request and request
-review from the resolved owners.
+review from the resolved owners. When an earlier draft that rightmodeler opened for the same
+families is still open, `apply` closes it with a comment that links the new one (one a person
+marked ready stays open with the comment) and prints a `pull_request_superseded` warning: report
+it to the user. Pass `--keep-open-drafts` only when the user wants earlier drafts left open.
 
 After the command returns the pull request number, watch one reconciliation pass:
 

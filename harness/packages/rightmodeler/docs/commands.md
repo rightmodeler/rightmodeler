@@ -96,12 +96,15 @@ Options:
                                       terminal keep the candidates' route saved
                                       for this repository (choices: "codex",
                                       "claude-code")
-  --allow-same-vendor-judge           let the judge on your Codex or Claude Code
-                                      login also grade candidates and recorded
-                                      models from its own vendor; it is never
-                                      one of the two models compared, and its
-                                      grades are kept apart from other evidence
-                                      and labelled
+  --no-same-vendor-judge              keep a judge on your Codex or Claude Code
+                                      login, or one named with --judge-model,
+                                      from grading candidates and recorded
+                                      models of its own vendor: those candidates
+                                      and families are left out by name, and the
+                                      other families run. Without it, such a
+                                      judge grades them, is never one of the two
+                                      models compared, and its results are
+                                      labelled
   --judge-model <id>                  choose the judge model: an id the judge's
                                       route lists (vendor/model, or the model
                                       alone); it alone judges, and the run stops
@@ -113,7 +116,12 @@ Options:
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
                                       completes
-  --max-concurrency <n>               maximum concurrent provider requests
+  --max-concurrency <n>               maximum concurrent provider requests on
+                                      the candidates' route, and on the judge's
+                                      when it is an API route
+  --judge-concurrency <n>             maximum concurrent calls of a judge on a
+                                      login (default 2: each call starts a CLI
+                                      process)
   --pricing-file <path>               JSON map from model id to per-token input
                                       and output USD, for catalogs without
                                       pricing
@@ -207,12 +215,15 @@ Options:
                                       terminal keep the candidates' route saved
                                       for this repository (choices: "codex",
                                       "claude-code")
-  --allow-same-vendor-judge           let the judge on your Codex or Claude Code
-                                      login also grade candidates and recorded
-                                      models from its own vendor; it is never
-                                      one of the two models compared, and its
-                                      grades are kept apart from other evidence
-                                      and labelled
+  --no-same-vendor-judge              keep a judge on your Codex or Claude Code
+                                      login, or one named with --judge-model,
+                                      from grading candidates and recorded
+                                      models of its own vendor: those candidates
+                                      and families are left out by name, and the
+                                      other families run. Without it, such a
+                                      judge grades them, is never one of the two
+                                      models compared, and its results are
+                                      labelled
   --judge-model <id>                  choose the judge model: an id the judge's
                                       route lists (vendor/model, or the model
                                       alone); it alone judges, and the run stops
@@ -224,7 +235,12 @@ Options:
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
                                       completes
-  --max-concurrency <n>               maximum concurrent provider requests
+  --max-concurrency <n>               maximum concurrent provider requests on
+                                      the candidates' route, and on the judge's
+                                      when it is an API route
+  --judge-concurrency <n>             maximum concurrent calls of a judge on a
+                                      login (default 2: each call starts a CLI
+                                      process)
   --pricing-file <path>               JSON map from model id to per-token input
                                       and output USD, for catalogs without
                                       pricing
@@ -478,12 +494,15 @@ Options:
                                       terminal keep the candidates' route saved
                                       for this repository (choices: "codex",
                                       "claude-code")
-  --allow-same-vendor-judge           let the judge on your Codex or Claude Code
-                                      login also grade candidates and recorded
-                                      models from its own vendor; it is never
-                                      one of the two models compared, and its
-                                      grades are kept apart from other evidence
-                                      and labelled
+  --no-same-vendor-judge              keep a judge on your Codex or Claude Code
+                                      login, or one named with --judge-model,
+                                      from grading candidates and recorded
+                                      models of its own vendor: those candidates
+                                      and families are left out by name, and the
+                                      other families run. Without it, such a
+                                      judge grades them, is never one of the two
+                                      models compared, and its results are
+                                      labelled
   --judge-model <id>                  choose the judge model: an id the judge's
                                       route lists (vendor/model, or the model
                                       alone); it alone judges, and the run stops
@@ -495,7 +514,12 @@ Options:
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
                                       completes
-  --max-concurrency <n>               maximum concurrent provider requests
+  --max-concurrency <n>               maximum concurrent provider requests on
+                                      the candidates' route, and on the judge's
+                                      when it is an API route
+  --judge-concurrency <n>             maximum concurrent calls of a judge on a
+                                      login (default 2: each call starts a CLI
+                                      process)
   --pricing-file <path>               JSON map from model id to per-token input
                                       and output USD, for catalogs without
                                       pricing
@@ -616,12 +640,15 @@ Options:
                                       terminal keep the candidates' route saved
                                       for this repository (choices: "codex",
                                       "claude-code")
-  --allow-same-vendor-judge           let the judge on your Codex or Claude Code
-                                      login also grade candidates and recorded
-                                      models from its own vendor; it is never
-                                      one of the two models compared, and its
-                                      grades are kept apart from other evidence
-                                      and labelled
+  --no-same-vendor-judge              keep a judge on your Codex or Claude Code
+                                      login, or one named with --judge-model,
+                                      from grading candidates and recorded
+                                      models of its own vendor: those candidates
+                                      and families are left out by name, and the
+                                      other families run. Without it, such a
+                                      judge grades them, is never one of the two
+                                      models compared, and its results are
+                                      labelled
   --judge-model <id>                  choose the judge model: an id the judge's
                                       route lists (vendor/model, or the model
                                       alone); it alone judges, and the run stops
@@ -633,7 +660,12 @@ Options:
   --max-cost-usd <amount>             optional hard spend cap in USD; omit to
                                       run uncapped so every case and judge cell
                                       completes
-  --max-concurrency <n>               maximum concurrent provider requests
+  --max-concurrency <n>               maximum concurrent provider requests on
+                                      the candidates' route, and on the judge's
+                                      when it is an API route
+  --judge-concurrency <n>             maximum concurrent calls of a judge on a
+                                      login (default 2: each call starts a CLI
+                                      process)
   --pricing-file <path>               JSON map from model id to per-token input
                                       and output USD, for catalogs without
                                       pricing
@@ -814,6 +846,8 @@ Options:
                              "https://api.github.com")
   --github-token-env <name>  environment variable containing the GitHub token
   --dry-run                  run all machine gates without writing GitHub state
+  --keep-open-drafts         leave open the earlier draft pull requests that
+                             this one replaces, instead of closing them
   --code-graph <path>        Graphify graph.json for static code context in the
                              pull request body; never evidence
   -h, --help                 display help for command

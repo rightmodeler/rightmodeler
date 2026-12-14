@@ -17,6 +17,7 @@ export interface ApplySwapsOptions {
   readonly githubBaseUrl: string;
   readonly githubTokenEnv: string;
   readonly dryRun?: boolean;
+  readonly keepOpenDrafts?: boolean;
   readonly codeGraphPath?: string;
   readonly warning?: (code: string, message: string) => void;
 }
@@ -36,6 +37,9 @@ export function applySwaps(
     owner: options.owner,
     githubRepo: options.githubRepo ?? basename(resolve(options.repo)),
     dryRun: options.dryRun ?? false,
+    ...(options.keepOpenDrafts === undefined
+      ? {}
+      : { keepOpenDrafts: options.keepOpenDrafts }),
     ...(options.codeGraphPath === undefined
       ? {}
       : { codeGraphPath: options.codeGraphPath }),

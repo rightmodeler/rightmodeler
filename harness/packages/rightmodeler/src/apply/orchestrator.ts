@@ -74,6 +74,8 @@ export interface ApplyVerdict {
   readonly verdict: FamilyVerdict;
   readonly releaseGates: readonly GateResult[];
   readonly cascadeStatus: ApplyCascadeStatus;
+  // Why cascade confirmation did not clear the family, as the run recorded it.
+  readonly cascadeBlocker?: string;
   readonly evidence: {
     readonly revision: string;
     readonly corpusVersionId: string;
@@ -199,6 +201,7 @@ export type ApplyRefusalCode =
   | "release_gate_failed"
   | "inconsistent_evidence"
   | "previously_rejected"
+  | "previously_rolled_back"
   | "stale_evidence"
   | "detached_head"
   | "dirty_worktree"
@@ -224,6 +227,18 @@ export interface ApplyRefusal {
   readonly detail: JsonValue;
 }
 
+// An earlier draft of rightmodeler's for the same families: a dry run says what it would
+// do (close a draft, comment on one a person marked ready), a real run what it did.
+interface UnconfirmedFamily {
+  readonly familyId: string;
+  readonly blocker: string;
+}
+
+interface SupersededPullRequest {
+  readonly prNumber: number;
+  readonly action: "close" | "comment" | "closed" | "commented";
+}
+
 export type ApplyResult =
   | {
       readonly status: "refused";
@@ -240,6 +255,8 @@ export type ApplyResult =
       readonly teamReviewers: readonly string[];
       readonly reportOnlyFamilies: readonly string[];
       readonly sameVendorJudgeFamilies?: readonly string[];
+      readonly unconfirmedFamilies?: readonly UnconfirmedFamily[];
+      readonly supersededPullRequests?: readonly SupersededPullRequest[];
     }
   | {
       readonly status: "existing" | "applied";
@@ -251,6 +268,8 @@ export type ApplyResult =
       readonly teamReviewers: readonly string[];
       readonly reportOnlyFamilies: readonly string[];
       readonly sameVendorJudgeFamilies?: readonly string[];
+      readonly unconfirmedFamilies?: readonly UnconfirmedFamily[];
+      readonly supersededPullRequests?: readonly SupersededPullRequest[];
     };
 
 interface ReviewerSet {
@@ -406,13 +425,26 @@ function evidenceRow({
       `${invalidCaseIds} invalid case ID${invalidCaseIds === 1 ? "" : "s"} omitted`,
     );
   }
+  // Call sites of one family can record different models: name each, with its count.
+  const fromCounts = new Map<string, number>();
+  for (const { fromModel } of swaps) {
+    fromCounts.set(fromModel, (fromCounts.get(fromModel) ?? 0) + 1);
+  }
+  const from = [...fromCounts]
+    .sort(([left], [right]) => compareText(left, right))
+    .map(([model, count]) =>
+      fromCounts.size === 1
+        ? `\`${escapeCell(model)}\``
+        : `\`${escapeCell(model)}\` (${count})`,
+    )
+    .join(", ");
   return {
     family: escapeCell(verdict.familyId),
     decision: verdict.decision,
     evaluatorKinds: escapeCell(evaluators),
     cascade: cascadeStatus,
     worstCaseBound: percent(verdict.worstCaseBound),
-    from: `\`${escapeCell(swaps[0]!.fromModel)}\``,
+    from,
     to: `\`${escapeCell(swaps[0]!.toModel)}\``,
     incumbentCostPerCase: formatUsdPerCase(receipts.incumbentCostPerCaseUsd),
     winnerCostPerCase: formatUsdPerCase(receipts.winnerCostPerCaseUsd),
@@ -792,26 +824,87 @@ function recordedReviewers(
   };
 }
 
+interface SwapTriple {
+  readonly familyId: string;
+  readonly fromModel: string;
+  readonly toModel: string;
+}
+
+function swapTriples(verdicts: readonly ApplyVerdict[]): SwapTriple[] {
+  const triples = new Map<string, SwapTriple>();
+  for (const { verdict, swaps } of verdicts) {
+    for (const { fromModel, toModel } of swaps) {
+      const triple = { familyId: verdict.familyId, fromModel, toModel };
+      triples.set(canonicalJson(triple), triple);
+    }
+  }
+  return [...triples.values()].sort(
+    (left, right) =>
+      compareText(left.familyId, right.familyId) ||
+      compareText(left.fromModel, right.fromModel) ||
+      compareText(left.toModel, right.toModel),
+  );
+}
+
+// The same proposal whatever the commit: the swap set on the same corpus, without the
+// revision and the call-site paths that the run spec digest carries.
+function computeSwapKey(
+  repository: string,
+  corpusVersionId: string,
+  triples: readonly SwapTriple[],
+): string {
+  return computeRunSpecDigest({
+    repo: repository,
+    corpusVersionId,
+    swaps: triples.map((triple) => ({ ...triple })),
+  });
+}
+
+function isApplyOpened(event: LifecycleEvent): boolean {
+  return (
+    event.kind === "pr_opened" &&
+    event.prNumber !== null &&
+    lifecycleDetail(event).operation !== "rollback"
+  );
+}
+
+// A draft that a later run replaced is closed, not rejected by a person.
+function isRejection(event: LifecycleEvent): boolean {
+  return (
+    event.kind === "pr_closed_rejected" &&
+    lifecycleDetail(event).reason !== "superseded"
+  );
+}
+
 function existingPullRequest(
   events: readonly LifecycleEvent[],
   runSpecDigest: string,
+  swapKey: string,
 ):
   | {
       status: "existing";
+      opened: LifecycleEvent;
       prNumber: number;
       branch?: string;
       title?: string;
     }
   | { status: "rejected"; prNumber: number; detail: JsonValue }
+  | { status: "rolled_back"; prNumber: number; rollbackPrNumber: number }
   | null {
-  const matching = events.filter(
-    (event) => event.runSpecDigest === runSpecDigest,
+  // Facts written before the swap key match only by their digest.
+  const opened = events.filter(
+    (event) =>
+      isApplyOpened(event) &&
+      (event.runSpecDigest === runSpecDigest ||
+        lifecycleDetail(event).swapKey === swapKey),
   );
-  const terminal = [...matching]
+  const prNumbers = new Set(opened.map(({ prNumber }) => prNumber));
+  const terminal = [...events]
     .reverse()
     .find(
       (event) =>
-        event.kind === "pr_closed_rejected" || event.kind === "pr_merged",
+        prNumbers.has(event.prNumber) &&
+        (isRejection(event) || event.kind === "pr_merged"),
     );
   if (terminal?.prNumber !== null && terminal?.prNumber !== undefined) {
     if (terminal.kind === "pr_closed_rejected") {
@@ -821,48 +914,210 @@ function existingPullRequest(
         detail: terminal.detail,
       };
     }
-    const opened = matching.find(
+    const rollback = events.find(
       (event) =>
-        event.kind === "pr_opened" && event.prNumber === terminal.prNumber,
+        event.kind === "pr_opened" &&
+        event.prNumber !== null &&
+        lifecycleDetail(event).operation === "rollback" &&
+        lifecycleDetail(event).originalPrNumber === terminal.prNumber,
     );
-    const detail =
-      typeof opened?.detail === "object" &&
-      opened.detail !== null &&
-      !Array.isArray(opened.detail)
-        ? opened.detail
-        : undefined;
+    if (rollback?.prNumber !== null && rollback?.prNumber !== undefined) {
+      return {
+        status: "rolled_back",
+        prNumber: terminal.prNumber,
+        rollbackPrNumber: rollback.prNumber,
+      };
+    }
+    const merged = opened.find(
+      ({ prNumber }) => prNumber === terminal.prNumber,
+    );
+    const detail = merged === undefined ? undefined : lifecycleDetail(merged);
     if (
-      opened === undefined ||
+      merged === undefined ||
       typeof detail?.branch !== "string" ||
       typeof detail.title !== "string"
     ) {
       throw new Error(
-        `Merged run ${runSpecDigest} has no complete pr_opened lifecycle fact`,
+        `Merged run ${terminal.runSpecDigest} has no complete pr_opened lifecycle fact`,
       );
     }
     return {
       status: "existing",
+      opened: merged,
       prNumber: terminal.prNumber,
       branch: detail.branch,
       title: detail.title,
     };
   }
-  const opened = [...matching]
+  const closed = new Set(
+    events.flatMap(({ kind, prNumber }) =>
+      kind === "pr_closed_rejected" ? [prNumber] : [],
+    ),
+  );
+  const open = [...opened]
     .reverse()
-    .find((event) => event.kind === "pr_opened" && event.prNumber !== null);
-  if (opened === undefined || opened.prNumber === null) return null;
-  const detail =
-    typeof opened.detail === "object" &&
-    opened.detail !== null &&
-    !Array.isArray(opened.detail)
-      ? opened.detail
-      : {};
+    .find(({ prNumber }) => !closed.has(prNumber));
+  if (open === undefined || open.prNumber === null) return null;
+  const detail = lifecycleDetail(open);
   return {
     status: "existing",
-    prNumber: opened.prNumber,
+    opened: open,
+    prNumber: open.prNumber,
     ...(typeof detail.branch === "string" ? { branch: detail.branch } : {}),
     ...(typeof detail.title === "string" ? { title: detail.title } : {}),
   };
+}
+
+// Other pull requests rightmodeler opened for any of these families that no fact ends yet.
+function supersededCandidates(
+  events: readonly LifecycleEvent[],
+  repository: string,
+  familyIds: readonly string[],
+  prNumber: number | null,
+): LifecycleEvent[] {
+  const ended = new Set(
+    events.flatMap(({ kind, prNumber: number }) =>
+      kind === "pr_closed_rejected" ||
+      kind === "pr_merged" ||
+      kind === "watch_ended"
+        ? [number]
+        : [],
+    ),
+  );
+  const seen = new Set<number>();
+  return events.filter((event) => {
+    const number = event.prNumber;
+    if (
+      number === null ||
+      !isApplyOpened(event) ||
+      event.repo !== repository ||
+      number === prNumber ||
+      ended.has(number) ||
+      seen.has(number) ||
+      !event.familyIds.some((familyId) => familyIds.includes(familyId))
+    ) {
+      return false;
+    }
+    seen.add(number);
+    return true;
+  });
+}
+
+// Comments on each earlier draft and closes it, or only comments when a person marked
+// it ready for review. With no new pull request (a dry run) it only says what it would do.
+async function supersedeEarlierDrafts({
+  githubClient,
+  store,
+  owner,
+  repo,
+  events,
+  candidates,
+  prNumber,
+  dryRun,
+  triples,
+  warning,
+}: {
+  readonly githubClient: GithubClient;
+  readonly store: Store;
+  readonly owner: string;
+  readonly repo: string;
+  readonly events: readonly LifecycleEvent[];
+  readonly candidates: readonly LifecycleEvent[];
+  readonly prNumber: number | null;
+  readonly dryRun: boolean;
+  readonly triples: readonly SwapTriple[];
+  readonly warning?: (code: string, message: string) => void;
+}): Promise<SupersededPullRequest[]> {
+  const replacement = prNumber === null ? "the new one" : `#${prNumber}`;
+  const swaps = [
+    ...new Set(
+      triples.map(({ familyId, toModel }) => `${familyId} to \`${toModel}\``),
+    ),
+  ].join(", ");
+  const superseded: SupersededPullRequest[] = [];
+  for (const opened of candidates) {
+    const earlier = opened.prNumber!;
+    const pull = await githubClient.getPullRequest({
+      owner,
+      repo,
+      pullNumber: earlier,
+    });
+    if (pull.state !== "open" || pull.merged) continue;
+    const families = opened.familyIds.join(", ");
+    if (dryRun || prNumber === null) {
+      superseded.push({
+        prNumber: earlier,
+        action: pull.draft ? "close" : "comment",
+      });
+      warning?.(
+        "pull_request_superseded",
+        pull.draft
+          ? `Draft pull request #${earlier} (${families}) would be closed in favour of ${replacement}. Pass --keep-open-drafts to leave earlier drafts open.`
+          : `Pull request #${earlier} (${families}) is marked ready for review, so it would stay open with a comment that points to ${replacement}.`,
+      );
+      continue;
+    }
+    const context = {
+      repo: opened.repo,
+      familyIds: opened.familyIds,
+      evidence: opened.evidence,
+      runSpecDigest: opened.runSpecDigest,
+      prNumber: earlier,
+    };
+    const handledEventKey = `superseded:${earlier}:${prNumber}`;
+    if (
+      !events.some(
+        (event) =>
+          event.prNumber === earlier &&
+          lifecycleDetail(event).handledEventKey === handledEventKey,
+      )
+    ) {
+      const posted = await githubClient.createIssueComment({
+        owner,
+        repo,
+        issueNumber: earlier,
+        body: [
+          `rightmodeler now proposes #${prNumber} for these families, which swaps ${swaps}.`,
+          pull.draft
+            ? `This draft is superseded by #${prNumber}, so rightmodeler closes it.`
+            : `This pull request is marked ready for review, so rightmodeler leaves it open. Close it if #${prNumber} replaces it.`,
+        ].join(" "),
+      });
+      await appendLifecycleEvent(store, projectId, {
+        ...context,
+        kind: "comment_posted",
+        detail: {
+          handledEventKey,
+          category: "superseded",
+          supersededBy: prNumber,
+          postedCommentId: posted.id,
+        },
+      });
+    }
+    if (pull.draft) {
+      await githubClient.closePullRequest({ owner, repo, pullNumber: earlier });
+      await appendLifecycleEvent(store, projectId, {
+        ...context,
+        kind: "pr_closed_rejected",
+        detail: {
+          reason: "superseded",
+          supersededBy: prNumber,
+          rejectionRecorded: false,
+        },
+      });
+    }
+    superseded.push({
+      prNumber: earlier,
+      action: pull.draft ? "closed" : "commented",
+    });
+    warning?.(
+      "pull_request_superseded",
+      pull.draft
+        ? `Closed draft pull request #${earlier} (${families}): #${prNumber} replaces it. Pass --keep-open-drafts to leave earlier drafts open.`
+        : `Pull request #${earlier} (${families}) is marked ready for review, so it stays open; a comment there points to #${prNumber}.`,
+    );
+  }
+  return superseded;
 }
 
 async function ensureReviewRequested({
@@ -980,6 +1235,8 @@ export async function applySwaps({
   verdicts,
   dryRun,
   codeContext,
+  keepOpenDrafts = false,
+  warning,
 }: {
   readonly store: Store;
   readonly repoDir: string;
@@ -990,6 +1247,8 @@ export async function applySwaps({
   readonly verdicts: readonly ApplyVerdict[];
   readonly dryRun: boolean;
   readonly codeContext?: CodeContext;
+  readonly keepOpenDrafts?: boolean;
+  readonly warning?: (code: string, message: string) => void;
 }): Promise<ApplyResult> {
   if (conventions.warnings.length > 0) {
     return refusal(
@@ -1029,12 +1288,40 @@ export async function applySwaps({
   );
   const sameVendorResult =
     sameVendorJudgeFamilies.length === 0 ? {} : { sameVendorJudgeFamilies };
+  // Recommended families that cascade confirmation did not clear, so apply leaves them out.
+  const unconfirmedFamilies: UnconfirmedFamily[] = verdicts
+    .filter(
+      ({ verdict, cascadeStatus }) =>
+        verdict.decision === "recommend" &&
+        cascadeStatus !== "confirmed" &&
+        cascadeStatus !== "not-required",
+    )
+    .map(({ verdict, cascadeStatus, cascadeBlocker }) => ({
+      familyId: verdict.familyId,
+      blocker: cascadeBlocker ?? `Cascade confirmation is ${cascadeStatus}.`,
+    }))
+    .sort((left, right) => compareText(left.familyId, right.familyId));
   if (selected.length === 0) {
-    return refusal(
-      "no_confirmed_recommendation",
-      "No recommended family has confirmed or not-required cascade evidence.",
-    );
+    return unconfirmedFamilies.length === 0
+      ? refusal(
+          "no_confirmed_recommendation",
+          "No recommended family has confirmed or not-required cascade evidence.",
+        )
+      : refusal(
+          "no_confirmed_recommendation",
+          `No recommended family has confirmed or not-required cascade evidence. Left out: ${unconfirmedFamilies
+            .map(
+              ({ familyId, blocker }) =>
+                `${familyId}: ${blocker.replace(/\.$/u, "")}`,
+            )
+            .join(
+              "; ",
+            )}. To confirm a family, resolve its blocker; Mode B confirmation runs with init --modeb-config, and \`rightmodeler docs modeb\` explains it.`,
+          { unconfirmedFamilies },
+        );
   }
+  const unconfirmed =
+    unconfirmedFamilies.length === 0 ? {} : { unconfirmedFamilies };
 
   const failedGates = selected.flatMap(({ verdict, releaseGates }) =>
     releaseGates
@@ -1078,6 +1365,8 @@ export async function applySwaps({
     swapSet: sortedSwapSet(selected),
     corpusVersionId: evidence.corpusVersionId,
   });
+  const triples = swapTriples(selected);
+  const swapKey = computeSwapKey(repository, evidence.corpusVersionId, triples);
   const familyIds = selected.map(({ verdict }) => verdict.familyId);
   const lifecycle = {
     repo: repository,
@@ -1096,34 +1385,80 @@ export async function applySwaps({
     store,
     projectId,
   );
-  const existing = existingPullRequest(lifecycleEvents, runSpecDigest);
+  const existing = existingPullRequest(lifecycleEvents, runSpecDigest, swapKey);
+  const supersede = async (prNumber: number | null) => {
+    if (keepOpenDrafts) return {};
+    const superseded = await supersedeEarlierDrafts({
+      githubClient,
+      store,
+      owner,
+      repo,
+      events: lifecycleEvents,
+      candidates: supersededCandidates(
+        lifecycleEvents,
+        repository,
+        familyIds,
+        prNumber,
+      ),
+      prNumber,
+      dryRun,
+      triples,
+      ...(warning === undefined ? {} : { warning }),
+    });
+    return superseded.length === 0
+      ? {}
+      : { supersededPullRequests: superseded };
+  };
   if (existing?.status === "rejected") {
     return refusal(
       "previously_rejected",
-      "This evidence and swap set was previously rejected and requires new evidence before it can be proposed again.",
+      `Pull request #${existing.prNumber} proposed this swap set on the same traces and was closed without merging, so rightmodeler does not propose it again. Run init with new traces, or name another model with --candidate.`,
       { prNumber: existing.prNumber, rejection: existing.detail },
     );
   }
+  if (existing?.status === "rolled_back") {
+    return refusal(
+      "previously_rolled_back",
+      `Pull request #${existing.prNumber} merged this swap set and #${existing.rollbackPrNumber} rolled it back, so rightmodeler does not propose it again on the same traces. Run init with new traces, or name another model with --candidate.`,
+      {
+        prNumber: existing.prNumber,
+        rollbackPrNumber: existing.rollbackPrNumber,
+      },
+    );
+  }
   if (existing !== null) {
+    // Facts about an earlier pull request keep that pull request's own identity.
     const requestedReviewers = await ensureReviewRequested({
       githubClient,
       store,
-      lifecycle,
+      lifecycle: {
+        repo: existing.opened.repo,
+        familyIds: existing.opened.familyIds,
+        evidence: existing.opened.evidence,
+        runSpecDigest: existing.opened.runSpecDigest,
+      },
       owner,
       repo,
       events: lifecycleEvents,
       prNumber: existing.prNumber,
       reviewerSet,
     });
+    // A rerun finishes what a run stopped before: closing the drafts the open one replaced.
+    const merged = lifecycleEvents.some(
+      ({ kind, prNumber }) =>
+        kind === "pr_merged" && prNumber === existing.prNumber,
+    );
     return {
       status: "existing",
-      runSpecDigest,
+      runSpecDigest: existing.opened.runSpecDigest,
       prNumber: existing.prNumber,
       branch: existing.branch ?? branch,
       title: existing.title ?? title,
       ...requestedReviewers,
       reportOnlyFamilies,
       ...sameVendorResult,
+      ...unconfirmed,
+      ...(merged ? {} : await supersede(existing.prNumber)),
     };
   }
 
@@ -1279,6 +1614,8 @@ export async function applySwaps({
       teamReviewers: reviewerSet.teamReviewers,
       reportOnlyFamilies,
       ...sameVendorResult,
+      ...unconfirmed,
+      ...(await supersede(null)),
     };
   }
 
@@ -1346,7 +1683,14 @@ export async function applySwaps({
       ...lifecycle,
       prNumber: null,
       kind: "apply_started",
-      detail: { operation: "apply", branch, title, remediation },
+      detail: {
+        operation: "apply",
+        branch,
+        title,
+        remediation,
+        swapKey,
+        swaps: triples.map((triple) => ({ ...triple })),
+      },
     });
   }
 
@@ -1482,7 +1826,14 @@ export async function applySwaps({
     ...lifecycle,
     prNumber: pullRequest.number,
     kind: "pr_opened",
-    detail: { operation: "apply", branch, title, remediation },
+    detail: {
+      operation: "apply",
+      branch,
+      title,
+      remediation,
+      swapKey,
+      swaps: triples.map((triple) => ({ ...triple })),
+    },
   });
 
   const requestedReviewers = await ensureReviewRequested({
@@ -1506,5 +1857,7 @@ export async function applySwaps({
     ...requestedReviewers,
     reportOnlyFamilies,
     ...sameVendorResult,
+    ...unconfirmed,
+    ...(await supersede(pullRequest.number)),
   };
 }

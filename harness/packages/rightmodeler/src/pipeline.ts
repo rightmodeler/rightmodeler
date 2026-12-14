@@ -870,6 +870,7 @@ export interface ApplyPipelineOptions {
   readonly owner: string;
   readonly githubRepo: string;
   readonly dryRun: boolean;
+  readonly keepOpenDrafts?: boolean;
   readonly codeGraphPath?: string;
   readonly warning?: (code: string, message: string) => void;
 }
@@ -1783,6 +1784,10 @@ export async function runApply(
     verdicts: prepared.verdicts,
     dryRun: options.dryRun,
     ...(codeContext === undefined ? {} : { codeContext }),
+    ...(options.keepOpenDrafts === undefined
+      ? {}
+      : { keepOpenDrafts: options.keepOpenDrafts }),
+    ...(options.warning === undefined ? {} : { warning: options.warning }),
   });
 }
 
@@ -1791,6 +1796,7 @@ export async function runWatch(
 ): Promise<WatchResult> {
   const context = createHeadlessContext(options);
   const prepared = await prepareApply(context);
+  const latestRun = await latestCompletedInitRun(context);
   return watchOnce({
     store: context.store,
     repoDir: context.repo,
@@ -1800,8 +1806,31 @@ export async function runWatch(
     prNumber: options.prNumber,
     conventions: prepared.conventions,
     verdicts: prepared.verdicts,
+    ...(latestRun === undefined ? {} : { latestRun }),
     warning: options.warning,
   });
+}
+
+// The latest init run that finished through the report, so its verdicts are current.
+async function latestCompletedInitRun(
+  context: PipelineContext,
+): Promise<RunMeta | undefined> {
+  const prefix = runsPrefix(context.projectId);
+  const runs: RunMeta[] = [];
+  for (const key of await context.store.list(prefix)) {
+    if (key.slice(prefix.length).includes("/")) continue;
+    const run = runMetaSchema.parse(await readJson(context.store, key));
+    if (
+      run.type === "init" &&
+      run.phase === "report" &&
+      run.status === "completed"
+    ) {
+      runs.push(run);
+    }
+  }
+  return runs.sort((left, right) =>
+    compareText(right.startedAt, left.startedAt),
+  )[0];
 }
 
 export async function listWatchablePullRequests(options: {
@@ -2256,6 +2285,9 @@ async function prepareApply(context: PipelineContext): Promise<{
       verdict: family.verdict,
       releaseGates: family.gates,
       cascadeStatus: applyCascadeStatus(family.confirmation?.status),
+      ...(family.confirmation?.blocker === undefined
+        ? {}
+        : { cascadeBlocker: family.confirmation.blocker }),
       evidence: {
         revision: scanOutput.revision,
         corpusVersionId: corpus.corpusVersionId,

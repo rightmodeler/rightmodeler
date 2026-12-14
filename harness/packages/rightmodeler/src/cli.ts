@@ -153,6 +153,7 @@ interface ApplyCommandOptions {
   githubBaseUrl: string;
   githubTokenEnv: string;
   dryRun?: boolean;
+  keepOpenDrafts?: boolean;
   codeGraph?: string;
 }
 
@@ -542,6 +543,10 @@ export function createProgram(
     )
     .option("--dry-run", "run all machine gates without writing GitHub state")
     .option(
+      "--keep-open-drafts",
+      "leave open the earlier draft pull requests that this one replaces, instead of closing them",
+    )
+    .option(
       "--code-graph <path>",
       "Graphify graph.json for static code context in the pull request body; never evidence",
       pathArg,
@@ -558,6 +563,7 @@ export function createProgram(
       githubBaseUrl: local.githubBaseUrl,
       githubTokenEnv: local.githubTokenEnv,
       dryRun: local.dryRun ?? false,
+      ...(local.keepOpenDrafts === true ? { keepOpenDrafts: true } : {}),
       ...(local.codeGraph === undefined
         ? {}
         : { codeGraphPath: local.codeGraph }),
