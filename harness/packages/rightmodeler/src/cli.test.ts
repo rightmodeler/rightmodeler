@@ -685,6 +685,38 @@ describe("CLI exit codes", () => {
     }
   });
 
+  // Exhaustive over a small set of command lines: only a missing command
+  // exits 2 (needs input); a broken command line stays a usage error.
+  it("exhaustive: prints help and exits 2 when no command is given", async () => {
+    const table: Array<[readonly string[], number, string]> = [
+      [[], 2, "human"],
+      [["--repo", "."], 2, "human"],
+      [["--output", "json"], 2, "json"],
+      [["--output", "jsonl"], 2, "jsonl"],
+      [["bogus"], 10, "human"],
+      [["--output", "json", "bogus"], 10, "json"],
+      [["init", "--bogus"], 10, "human"],
+    ];
+    for (const [argv, exit, mode] of table) {
+      const output = captureIo();
+      expect(await executeCli(argv, output.io), argv.join(" ")).toBe(exit);
+      expect(output.stdout(), argv.join(" ")).toBe("");
+      if (exit === 2 && mode === "human") {
+        expect(output.stderr()).toContain(
+          "Usage: rightmodeler [options] [command]",
+        );
+      }
+      if (exit === 2 && mode !== "human") {
+        expect(JSON.parse(output.stderr().trim())).toEqual({
+          code: "missing_command",
+          message: expect.stringContaining("Usage: rightmodeler"),
+          remedy:
+            "Pass a command, for example rightmodeler init; rightmodeler --help lists them.",
+        });
+      }
+    }
+  });
+
   it("prints packaged documentation and rejects unknown names", async () => {
     const list = captureIo();
     expect(await executeCli(["docs"], list.io)).toBe(0);

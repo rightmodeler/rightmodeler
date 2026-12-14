@@ -1,6 +1,6 @@
 # Exit codes
 
-rightmodeler reserves exit codes `0` through `3` for machine-readable outcomes. Runtime and command-line failures use `10` or greater.
+rightmodeler reserves exit codes `0` through `3` for machine-readable outcomes. Runtime and command-line failures use `10` or greater. Running `rightmodeler` with no command prints the help and exits `2` (`missing_command`): it needs input.
 
 ## Pipeline commands
 
@@ -55,6 +55,7 @@ Use `--output json` for one result object or `--output jsonl` for stage events f
 - `invalid_policy_file` (exit `2`): fix the named field in the `--policy` file and rerun; `qualityFloor` must be greater than 0.8 and less than 1, `shortlistTop` a positive integer, `allowModels` and `denyModels` arrays of model ids.
 - `invalid_pricing_file` (exit `2`): fix `--pricing-file` to map each model id to non-negative `input` and `output` USD per token and, optionally, a positive integer `maxOutputTokens`, then rerun.
 - `judge_family_unknown` (exit `2`): the catalog's model ids name no vendor, so the built-in judge could share a vendor with the candidate or the recorded model; use a gateway whose ids carry their vendor (`vendor/model`), or grade with `--evaluator`.
+- `missing_command` (exit `2`): `rightmodeler` ran with no command; it prints the help (as this code's `message` with `--output json` or `jsonl`). Pass a command, for example `rightmodeler init`.
 - `missing_provider_configuration` (exit `2`): pass `--base-url <url>` and, if needed, `--api-key-env <environment-variable-name>` naming a populated variable.
 - `missing_traces_path` (exit `2`): pass `--traces <path>` pointing to an existing trace file or directory. If your app does not record prompts and outputs, write reference cases instead (`rightmodeler docs reference-cases`).
 - `mixed_trace_formats` (exit `2`): split the directory so every file uses the same trace format, or pass one file with `--traces`.

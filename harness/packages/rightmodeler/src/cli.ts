@@ -1768,6 +1768,17 @@ export async function executeCli(
     if (error instanceof CommanderError) {
       if (error.exitCode === 0) return 0;
       const usage = handle.usageOutput();
+      // No command at all is missing input, not a broken command line.
+      if (error.code === "commander.help") {
+        if (reporter.mode === "human") {
+          io.stderr(usage);
+        } else {
+          io.stderr(
+            `${JSON.stringify({ code: "missing_command", message: usage.trim(), remedy: "Pass a command, for example rightmodeler init; rightmodeler --help lists them." })}\n`,
+          );
+        }
+        return 2;
+      }
       if (reporter.mode === "human") {
         io.stderr(usage);
       } else {

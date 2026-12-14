@@ -127,7 +127,8 @@ fi
 ```
 
 Both help commands must exit 0. If either exits 10 or greater, stop and report the
-installation or command-line failure. There is no fallback engine.
+installation or command-line failure. Running `rightmodeler` with no command prints the help and
+exits 2 (`missing_command`), which is not a failure. There is no fallback engine.
 
 Compare the version the CLI prints with the version this runbook is for:
 
